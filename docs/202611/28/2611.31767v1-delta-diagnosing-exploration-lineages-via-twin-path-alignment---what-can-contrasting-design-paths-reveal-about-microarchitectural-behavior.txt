@@ -1,0 +1,1718 @@
+DELTA: Diagnosing Exploration Lineages via Twin-path
+Alignment — What Can Contrasting Design Paths Reveal About
+Microarchitectural Behavior?
+Kaushal Mhapsekar
+North Carolina State University
+Raleigh, North Carolina, USA
+kmhapse@ncsu.edu
+Darsh Asher
+North Carolina State University
+Raleigh, North Carolina, USA
+dkasher@ncsu.edu
+Bita Aslrousta
+North Carolina State University
+Raleigh, North Carolina, USA
+baslrou@ncsu.edu
+Amna Hassan
+North Carolina State University
+Raleigh, North Carolina, USA
+ahassan9@ncsu.edu
+Debayan Sengupta
+North Carolina State University
+Raleigh, North Carolina, USA
+dsengup2@ncsu.edu
+Azam Ghanbari
+North Carolina State University
+Raleigh, North Carolina, USA
+aghanba2@ncsu.edu
+Samira Mirbagher Ajorpaz
+North Carolina State University
+Raleigh, North Carolina, USA
+smirbag@ncsu.edu
+Abstract
+Architects have two mature instruments for performance work.
+Top-Down analysis tells them where a design loses its pipeline
+slots, and design-space exploration (DSE) tells them which configu-
+ration scores best. Neither explains why a search stops improving:
+why a backend-bound design rejects a prefetcher that the bottle-
+neck label recommends, or why a capacity increase that helped
+in one configuration hurts in the next. This paper argues that the
+evidence needed to answer such questions is already produced dur-
+ing exploration and then discarded. Every parent-child edge in an
+exploration tree is a controlled intervention: one knob changes, the
+rest of the design is held fixed, and a cycle-level simulator measures
+the outcome. When the same edit helps under one parent and hurts
+under another, aligning the two parents localizes the interaction
+that decides its sign.
+We present DELTA, a simulator-grounded root-cause analysis
+tool that builds a Design Memory of such interventions during
+exploration and lets an architect query it afterwards. Each record
+stores the full parent configuration, the single applied edit, the mea-
+sured and predicted IPC, a Top-Down breakdown from StallLens,
+our gem5 implementation of Top-Down, and its lineage. Unlike
+evolutionary LLM search, which keeps only high-scoring programs,
+DELTA keeps failed edges as evidence. The same memory also
+makes exploration efficient: on four SPEC CPU2017 workloads,
+the full system raises IPC by 55.5% in 22 simulated designs for
+$1.56 of model cost, predicts the IPC of its own proposals to within
+3.3%, and keeps improving after a bottleneck-guided search stalls.
+A root-cause query over the recorded history led us to a usefulness-
+throttled variant of the Best-Offset prefetcher that improves IPC by
+1.37% over the original in matched configurations.
+Keywords
+Design-space exploration, root-cause analysis, microarchitecture
+0
+5
+10
+15
+20
+25
+1
+1.25
+1.5
+Design index
+Best IPC so far
+DELTA-Full
+DELTA-Guide
+Figure 1: Planning sustains gains over 25 edits: Full plans
+alternatives; Guide uses one proposal with Top-Down feed-
+back.
+1
+Introduction
+Improving a processor starts with identifying the root cause of each
+performance bottleneck: which structure must change to remove
+the stall and raise instructions per cycle (IPC)? The answer is rarely
+a property of one structure. Cache misses, branch speculation, and
+instruction window occupancy overlap, so the benefit of a larger
+cache, a different predictor, or a deeper reorder buffer depends on
+the processor being changed. Microarchitectures and applications
+also evolve, changing which interactions limit performance [17, 28].
+Architects must therefore locate and explain the interactions that
+limit each new design, not only find a fast configuration.
+Consider one change measured on two processors. A prefetcher
+requests a predicted future cache line before the program asks for it.
+Enabling one at the second cache level (L2) leaves IPC unchanged
+(−0.01%) with a 32 KB first-level instruction cache (L1I) and raises
+it by 20.21% once that cache holds 64 KB. The prefetcher is identical
+in both cases; what differs is how much work the frontend supplies.
+Common practice follows the largest stall category reported by
+Top-Down analysis [38], an accounting of where pipeline slots are
+lost, and enlarges the resource it names. This gives early gains but
+then plateaus: mean IPC gain rises from 33% at ten iterations to
+only 35% at twenty iterations; DELTA reaches 46% at ten (Section 5).
+Figure 1 contrasts the complete recorded paths with and without
+planning. Aggressive capacity growth also stalls: doubling the L1
+1
+arXiv:2611.31767v1  [cs.AR]  24 Nov 2026
+
+
+data cache (L1D) from 64 to 128 KB gains 6.8%, but doubling again to
+256 KB loses 0.30%. L1D filters requests reaching the L2 prefetcher
+and changes what it learns. Further progress requires resolving this
+interaction, rather than continuing to enlarge the resource named
+by the stall category (Section 4.5). Four problems motivate this
+diagnosis.
+Search finds fast designs without explaining them. Design-space
+exploration treats the processor as a black box to be optimized.
+ArchRanker [4] ranks candidate pairs to steer search, BOOM-
+Explorer [2] combines microarchitecture-aware active learning
+with Bayesian optimization, ArchExplorer [1] shifts resources
+toward active bottlenecks, and ArchGym [17] connects search
+agents to simulators through a common interface. The evaluations
+behind a selected configuration are expensive: in our setup, one
+evaluation costs roughly 120 core hours across 40 SimPoint
+slices [35]. A best design alone does not explain its interactions or
+which conditional responses to test again when the workload or
+baseline changes.
+Learned performance models require labels. Supervised neural
+predictors [13] and analytical models combined with learning [28]
+reduce the cost of evaluating a configuration, but they require
+labels for the design space they predict: measured results paired
+with model inputs, such as the IPC of a particular configuration and
+workload. Constructing a labeled design space requires sustained
+simulation effort. As hardware and workloads change, maintaining
+that coverage requires additional measurements: changes to the
+core, predictor family, or benchmark suite introduce new contexts
+whose performance response must be represented in the predictor’s
+inputs or adaptation process. The labels also answer a narrower
+question than the architect asks. A model that predicts the IPC of a
+configuration does not state which change caused the difference
+from its predecessor or under which conditions that change helps.
+We seek an assistant that uses new observations directly, without
+another training dataset.
+Counters do not identify the root cause. An issue slot is an opportu-
+nity to send an operation for execution. A stall leaves such progress
+blocked; wrong-path work executes after an incorrect branch pre-
+diction and must be discarded when the branch resolves. Bottle-
+neck analysis explains a single execution. Top-Down analysis [38]
+attributes lost issue slots to frontend, backend, and speculation cat-
+egories; critical-path prediction [9] identifies the instructions that
+determine execution time; interaction cost analysis [10] measures
+how the latency of overlapping events differs from the sum of their
+individual latencies; and Gus [6] perturbs modeled resources to find
+instruction-level timing sensitivities. These methods show where
+time goes in one configuration, but a large stall fraction does not
+identify the change that will reduce it.
+Because slot fractions sum to one, relieving one stall can enlarge
+another category’s share even as IPC rises: enabling the SlimAMPM
+prefetcher [39] on one parent raises IPC by 32.28% while the Bad
+Speculation share (slots spent on wrong-path work) rises from
+14.00% to 19.84%. The reverse also occurs. When the workload is a
+transformer’s forward pass, a prefetch controller that skips each
+page’s prefix raises prefetch accuracy from 0.035653 to 0.983862
+and cuts L1 demand misses by 46.50%, yet execution takes 61.72%
+more cycles because the skipped lines return as new demand misses.
+The first contrast shows a larger stall share with higher IPC; the
+second shows better prefetch accuracy and fewer L1 misses with
+longer execution. Neither counter direction alone determines the
+performance response. The required comparison is counterfactual:
+it places a processor (the parent) beside the same processor after
+one change (its child).
+Search scores and diagnostic records serve different purposes.
+Search with language models now both proposes and evaluates
+changes. FunSearch [33] and AlphaEvolve [29] pair programs
+generated by the model with an automated evaluator and keep the
+candidates that score best. Selecting candidates by score does not
+itself explain why a change helps one parent and hurts another;
+that explanation requires neutral and regressive outcomes linked
+to checked parent contexts. The same edit can have different effects
+across parents. Enlarging the reorder buffer (ROB) from 192 to
+256 entries gains 4.28% with the TAGE branch predictor, which
+matches tagged tables of increasing branch history length, but
+0.90% with TAGE-SC-L [34], which adds statistical correction and
+loop prediction to TAGE; these four configurations hold other
+settings fixed, isolating the predictor’s effect on ROB gains. This
+predictor is hardware that speculates on control flow, not the model
+that predicts IPC. Repeated proposals make retaining these com-
+parisons especially valuable. In our runs, 12 TAGE-SC-L proposals
+follow an earlier regression in the same run; ten of them lower
+IPC again, and the 12 consume roughly 1,440 core hours. DELTA
+retains these outcomes with their parents, turning the simulation
+effort into a record of the contexts in which the predictor reduces
+throughput. The resulting comparisons connect proposal selection
+to architectural diagnosis.
+Gaps in current methods. These problems motivate a common
+diagnostic record that connects search history, performance pre-
+diction, and bottleneck analysis. Configuration scores describe the
+quality of a design; parent–child links explain the change that pro-
+duced it. Learned predictors organize measured labels, while bot-
+tleneck analysis attributes execution time to resources and events.
+Aligning these objects across contexts makes the response to the
+same edit an explicit subject of analysis. CacheMind [26] grounds
+cache explanations in execution traces, but it answers questions
+about one structure within a run rather than aligning measured
+changes across processor configurations. Retaining evaluations
+during search preserves outcomes; diagnosis additionally requires
+checks that align edits and parent contexts. Each child must be
+tied to a checked parent configuration, an identified edit, fixed
+workload weights, and equal measurement conditions, so that two
+records of the same edit can be compared. Genetic background anal-
+ysis [3] offers a model for this comparison: it tests one mutation
+across genetic backgrounds to reveal which background modifies
+its effect.
+Architects already learn through such trials: propose, measure,
+compare, and revise. An assistant built on a pretrained language
+model should retain these sequences, beyond configurations and
+scores. Retrieval-augmented generation supplies selected stored
+records as part of that model’s input; in-context learning uses those
+examples to interpret a new query without changing model weights.
+2
+
+
+These operations let it reuse observations, suggest broader rela-
+tionships, and test their conditions. The model organizes evidence
+and proposes tests; the architect examines explanations and directs
+changes.
+DELTA (Diagnosing Exploration Lineages via Twin-path Align-
+ment) turns the history of a design search into diagnostic evidence.
+It keeps every simulated child beside its parent, including neutral
+and regressive children, retrieves linked trials, predicts child IPC,
+and proposes changes for simulation. A pretrained language model
+with fixed weights reads the retrieved records and returns each
+proposal; the simulator alone determines its outcome. Evidence up-
+dates memory and context, without task-specific supervised train-
+ing, backpropagation, or fine-tuning. DELTA first checks that every
+recorded path begins at the stated baseline configuration, that re-
+peated parent measurements agree, and that the requested edit
+changes the simulated configuration. It then compares full par-
+ent configuration vectors to identify candidate interactions. Four
+matched configurations isolate an edit’s interaction with a context
+parameter. Workload and slot deltas connect each performance
+response to the affected execution behavior and direct tests that
+distinguish mechanisms. Evidence levels identify the measurements
+supporting each explanation, from an observed IPC change through
+a controlled intervention and its repetition in further contexts.
+We evaluate 100 linked interventions across four variants and
+four SPEC CPU2017 workloads in gem5 [22]. Planning improves
+peak IPC; bottleneck feedback speeds convergence. At ten iterations,
+DELTA raises mean IPC by 46%. Controlled width transfer, from a
+four-wide to an eight-wide core, reaches 0.87% prediction error with
+16 target measurements and no weight updates. Changes to branch
+prediction and prefetching account for 18 of the 19 retained edits
+that lower IPC; faster memory service can expose other stalls despite
+higher IPC. Like genetic suppression [24], which tests compensation
+by a second mutation, DELTA tests repairs by comparing IPC in
+matched configurations. Aligned L1D paths expose changes in Best-
+Offset prefetching’s (BOP) [27] L2 request stream. BOP prefetches at
+the address offset that scores best on recent requests. Adaptive BOP
+keeps this learning and adds two controls directed by feedback [36]:
+usefulness control issues prefetches according to the ratio of useful
+to issued ones, and retraining clears the learned scores when the
+request stream changes, gaining 1.37% mean IPC.
+Targeted tests connect performance gains to recovery through-
+put, memory capacity, and prefetch coverage. Squash width is the
+number of wrong-path instructions the reorder buffer can discard
+per cycle after a branch misprediction. Increasing squash width
+from 8 to 32 gains 29.38% with LocalBP, gem5’s predictor that uses
+each branch’s own outcome history, and 21.03% with TAGE on
+random branches; width 64 raises these gains to 37.95% and 25.67%.
+Conditional admission, which limits new instructions entering the
+backend when recovery consumes many cycles, gains 5.66% on the
+LocalBP case. Miss status holding registers (MSHRs) track cache
+lines with requests still outstanding; accesses to the same line can
+share an entry. Doubling physical MSHRs from two to four gains
+99.19–99.87% across three contended load cases.
+For a transformer workload, executed by the simulated processor
+and separate from the model that proposes edits, page reset and
+interval filling improve prefetch coverage, gaining 60.8% and 55.3%
+over stride prefetching at prefix positions 16 and 128. A prefix posi-
+tion identifies how many preceding tokens supply the saved context.
+The repair resets prefetch progress at a memory page boundary and
+requests intervening lines that a distant target would skip. Shorter
+execution reduces modeled core/cache energy by 16.89% and 15.91%
+at prefix positions 16 and 128: the reduced execution time more
+than offsets the increase in modeled power. These cases connect
+each measured gain to a change in the limiting resource. DELTA is
+also portable to new architectures without supervised learning or
+retraining: applied unchanged to RISC-V cores, elimination follows
+the same steps to the same request supply cause on the smaller
+core, and the unchanged repair removes every candidate crossing a
+page.
+This paper makes the following contributions:
+• Diagnosis from parent–child deltas. DELTA retains ev-
+ery simulated parent–child step, checks edge consistency,
+and aligns repeated edits across parents to measure context
+effects and pairwise interactions (Section 2).
+• IPC prediction without offline training. The proposing
+model predicts child IPC from the active run’s history with
+3.30% mean absolute percentage error (1.33% median) in
+Guide (with bottleneck feedback) against 8.24% in Record
+(without it), and Guide’s error falls from 4.96% to 1.49% be-
+tween run halves. Controlled width transfer reaches 0.87%
+error through measurement memory without weight up-
+dates (Sections 5.2 and 5.3).
+• A classification of hardware interventions. DELTA sep-
+arates edit semantics, parent context, outcome, mechanism,
+and evidence level, and applies them to 100 interventions
+to extract parameter scaling rules (Section 4.1).
+• Slot delta accounting and an intervention dataset.
+StallLens, DELTA’s Top-Down slot accounting, pairs each
+child’s slot deltas with its IPC delta inside the search loop
+and matches the dominant hardware category in 17 of 22
+workloads. The dataset contains the 100-edge store and
+prompts.
+• Search and prefetch control. At ten iterations DELTA
+raises IPC by 46%, compared with 36%, 33%, and 19% for
+genetic, Top-Down greedy, and random search. Its four
+variants gain 32.93–55.46%; Adaptive BOP derived from L1D
+path alignment gains 1.37% mean IPC (Sections 5 and 4.5).
+• Recovery and memory case studies. Raising squash
+width, the wrong-path instructions discarded per cycle,
+from 8 to 32 gains 29.38%/21.03% with the LocalBP/TAGE
+branch predictors, reaching 37.95%/25.67% at width 64.
+Branch admission, which narrows rename while branches
+are unresolved, and conditional admission gain 12.86% and
+5.66% on the LocalBP case. Doubling physical MSHRs from
+two to four gains 99.19–99.87% on three contended load
+cases (Section 4.4).
+• Transformer coverage and energy. Page reset and in-
+terval filling gain 60.8%/55.3% over stride at prefix posi-
+tions 16/128, or 7.418×/7.092× over no prefetch. Modeled
+core/cache energy falls 16.89%/15.91% relative to stride
+as shorter execution offsets higher modeled power (Sec-
+tion 4.6).
+3
+
+
+(a) Exploration tree
+(b) Diagnosis
+baseline
+𝑐0: TAGE, ROB 192
+ROB 256
+𝑐1: TAGE-SC-L, ROB 192
+ROB 256
+𝐸: +4.28%
+𝑋: −0.17%
+𝐸: +0.90%
+thick: twin paths, the
+same edit 𝐸from two parents
+Align: 𝑐0 and 𝑐1 differ only in the
+predictor, 𝑋.
+Compare the gain of 𝐸:
+0.90 −4.28 = −3.38 points.
+Check counters; test a control.
+The predictor limits the
+window’s return.
+Design Memory: every parent, edit, and child with predicted and
+measured IPC and counters, including neutral and regressive edits
+write
+retrieve
+Figure 2: A recorded tree (Full): one ROB edit under two
+predictors forms a twin comparison.
+• Portability to new architectures. Without supervised
+learning or retraining, the unchanged procedure and repair
+carry to RISC-V cores sized after SonicBOOM, an open-
+source out-of-order processor. DELTA’s root cause analysis
+and bottleneck elimination follow the same steps to the
+same page boundary cause; the repair gains 4.90% and 4.35%
+over the distant target alone and up to 22.80% over no
+prefetch. On graph-based vector search (HNSW), it rules
+out window, request, and cache capacity and locates loads
+at base + 396 · id, a scale that power-of-two matching does
+not learn; matching by division gains 7.32% against 0.66%
+(Sections 4.6 and 4.7).
+Sections 2 and 3 describe DELTA and the experiments. Sections 4
+and 5 report the results, Section 6 relates prior work, and Section 7
+summarizes the findings.
+2
+DELTA: Comparing Design Changes
+DELTA uses the response to an edit, together with its starting con-
+figuration, as the unit of architectural analysis. An edit changes one
+selected parameter or policy; its parent is the configuration before
+that change and its child is the configuration after it. Successive
+edits form a path, also called a trajectory or lineage, and paths that
+share a parent form a tree (Figure 2). Exploration proposes and
+measures edits; diagnosis compares their responses across contexts.
+Both operate on Design Memory, the stored collection of these
+linked records. A pretrained language model with fixed weights
+proposes each edit and predicts its IPC; gem5 measurements deter-
+mine the outcome.
+For diagnosis, we use gem5 event counts and derived metrics,
+including IPC; we refer to these measurements collectively as coun-
+ters. A pipeline slot is one opportunity to process an operation
+in a cycle. Top-Down assigns slots to useful retirement, discarded
+speculative work, insufficient frontend supply, or backend waiting
+on core or memory causes. These categories name where progress
+stops; a design change tests what removes that stop.
+The prefetch policies, which predict future memory addresses,
+include the Irregular Stream Buffer (ISB) [14], Delta Correlating
+Prediction Tables (DCPT) [12], and Slim Access Map Pattern Match-
+ing (SlimAMPM). MPP-TAGE combines perceptron prediction with
+TAGE. Record, Guide, Plan, and Full below identify DELTA variants.
+2.1
+Records and exploration
+A record contains the parent configuration 𝑐, edit 𝐸, child 𝐸(𝑐),
+predicted and measured IPC, complete available counter vector,
+trajectory parent, and rationale. A counter vector lists the measure-
+ments for one execution; the configuration vector lists the machine
+settings. The measurement contract is the set of conditions held
+equal: simulator version, CPU, clock, workloads, inputs, SimPoints,
+warm-up, aggregation, and repetitions. SimPoints are representative
+program intervals whose weights approximate the full workload;
+warm-up executes preceding work to establish simulation state
+before measurement. An edit signature identifies its old and new
+values and timing assumptions: increasing cache capacity at fixed
+latency is a different comparison from increasing capacity with
+an added hit cycle. At fixed clock, 𝑔= 100(IPC(𝐸(𝑐))/IPC(𝑐) −1)
+classifies an edit as helpful (H), neutral (N), or regressive (R), with
+a ±0.5% neutral band.
+Each exploration iteration retrieves related recorded paths, out-
+come counts per parameter, parent slot profiles in feedback variants,
+and previous predictions with their measurements. The language
+model returns a parent, one edit, predicted child IPC, and rationale.
+Planning selects among three proposals rather than requesting one.
+The checker verifies bounds, fixed settings, and duplicates, return-
+ing invalid proposals for repair before simulation. Every measured
+child enters memory, including neutral and regressive outcomes.
+The model uses these records without task-specific supervised train-
+ing, backpropagation, or fine-tuning.
+2.2
+Twin comparison and root-cause
+elimination
+Diagnosis asks which resource limits the benefit of changing an-
+other resource. Three levels distinguish what a run measures, what
+an edit changes, and how that response depends on the parent
+context. Let 𝑧𝑘(𝑐,𝑤) be counter 𝑘measured on configuration 𝑐for
+workload 𝑤, and let 𝐸(𝑐) apply edit 𝐸to that configuration. Define
+𝛿𝑘(𝐸| 𝑐,𝑤) = 𝑧𝑘(𝐸(𝑐),𝑤) −𝑧𝑘(𝑐,𝑤).
+The delta is the child’s measurement minus its parent’s. Twin paths
+apply the same 𝐸to two parents, 𝑐0 and 𝑐1, that differ only in one
+context field 𝑋, such as the branch predictor used before a ROB
+increase (Figure 2). Their difference is
+𝑇𝑘(𝐸,𝑋,𝑤) = 𝛿𝑘(𝐸| 𝑐1,𝑤) −𝛿𝑘(𝐸| 𝑐0,𝑤).
+For IPC, the same comparison uses four measured values 𝑌𝑎𝑏, with
+𝑎= 0/1 denoting before/after the edit and 𝑏= 0/1 denoting the
+first/second context. The four measurements give 𝐼= (𝑌11 −𝑌01) −
+(𝑌10 −𝑌00) = 𝑇𝑌. Thus 𝐼subtracts the edit’s gain in the first context
+from its gain in the second. A positive 𝐼means the second context
+increases that gain; zero means equal gains at the reported precision.
+These four configurations form a comparison rectangle, with one
+axis for the edit and one for context. Other configuration differences
+remain explicit; a recorded contrast becomes an isolated interac-
+tion when the four configurations satisfy the same measurement
+contract. Shared corners are not independent repetitions.
+Algorithm 1 gives the general elimination procedure. A recurring
+counter response identifies an association to examine. A helpful–
+regressive reversal pauses that exploration branch and initiates
+4
+
+
+Algorithm 1 General root-cause elimination. Twin counter dif-
+ferences include IPC; necessary conditions and measured controls
+determine which resource limits another.
+Require: Records, architectural question, counter meanings
+1: Retrieve repeated edits; check work and measurement contracts.
+2: Preserve raw counters, units, scope, and each denominator.
+3: Compare responses; pause a branch at a speedup reversal.
+4: Align twin parents; record every differing configuration field.
+5: if the selected context field is not isolated then
+6:
+Return the association and the required matched comparison.
+7: end if
+8: Compute every available 𝑇𝑘, including IPC.
+9: Form candidate mechanisms that can explain both paths.
+10: for all necessary conditions that distinguish candidates do
+11:
+Read counter levels and deltas; eliminate only conflicts.
+12:
+Retain unresolved candidates and the observation needed.
+13: end for
+14: for all unused measured controls that separate candidates do
+15:
+Check fixed settings; compare counter and performance responses.
+16:
+Eliminate inconsistent candidates; follow remaining stalls.
+17: end for
+18: Return the supported conditional dependency, or next control.
+diagnosis. Each candidate mechanism must explain both paths
+through a resource dependency and necessary counter conditions.
+A contradictory condition eliminates that candidate; an unresolved
+condition retains it. Unchanged event counts alone leave service
+time and overlap as separate possibilities.
+The order matters. First establish equal completed work, so that
+longer execution is not caused by a larger task. Next ask what each
+proposed cause requires: exhausted capacity requires waiting for
+that capacity, while insufficient request supply can leave capacity
+idle. Compare the corresponding counts and waiting times on both
+paths. Then change the resource that separates the remaining ex-
+planations and check whether both the predicted counter response
+and the performance response occur. A sign reversal selects the
+comparison; this sequence supplies the explanation.
+Counters retain raw values and the denominator used for normal-
+ization: events per completed work, stalls per work and per cycle,
+and service rates in their native units. IPC belongs to this vector.
+Top-Down fractions partition issue slots, so relieving one stall can
+increase another fraction while execution becomes faster. DELTA
+therefore checks a fraction’s numerator and denominator before
+interpreting it as increased pressure. A change in a slot fraction is
+reported in percentage points; an IPC gain is a relative percentage.
+Missing counters remain unknown.
+A separating control connects the explanation to a design de-
+cision. If changing resource 𝑅reduces the predicted waiting in
+𝑆and improves performance, its response supports “𝑅limits 𝑆”
+in that context. If waiting falls without a gain, diagnosis follows
+the remaining stalls. The model interprets counters and proposes
+comparisons; deterministic checks align records, and the architect
+implements controls. Only measured controls update the evidence.
+3
+Experimental Methodology
+The evaluation separates architectural diagnosis, control studies,
+and reuse of measurements for search and prediction. Each study
+Component
+Configuration
+Simulator
+gem5 24.0.0.1
+Core
+x86 O3, 8-wide, 2 GHz
+Window and queues
+ROB 192; Issue Queue (IQ) 64; load/store queues 128 each
+Registers
+256 integer and 256 floating-point
+Caches
+32 KB, 8-way L1I and L1D; 2 MB L2
+Workloads
+SPEC CPU2017: gcc, mcf, xalancbmk, deepsjeng
+Sampling
+Ten weighted SimPoints per workload; 40 slices
+Baseline aggregate IPC 0.96350
+Table 1: Nominal gem5 baseline and 40 weighted slices across
+four SPEC CPU2017 workloads for the 100 edits.
+retains its own workload, baseline, and comparison conditions;
+their results are not pooled.
+Exploration histories. The four SPEC CPU2017 workloads in Ta-
+ble 1 use ten weighted SimPoints each [35] in gem5 [22]. StallLens
+derives Top-Down fractions [38]; against hardware counters on 22
+workloads, it matches the dominant category in 17. DELTA-Record
+requests one proposal without bottleneck feedback; Guide adds
+feedback; Plan selects among three proposals; Full combines both.
+Each contributes 25 edits, for 100 edges. A suffix identifies an edit
+in its variant; “base” is the baseline.
+Edits cover predictors, prefetchers, cache capacity and ways,
+windows, queues, registers, and frontend width. Nominal limits are
+128 KB per L1 and 16 MB L2; extended probes reach 256–512 KB
+L1s, ROB 512, IQ 128, and Load Queue (LQ) 192. Capacity edits fix
+hit latency.
+Comparison conditions. A retained edge passes the checks used
+for comparisons across contexts. A held edge remains in memory
+with its measured outcome but requires a matched comparison
+before assigning that outcome to a context interaction. S1 checks
+that identical configurations reproduce their IPC across variants. S2
+checks parent stability across different children. S3 checks that the
+recorded edit changes the simulated machine. These rules retain 57
+edges (24 H/14 N/19 R) for comparisons across contexts and hold
+43 as recorded candidate comparisons: S1 covers 25, S2 covers 10,
+and S3 covers 9, with Guide:18 shared by S1 and S2. S4 pools slots
+using slot counts as weights; the ratio of IPC to the Retiring slot
+fraction (expressed from 0 to 1) spans 3.02–3.98.
+Search and prediction. Search baselines use ten seeds and four
+benchmarks with the same checker. Random samples valid edits,
+the genetic algorithm (GA) changes one configuration field (a gene)
+and selects by IPC, and Top-Down Greedy maps the best parent’s
+dominant stall to a corresponding structure. For search quality, we
+report the IPC gain after ten iterations. For search cost, we count
+completed simulations until IPC reaches 1.44 (1.65× the reference
+IPC 0.8744). Initial information and search policies remain specific
+to each method. The broader 25-workload study uses 10 M warm-up
+and 100 M simulation instructions, from harmonic mean IPC 0.4828.
+The controlled width study uses gem5 26.0.0.0. Fetch, decode,
+rename, dispatch, issue, writeback, and commit bandwidths change
+together from four to eight; paired settings cross ROB 64/192, L1D
+16/64 KiB, and LocalBP/TAGE, with 256 KiB L2 and 50 ns memory.
+Eight microbenchmarks, short programs chosen to exercise particu-
+lar processor behavior, cover dependent and independent additions,
+5
+
+
+predictable and random branches, and 24 KiB/1 MiB pointer traver-
+sal with one/eight streams. The four-wide source and eight-wide
+target machines each supply 64 measurements. Target designs (64,
+16, LocalBP), then (192, 64, TAGE), provide 0/8/16 support measure-
+ments; each tuple gives ROB entries, L1D KiB, and branch predictor.
+Support measurements are target examples supplied before predic-
+tion; the remaining six designs provide the same 48 test queries.
+DELTA uses fixed GPT-5 weights, architecture descriptions, history,
+counters, and prediction feedback. Baselines use configuration and
+workload features: networks with one hidden layer of 8/32 units
+(NN8/NN32, five seeds), and a 300-tree random forest (RF). They
+keep their fitted parameters fixed or retrain on source plus support
+labels; constant training features are suppressed at test time. Test la-
+bels and counters are reserved for scoring. Reported mean absolute
+percentage error (MAPE) is averaged over two DELTA repetitions
+and five NN seeds.
+Control studies. Recovery tests use the eight-wide core, ROB 192,
+and L1D 16 KiB; memory pairs use ROB 64/192, 4/8/16 streams, and
+two/four MSHRs. Checksums and committed instruction counts
+match within pairs. Zero added control delay isolates the response
+of recovery and admission. Section 4.6 states the transformer con-
+troller, work interval, and energy boundary.
+4
+Architectural Interactions and Controls
+We ask how design context changes the value of an edit, which
+counters distinguish the resulting limits, and which controls remove
+them. Each result reads the tree of Figure 2, first across recorded
+edits, then through matched controls and repairs.
+4.1
+Which edits help, and where do gains
+saturate?
+Added capacity rarely lowers IPC but stops paying at a size that
+differs per structure; replacing a predictor or prefetcher gives both
+the largest gains and most losses.
+Each edit is tagged by what it changes: storage (how much state
+a structure holds), concurrency (how much work can remain in
+flight), prediction (the hardware’s choice of future control flow or
+memory requests), and allocation (where entries can be placed).
+At the ±0.5% band, the 100 outcomes are 36 H/30 N/34 R; they are
+39/25/36 at ±0.25% and 25/44/31 at ±1%, so about one edit in three
+lowers IPC at every band.
+Those losses, called regressions, concentrate in one family. Pre-
+diction and speculation edits account for 18 of the 19 retained
+regressions (4 H/4 N/18 R), against 14 H/2 N/0 R for storage and 6
+H/7 N/1 R for concurrency; allocation contributes one neutral edge.
+A larger structure at the same latency retains the smaller one’s
+state; a new predictor or prefetcher replaces all of the old policy’s
+decisions, including correct ones. Across all 100 records, storage
+gives 23/4/4, concurrency 6/10/2, prediction/speculation 6/9/26, and
+allocation 1/7/2 (Figure 3). Concurrency edits also carry a storage
+tag, yielding 49 capacity tags.
+Which records can be compared across contexts? Three checks de-
+cide. Identical configurations must reproduce their IPC (S1): Guide’s
+baseline TAGE-SC-L IPC is 1.20647 against 0.93064 in Record and
+Plan, and the 64 KB L1I values are 1.23381 and 0.95632. A parent
+Structure / edit
+𝑛Sorted outcomes
+ΔIPC range
+L1I size (capacity)
+32→64 KB
+4
++2.27 to +3.52%
+64→128 KB
+4
+−4.28 to +1.47%
+128→256 KB
+1
++0.04%
+L1D size (capacity)
+32→64 KB
+6
+−3.59 to +2.78%
+64→128 KB
+3
++0.77 to +1.78%
+L2 size (capacity)
+2→4 MB
+5
++0.26 to +5.37%
+4→8 MB
+5
+−4.04 to +0.59%
+→16 MB
+3
++2.27 to +3.39%
+Cache ways (allocation)
+L1I 8→16
+2
+−4.55 to +0.65%
+L1D 2→8, 8→16
+3
+−0.23 to +0.00%
+L2 8→16, 16→32
+5
+−4.42 to +0.10%
+ROB (concurrency)
+192→256
+4
++0.98 to +4.28%
+256→320/384
+2
++0.67 to +1.92%
+384→512
+3
++0.10 to +0.12%
+IQ (concurrency)
+64→96
+2
+−0.24 to −0.11%
+64→128
+4
+−0.74 to +0.08%
+LQ (concurrency)
+128→192
+2
++0.00 to +0.00%
+“32→64”
+1
+−20.23%
+Branch predictor (prediction)
+T→TSC
+16
+−5.24 to +25.22%
+→MPP
+4
+−4.77 to +0.33%
+L2 prefetcher (prediction)
+off→BOP
+5
+−3.96 to +21.08%
+→ISB
+3
+−4.05 to +20.21%
+→SlimAMPM
+2
++2.21 to +32.28%
+off→DCPT
+1
++33.09%
+L1D prefetcher (prediction)
+off→BOP
+3
+−23.57 to −4.87%
+off→ISB
+1
+−4.45%
+off→Stride
+3
++0.00 to +0.00%
+on→off
+1
+−0.04%
+L1I prefetcher (prediction)
+off→BOP
+2
+−1.55 to −0.01%
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+helpful (> +0.5%)
+neutral
+regressive (< −0.5%)
+held edge
+TSC: TAGE-SC-L
+retained contrast
+held contrast
+Figure 3: All 100 edits; curves connect resource pairs com-
+pared in Section 4.2, including the worked L1I–ISB interac-
+tion (curve 2). Dashed curves include held records; diagonals
+mark the 43 held edges.
+must be stable across its children (S2): Record:5’s +5.37% L2 step
+shifts Frontend Bound, Bad Speculation, and Memory Bound by
++4.47, −3.99, and −2.46 points, and its children inherit the inverse
+shifts whatever their edit. The edit must change the simulated
+machine (S3), which covers four unchanged associativity settings,
+three stride edits with zero effect, and two LQ edits to an inactive
+queue. Thus recorded sign changes identify comparisons to resolve,
+while retained twin comparisons measure context dependence.
+Evidence labels distinguish observed IPC responses, associated
+counter changes, mechanisms supported by intervention, and ef-
+fects replicated in further contexts. The classification has 15 explicit
+mechanism labels; eight edges pair IPC with counter evidence.
+Where capacity gains stop. Each structure stops paying at its
+own size. L1I saturates first: 32 to 64 KB gains 3.11–3.52% across
+three retained contexts (2.27% in Guide’s held edge), and the next
+doubling adds only 0.54–0.55%. L1D returns persist: Full and Plan
+gain 1.78% and 1.73% on the second doubling, compared with 1.08%
+and 2.78% on the first. L2 pays late: Full’s steps from 2 to 16 MB
+gain 0.53%, 0.59%, and 2.41%; at Plan’s DCPT parent, 4 to 8 MB gains
+6
+
+
+4
+3
+2
+8
+3
+4
+8
+0
+2
+4
+Full 8→16 MB
+Plan 4→16
+L1I 32→64 KB
+ROB 192→256
+Capacity after the step, relative to baseline (×)
+Step ΔIPC (%)
+L1I
+L1D
+L2
+ROB
+Figure 4: IPC relative to the parent at the reached capacity:
+Full (solid), Plan (dashed), and Plan’s shared DCPT parent
+(hollow).
+Full:4
+ROB 256 | TSC
+Full:1
+L1D 64 KB | BOP
+Record:18
+ROB 320 | TSC
+Plan:16
+ROB 256 | BOP
+−10
+−5
+0
+5
++4.28
++1.08
++0.66
++1.02
+−0.17
+−6.71
+−4.23
+−4.86
+ΔIPC from parent (%)
+Figure 5: Paired edits from four shared parents: capac-
+ity/window (solid) versus predictor/L1D BOP (hatched). TSC:
+TAGE-SC-L.
+−20
+−10
+0
+10
+20
+30
+0
+0.2
+0.4
+0.6
+0.8
+1
+IPC change relative to parent (%)
+Empirical fraction
+Capacity tags (𝑛= 49)
+Prediction (𝑛= 41)
+Figure 6: IPC responses for capacity and prediction tags in the
+100-edge store, including held edges. Prediction and specula-
+tion edits have a larger tail of IPC losses, while edits tagged
+as capacity have a positive median.
+0.44% while 4 to 16 MB gains 2.27%. The capacity return therefore
+depends on the cache level and working set (Figure 4).
+The window also saturates: ROB expansion helps through 384
+entries (+0.66 to +4.28%), then flattens at 512 (+0.10–0.12%); IQ
+expansion is neutral in four retained contexts. The sole retained
+concurrency regression, Plan:23 (−20.23%), places the LQ below its
+128-entry baseline and raises Core Bound from 0.229 to 0.499. No
+retained associativity edit leaves the neutral band.
+Children of a shared parent start from identical stalls, so their
+difference comes from the edit alone (Figure 5). Buffering helps in
+all four pairs while predictor or L1D BOP replacement is neutral
+or regressive: at Full:4, ROB growth gains 4.28% versus −0.17%
+for TAGE-SC-L; at Full:1, L1D growth gains 1.08% versus −6.71%
+for BOP. Identical parent slot profiles therefore admit different
+outcomes: slot relief alone does not predict IPC.
+Across all records, edits tagged as capacity have a +0.59% median
+and six losses among 49 cases; edits tagged as prediction have a
+−3.41% median, 26 losses among 41 cases, and all five largest gains
+(20–33%; Figure 6). TAGE-SC-L is regressive in 13 of 14 retained
+contexts and neutral in one; MPP-TAGE is regressive in both re-
+tained contexts. By contrast, the first L2 prefetcher supplies the
+largest jump outside Guide: ISB 20.21%, SlimAMPM 32.28%, and
+DCPT 33.09%. L1D prefetching helps in none of eight edges, and L1I
+BOP changes IPC by −1.55% and −0.01%. The same broad family
+thus contains both the largest gains and frequent losses.
+4.2
+Which resources must be chosen together?
+Instruction supply changes the benefit of prefetching, and branch
+prediction changes the return from a larger instruction window.
+We call this coupling: changing one resource changes the measured
+gain from another. The numbered curves in Figure 3 identify the
+resource pairs: curves 1–8 use retained records, while curves 9–14
+identify candidate comparisons under S1 or S2.
+Instruction supply enables prefetching. For L1I capacity and ISB
+(curve 2), the four IPC measurements give a worked interaction.
+With 32 KB L1I, enabling ISB changes IPC from 0.96350 to 0.96344;
+with 64 KB L1I, it changes IPC from 0.99351 to 1.19431. The cor-
+responding increments are −0.00006 and +0.20080 IPC. Their dif-
+ference is 𝐼= 0.20080 −(−0.00006) = +0.20086 IPC, following
+Section 2.2. Thus ISB is neutral at 32 KB L1I (−0.01%) but gains
+20.21% at 64 KB. L1I growth alone gains 3.11%, whereas the com-
+bination gains 23.96%. Frontend Bound falls 2.77 points after ISB
+in the larger cache, while Bad Speculation rises 5.04 points. Faster
+data service becomes valuable once the frontend supplies enough
+work; the larger speculation share accompanies higher throughput.
+Branch prediction changes the return from a window. With 64 KB
+L1 caches and SlimAMPM, Full’s ROB gains under TAGE versus
+TAGE-SC-L are 4.28% versus 0.90% for 192 to 256, 6.29% versus
+1.56% for 192 to 384, and 1.92% versus 0.65% for 256 to 384 (curve 5).
+Predictor replacement changes IPC by −0.17%, −3.40%, and −4.61%
+at ROB 192, 256, and 384. A nearly neutral predictor change in a
+small window suppresses much of the return from a larger window.
+Window capacity and the prediction context supplying it must
+therefore be evaluated together.
+Memory context separates strong and weak coupling. ISB reduces
+the predictor penalty from 3.74% to 0.97%, and its Bad Speculation
+increase from 2.70 to 0.14 points. DCPT versus SlimAMPM instead
+preserves similar penalties, 4.59% and 4.38% (curve 3). L1D gains
+rise from 1.08% to 1.54% under predictor replacement in Full, but fall
+from 2.78% to 2.69% in Plan (curve 4). The rest of the configuration
+can reverse this coupling.
+Small interactions also guide design. ROB 384 to 512 gains 0.10%,
+0.12%, and 0.11% at L2 sizes 2, 4, and 16 MB (curve 6). L2 4 to 16 MB
+gains 3.01% and 2.91% under the two predictors (curve 7). At Plan’s
+4 MB parent, DCPT gains 33.09%, while doubling capacity gains
+0.24% without DCPT and 0.44% with it (curve 8). Timely service
+matters more than storage there.
+Recorded contrasts select the next comparison. Under Guide’s S1
+condition, BOP changes from a 21.08% gain to a 3.96% loss with pre-
+dictor replacement (curve 9). Curves 10–14 record further contrasts
+in L1I, L1D, L2, and ROB gains. These comparisons preserve their
+measured responses while directing the next comparison to a com-
+mon root, stable parent, and matched executed prefetch settings.
+7
+
+
+Frontend Bad Spec.
+Core
+Memory
+Retiring
+ΔIPC (%)
+𝑛
+L1I 32→64 KB
+−2.2
++0.7
++0.6
+0.0
++1.0
++3.1 to +3.5
+3
+L1I 64→128 KB
+−0.4
++0.2
++0.1
+0.0
++0.1
++0.5
+2
+L1D enlargement
++0.2
+−0.2
+−0.3
+−0.2
++0.4
++1.1 to +2.8
+4
+L2 enlargement
+0.0
+0.0
+0.0
+0.0
++0.1
++0.2 to +2.4
+7
+ROB to 384
++0.3
++0.2
+−0.9
++0.1
++0.3
++0.7 to +4.3
+6
+ROB 384→512
+0.0
+0.0
+0.0
+0.0
++0.1
++0.1
+3
+IQ enlargement
++0.3
++1.2
+−0.9
+−0.5
+−0.1
+−0.3 to +0.1
+4
+First L2 prefetcher
+−2.1
++5.0
+−3.6
+−2.3
++3.1
++20 to +33
+3
+L1D BOP
+−0.4
++0.1
++0.6
++0.5
+−0.9
+−6.7 to −4.9
+2
+TAGE-SC-L
+−0.3
++2.7
+−0.8
+−0.2
+−1.2
+−4.6 to −0.2
+14
+MPP-TAGE
++2.2
++1.4
+−1.9
+−0.1
+−1.6
+−4.8 to −4.3
+2
+Figure 7: Median slot changes (signed percentage points), IPC
+ranges relative to the parent, and edge counts.
+deepsjeng
+gcc
+mcf
+xalancbmk
+−0.2
+−0.1
+0
+0.1
+0.2
+Workload ΔIPC
+Add BOP at L2
+L2 8→16 MB
+Figure 8: Workload responses within Guide: rounded IPC
+changes from each edit’s own parent.
+4.3
+Can stall fractions identify the limiting
+resource?
+A stall fraction alone does not determine the performance response:
+similar IPC changes can have different counter signatures, and
+aggregate gains can hide workload differences. L1I growth lowers
+Frontend Bound by 2.20 points in three retained contexts; 11 TAGE-
+SC-L edges raise Bad Speculation by 2.42–3.01 points; two MPP-
+TAGE edges agree within 0.13 points across slots (Figure 7). Across
+those 11 TAGE-SC-L edges, Core Bound drops 0.6–1.5 points: IPC
+losses are 3.4–3.7% at four parents without L2 prefetching, versus
+4.2–4.6% at six of seven with it. From Full’s 16 MB L2 parent, TAGE-
+SC-L loses 4.59% with Bad Speculation up 2.98 points, while MPP-
+TAGE loses 4.77% with Frontend Bound up 2.25 points. Similar
+throughput losses therefore point to different next controls.
+ROB expansion lowers Core Bound by 0.76–1.40 points in five of
+six retained contexts. At Full:4, ROB growth lowers Bad Speculation
+by 4.45 points and gains 4.28%, whereas TAGE-SC-L lowers that
+share by 1.80 points with −0.17% IPC. Across nine retained cache
+gains, Memory Bound changes by at most 0.20 points. Initial L2
+prefetchers lower Core Bound by 2.61–4.54 points; SlimAMPM
+gains 32.28% while Bad Speculation rises from 14.00% to 19.84%.
+Slot fractions locate changes in the distribution of execution, while
+IPC determines the net response.
+Workload separation identifies effects hidden by aggregation
+(Figure 8). Within Guide, deepsjeng supplies 76–99% of four
+BOP losses of 2.88–3.96%; mcf loses 0.019–0.032 IPC. At Guide:5,
+gcc/xalancbmk gain 0.012/0.006 IPC while deepsjeng/mcf lose
+0.141/0.019. Growing L2 from 8 to 16 MB instead raises deepsjeng
+from 1.356 to 1.533 IPC without changing the others, although its
+initial Memory Bound share is only 0.069, versus 0.227 Frontend
+Bound and 0.230 Bad Speculation. A small initial fraction does not
+determine the return from the corresponding resource.
+Predictor Intervention
+Speedup
+LocalBP
+Conditional admission
+5.66%
+LocalBP
+Branch admission
+12.86%
+TAGE
+Squash width 32
+21.03%
+LocalBP
+Squash width 32
+29.38%
+Table 2: Random branches, ROB 192; speedup is the ratio of
+baseline to intervention cycles, minus one.
+4.4
+Does wider execution require faster
+recovery?
+A wider pipeline admits more instructions behind each unresolved
+branch, so a misprediction leaves more wrong-path work for the
+ROB to discard. Microbenchmarks with random branches make
+that cost visible. At ROB 192, widening from four to eight changes
+IPC by −8.78% with LocalBP and +6.04% with TAGE; at ROB 64,
+the changes are −2.07% and +10.73%. With ROB 192, L1D 16 KiB,
+and LocalBP, mispredictions fall by 1.46% while cycles rise by 9.63%:
+the wider core mispredicts no more often but pays more for each
+misprediction.
+Raising ROB squash width from 8 to 32 gains 29.38% with LocalBP
+and 21.03% with TAGE (Table 2); width 64 gains 37.95% and 25.67%.
+LocalBP squash cycles fall by 84.08% while mispredictions rise by
+1.49%, so faster removal of wrong-path work, rather than better
+prediction, explains this response. These microbenchmarks test
+recovery apart from the SPEC predictor–ROB interaction.
+The alternative is to admit less work. Branch admission reduces
+rename width from eight to two when at least two ROB branches
+remain unresolved, gaining 12.86%. Conditional admission enables
+that gate only when squashing occupied at least 30% of the preced-
+ing 256 active rename cycles. It gains 5.66% and leaves predictable
+branches and independent additions unchanged. With identical
+loop bytes placed at offset 0 or 32 of a 64-byte block (seeds 23 and
+37), squash width gains 29.50–31.01% when the loop is aligned but
+only 1.13–1.15% at offset 32, where branch addresses also change.
+Conditional admission gains 5.39–5.61% when aligned and is inac-
+tive at offset 32.
+Does request capacity limit contended loads? Three contended
+load cases identify a separate limit: doubling physical MSHRs from
+two to four gains 99.19–99.87% with the admission policy fixed;
+speed doubles with the entries, so requests in flight are the limit.
+Together, these controls distinguish admission of work, removal of
+wrong-path work, and memory requests in flight.
+4.5
+When should a prefetcher reset its learning
+history?
+The L2 Best-Offset prefetcher (BOP) [27] learns from the requests
+that reach L2, and L1D capacity decides which requests those are.
+An offset is the address displacement used to propose another line;
+BOP scores candidate offsets from recent requests and prefetches
+with the best one. A sequence of L1D capacity changes gains 6.8%
+from 64 to 128 KB, while 256 KB is neutral (−0.30%): more L1D hits
+filter requests before they reach L2, so the learned scores describe
+a stream that BOP no longer observes. The architect uses this path
+comparison to add two controls. Usefulness control checks whether
+requests selected by that learning actually help; retraining clears
+the old scores when the observed stream changes. Adaptive BOP
+8
+
+
+Offset
+learning
+Best score
+gate
+Usefulness
+gate
+Prefetch
+issue
+useful/issued per 256-access epoch
+after two low epochs: clear scores, retrain
+Figure 9: Adaptive BOP keeps offset learning and its score
+gate (single borders); usefulness controls issue, retraining
+(dashed).
+improves mean IPC by 1.37% over original BOP across the reported
+matched configurations.
+Offset learning is retained: 46 candidate offsets, two 64-entry
+banks of recent requests, a 60-cycle delay queue, maximum score
+31, up to 100 rounds, and bad score threshold 10. Usefulness is the
+fraction of issued prefetches that are used, measured over each
+epoch of 256 L2 accesses. Below 0.15, issue probability falls 25
+percentage points, to a 25% floor; above 0.35 it rises 25 points.
+Two consecutive low epochs clear scores and recent requests, so
+learning restarts on the current stream (Figure 9). Feedback [36]
+thus governs both issue rate and the lifetime of the learner’s history,
+independently of the offset score.
+4.6
+Why can more accurate prefetching slow a
+transformer?
+The workload here is a transformer’s forward pass, not the language
+model that proposes edits. Issuing only the final prefetch target
+improves accuracy but leaves intervening lines uncovered; filling
+them shortens execution. The fixed TinyStories 15M transformer
+in llama2.c [16] computes next token scores in one FP32 (32-bit
+floating-point) forward pass through six layers at saved token prefix
+positions 16/128. Loading, token selection, and output checks are
+excluded; all 19 runs match native outputs and hashes. Settings are
+width eight, TAGE, L1I 32 KiB, L1D 16 KiB/16 MSHRs, L2 256 KiB,
+and 16 GiB/s bandwidth.
+Which controls select request timing? Without prefetching, nar-
+rowing to four lowers IPC 6.38% at identical work and 957,875
+L2 misses; events with a full IQ rise 644%. At position 16, L1D
+16→64 KiB, MSHRs 16→4, and squash width 8→32 change cycles
+less than 0.01%; admission changes none. These test retention, out-
+standing requests, and recovery. Bandwidth is 0.896 GB/s without
+MSHR exhaustion. Roughly 7.5 million L1D misses and 0.96 million
+L2 misses instead motivate earlier requests.
+DELTA’s three rounds with fixed weights, history, and 1,483
+counters propose stride degree/distance tests. A stride is the address
+difference between accesses by one load; degree counts targets, and
+distance skips strides before the first target. Degree four/distance
+zero gains 355.1%/361.4% at widths four/eight, selecting request
+timing and coverage with width eight fixed.
+Why does accuracy rise while execution slows? The architect spec-
+ifies adaptive lead (distance ahead in strides), issuing only the end-
+point. Each load’s program counter (PC) identifies its state; a fron-
+tier records its farthest proposed address. Lead starts at four: each
+64-line window with over eight absent lines increments it up to 16;
+four windows without absence decrement it toward two. Absent
+means not resident; ordinary demand hits are excluded from notifi-
+cations. Fixed lookahead variants lose 15.50%/8.24% against stride;
+adaptive endpoint control loses 38.17%.
+With 1,875 configuration values, simulator binary, work, and
+output fixed, requests fall 80.47% (3,683,101→719,479), accuracy
+rises 0.035653→0.983862, and L1 misses fall 46.50%, yet cycles rise
+61.72%. An L1D miss either merges with an outstanding request or
+starts service with a new MSHR. Accuracy divides useful by issued
+prefetches; coverage divides useful prefetches by useful prefetches
+plus demand MSHR misses. Accurate requests can therefore leave
+demands starting service late.
+Which counter conditions identify the cause? Both runs commit
+58,645,013 instructions (ROB writes −0.1%), establishing equal work.
+Mispredictions change 2,177→2,181 but examined squashed instruc-
+tions fall 1.2%, directing attention away from extra recovery work.
+MSHR blocking falls 185→0 cycles; load queue full events rise
+12→43, while full IQ events fall 23.9%. L2 misses remain similar
+(958,243→959,714); bandwidth falls 4.07→1.92 GB/s over longer
+execution. Coverage falls 0.865→0.744, demand MSHR allocations
+rise 20,415→243,195 (11.91×), and 250,018 lines are absent, selecting
+request supply for implementation inspection.
+Which state changes restore coverage? The frontier advances be-
+fore queue rejection at a page boundary, suppressing later proposals
+behind an address never requested. Endpoint issue also skips page
+prefixes and intervals opened by increasing lead; greater distance
+fills neither gap. At 40 million instructions, two weight pages have
+32 new demand MSHR allocations, no late merges, and 96 ready
+lines, versus 2/107/19 with stride and 2/0/126 after repair.
+DELTA receives counters and implementation descriptions, con-
+nects request supply to coverage, and proposes frontier control
+and gap filling. The architect specifies and implements both: reset
+progress on page changes and generate every uncovered stride
+address through the endpoint, stopping at the 4 KiB boundary or 16
+candidates with queue admission unchanged. Page prefixes are ini-
+tial cache lines, distinct from token prefixes. State adds 71 bits/entry,
+including a 48-bit frontier (568 bytes/64 entries).
+Repair changes the predicted counters: at position 16, can-
+didates crossing pages fall 234,589→0, demand MSHR alloca-
+tions 243,195→20,871, and coverage rises 0.744→0.978; cycles
+fall 47,960,555→18,446,082. Requests total 949,680 versus stride’s
+3,683,101. The joint repair gains 160.0% over adaptive endpoint con-
+trol, 60.8%/55.3% over stride, and 7.418×/7.092× over no prefetch at
+positions 16/128, connecting coverage to execution time. The repair
+carries over to RISC-V: on gem5 cores with the Large/Mega sizes of
+SonicBOOM [41], an open-source out-of-order RISC-V processor,
+running llama2.c generation, the unchanged controller removes
+all 170,054/168,481 candidates crossing pages, gaining 4.90%/4.35%
+over endpoint control, 7.84%/22.80% over no prefetch, and 1.16%
+over stride on Mega.
+Does shorter execution reduce modeled energy? McPAT [21], at
+45 nm, 1 V, 2 GHz, 350 K, estimates core/cache energy reductions
+from stride of 16.89%/15.91% at positions 16/128. Power rises 14.850/
+14.848→19.842/19.394 W; dynamic energy falls 2.28%/2.13%, so
+shorter leakage duration dominates. At position 128, reads rise
+4.13% (63,183,488→65,795,072 bytes) and cycles blocked on MSHRs
+9
+
+
+0
+5
+10
+15
+20
+25
+1
+1.25
+1.5
+Design index
+Best IPC so far
+Full
+Plan
+Guide
+Record
+Figure 10: Planning raises the peak; feedback speeds conver-
+gence.
+rise 185→4,777. Energy integrates modeled pipeline, predictor,
+execution unit, and cache power over simulated runtime; DRAM,
+interconnect, and the new controller’s implementation delay and
+energy remain outside this boundary.
+4.7
+Does elimination expose new root causes on
+RISC-V?
+Algorithm 1 is applied unchanged to the RISC-V core with Sonic-
+BOOM Mega sizes (ROB 128, load/store queue (LSQ) 32, L1 stride,
+L2 BOP) on workloads outside the recorded histories. Hierarchical
+Navigable Small World (HNSW) vector search [23] incurs 535,405
+L1D misses in 20 million instructions, so the candidates are window,
+request, and cache capacity and prefetch coverage. First, single ed-
+its eliminate capacity: ROB 256, 16 MSHRs, and 1 MiB L2 change
+cycles by +0.02%, −0.13%, and +1.81%. Second, coverage remains
+although stride and BOP are present, so the missed addresses fol-
+low neither a constant stride nor a fixed offset. Third, the miss PCs
+locate the pattern: the search loop reads a neighbor list sequentially
+and loads base+396·id for each identifier; an element holds 132 B of
+links, a 256 B vector, and an 8 B label. Fourth, a necessary condition
+separates this form from indirect prefetchers. The Indirect Mem-
+ory Prefetcher (IMP) [40] and the Differential-Matching Prefetcher
+(DMP) [11] prefetch A[B[i]] as base + (index ≪𝑠), so the scale is
+a power of two; DMP detects the pair by matching differences of
+target addresses against shifted differences of index values. Because
+396 = 4 · 99 is not a power of two, no shift reproduces the measured
+differences. Fifth, the separating control confirms it: with the same
+table, prefetch distance, and L1 placement, matching restricted to
+shifts 0 to 3 (scales 1 to 8) learns only one pattern, of scale 2, and
+gains 0.66% over no L1 prefetcher.
+The repair keeps differential matching and replaces the shift test
+with a division: scale = Δmiss/Δindex, accepted when two succes-
+sive index pairs give the same base and scale. It learns scale 396 at
+three load PCs, learns how many lines beyond the target the loop
+reads (the vector), and prefetches the targets of the next three identi-
+fiers in the line already loaded. Memory reads fall 310,229→179,016.
+The repair gains 7.32% over no L1 prefetcher, 12.25% over the base,
+and 18.23% over the base when combined with ROB 256 and LSQ 64.
+Across nine matched configurations varying window, bus width,
+L2 prefetcher, prefetch distance, and stride, shift matching gains
+0.66–1.32% and the repair 4.47–14.98%. Matched configurations also
+expose a sign reversal: removing stride gains 4.59% with BOP and
+loses 16.9% without it. Elimination thus returns new dependencies
+and a repair on another instruction set, core model, and workload
+class.
+5
+Reuse for Search and Prediction
+The same records that support diagnosis also guide subsequent
+proposals and predictions. We ask how effectively DELTA searches,
+how accurately it predicts the next edit, and whether prediction
+transfers to a wider pipeline without retraining.
+5.1
+How effectively does DELTA guide search?
+Under the reported policies and initial information, DELTA reaches
+the largest mean gain; planning improves peak IPC, while feedback
+reduces evaluations to the peak.
+Over ten seeds with a shared checker, mean IPC gains at ten iter-
+ations are 46% for DELTA, 36% for GA, 33% for Top-Down Greedy,
+and 19% for Random. DELTA reaches IPC 1.44 in 20 evaluations
+versus over 60 for GA; Random does not reach it within 200, and
+Greedy does not reach it over its permitted edits. Greedy improves
+from 33% at ten iterations to 35% at twenty. Evaluation budgets
+count completed simulations rather than iterations.
+Comparing the four variants isolates planning and bottleneck
+feedback (Figure 10). Planning raises peak IPC by 16.08% without
+feedback and 11.33% with it. Feedback raises the peak by 5.04%
+without planning and 0.75% with planning, but Full peaks at edit
+20 versus Plan’s 24. Counting the baseline and stopping at the
+first peak, Record, Guide, Plan, and Full reach IPC 1.28081, 1.34536,
+1.48671, and 1.49785 (gains 32.93%, 39.63%, 54.30%, and 55.46%) in
+26, 24, 26, and 22 evaluations, or 1.27%, 1.65%, 2.09%, and 2.52% per
+evaluation, at model costs of $1.57, $1.51, $1.80, and $1.56. Planning
+improves the best design; feedback reduces the evaluations to reach
+it.
+Full crosses IPC 1.31 with SlimAMPM at edit 2, whereas Plan
+reaches it with DCPT at edit 9. These first L2 prefetchers supply
+60.0% and 66.9% of their gains. Record enables ISB at edit 5 and
+plateaus near 1.28; Guide plateaus near 1.35.
+Across 25 workloads, harmonic mean IPC rises from 0.4828 to
+1.0813 with GPT-5 (2.24×) and 0.9733 with gpt-oss-120b (2.02×).
+Geometric means of per-workload ratios are 1.40× and 1.30×. Three
+memory-intensive workloads starting below IPC 0.17 exceed 3.7×
+with both models; GPT-5 loses at most 1% on any workload.
+5.2
+How accurately can DELTA predict the next
+edit?
+Guide predicts child IPC with 3.30% MAPE and 1.33% median error,
+using no offline simulation corpus (Figure 12). Fifteen of its 25
+predictions are within 2% and 23 within 6.3%. Full, Plan, and Record
+have 3.36%, 4.97%, and 8.24% MAPE; Record’s median is 5.30%.
+Guide’s error falls from 4.96% over its first 13 steps to 1.49% over
+the last 12; Record’s falls from 11.37% to 4.84%.
+These histories contain different queries. Guide’s initial predictor
+and L2 BOP edits have its largest plotted errors, 18.03% and 14.72%.
+Record:16 predicts ISB behind a 32 KB L1I with 19.37% error and
+a −0.01% measured response, while the same policy gains 20.21%
+behind 64 KB. Parent context therefore accompanies prediction
+feedback. Across Record, Plan, and Full, 12 TAGE-SC-L proposals
+follow an earlier regression; ten are regressive and provide ten of
+the 13 regressive contexts, and the 12 cost roughly 1,440 core hours.
+10
+
+
+0
+8
+16
+0
+10
+20
+30
+Target support measurements
+IPC MAPE (%)
+Source IPC
+NN32 (source)
+NN8 (retrained)
+NN32 (retrained)
+RF (retrained)
+DELTA
+(a) All eight workloads
+Independent
+ALU
+Predictable
+branch
+0
+10
+20
+30
+IPC MAPE (%)
+Source IPC
+NN32
+RF
+DELTA
+(b) No target support
+LocalBP
+TAGE
+−10
+−5
+0
+5
+10
+IPC change (%)
+ROB 64
+ROB 192
+(c) Width 4 →8
+Figure 11: Width transfer: (a) 48 queries, ranges over two DELTA repetitions/five NN seeds; (b) no target support, DELTA
+rightmost; (c) random branch IPC changes from four-wide parents, averaged over L1D sizes. Lower error is better. Memory-based
+prediction transfers to a wider core, the gap is largest where width matters, and the same widening helps under TAGE but hurts
+under LocalBP.
+0
+10
+20
+30
+40
+50
+0
+0.2
+0.4
+0.6
+0.8
+1
+Absolute prediction error (%)
+Fraction of predictions
+DELTA-Guide (𝑛= 25)
+DELTA-Record (𝑛= 25)
+Figure 12: IPC prediction error over 25 predictions per vari-
+ant. Low error without offline training makes the predicted
+IPC a usable guide for the next edit.
+5.3
+Can prediction transfer without retraining?
+DELTA incorporates measurements through memory without su-
+pervised training, backpropagation, or fine-tuning. The study with
+fixed queries tests reuse across four-wide and eight-wide cores (Fig-
+ure 11). With no target measurements, DELTA’s IPC error is 6.34%,
+versus 9.11% for frozen NN32 and 9.00% for source IPC reuse. With
+8/16 support measurements, DELTA reaches 1.80%/0.87%, retrained
+NN8 18.13%/6.04%, and RF 7.36%/4.56%.
+Independent additions expose the width response: source IPC
+reuse has 33.33% error, NN32 33.34%, and DELTA 12.77% without
+target support. For predictable branches the corresponding errors
+are 22.69%, 22.71%, and 12.40%. Retaining the source architecture
+and measured behavior helps distinguish additional execution band-
+width from the reversal across predictors of Section 4.4.
+6
+Related Work
+Pipeline slots and bottleneck analysis. Top-Down [38], imple-
+mented in gem5 [8] and Icicle on RISC-V [37], classifies slots as
+Retiring, Bad Speculation, Frontend Bound, or Backend Bound.
+DELTA pairs slot and IPC changes.
+Critical-path prediction identifies instructions determining ex-
+ecution time [9]; interaction cost analysis compares overlapping
+event latencies with individual contributions [10]. ArchExplorer
+allocates resources to bottlenecks [1]; Gus perturbs modeled re-
+sources for instruction-level timing sensitivity [6]; CacheMind ana-
+lyzes caches through traces and program semantics [26]. DELTA
+compares identical edits across parents, using IPC and counters to
+identify core, predictor, window, and cache interactions.
+Design-space exploration. To reduce simulation cost, Lee and
+Brooks [18] fit performance/power regression models to sampled
+simulations; İpek et al. [13] train neural networks for parameter
+tradeoffs. Dubach et al. [5] reuse simulated programs to predict new
+programs’ design spaces with few simulations; Li et al. [19] com-
+bine sampling and boosting. ArchRanker [4] ranks candidate pairs.
+Bayesian optimization balances quality and uncertainty for acceler-
+ator design [31]; BOOM-Explorer [2] combines microarchitecture-
+aware active learning and Gaussian processes for RISC-V BOOM.
+ArchGym [17] supplies a common search–simulator interface. Be-
+yond selecting designs, DELTA retains parents, edits, IPC, and
+counters for neutral and regressive steps.
+Analytical and learned performance models. First-order super-
+scalar [15] and interval [7] models add miss/misprediction penal-
+ties to steady-state throughput, modeling structures and overlap
+without training. Learned models fit labeled relationships. Con-
+corde [28] combines analytical throughput bounds with training on
+trace features. SimNet [20] trains instruction latency predictors on
+simulator traces for GPU-accelerated simulation. TAO [30] transfers
+via functional traces and an embedding shared across microarchi-
+tectures. Ithemal [25] trains networks on measured timings for
+basic-block throughput; DiffTune [32] learns a differentiable simu-
+lator surrogate to fit simulator parameters. DELTA conditions fixed
+pretrained weights on run records to predict child IPC. New mea-
+surements enter memory without task-specific supervised training,
+backpropagation, or fine-tuning; retained parents and edits support
+prediction and root-cause elimination.
+Search with language models. FunSearch [33] and AlphaE-
+volve [29] use automated evaluation scores to guide search over
+generated programs. DELTA retains every evaluated edit’s parent
+and response, including neutral and regressive outcomes.
+Prefetching. Feedback control [36] adjusts prefetching using ac-
+curacy, timeliness, and pollution. IMP [40] and DMP [11] prefetch
+indirect accesses at power-of-two scales; elimination on HNSW
+locates a scale of 396 and repairs matching by division (Section 4.7).
+11
+
+
+7
+Conclusion
+DELTA makes measured design changes reusable for architectural
+reasoning. Parent alignment reveals when instruction supply en-
+ables prefetching, prediction changes the return from window ca-
+pacity, and recovery or request coverage limits throughput. Succes-
+sive counter checks, including IPC, connect these interactions to
+measured controls and controller repairs on x86 and RISC-V cores.
+The same records guide search and prediction without task-specific
+weight training, preserving useful designs and the comparisons
+that explain them.
+Acknowledgments
+We used Perplexity Computer to assist with drafting and restruc-
+turing scientific prose and organizing counter-based analyses. This
+assistance was distinct from the language-model components eval-
+uated as part of DELTA. The authors take full responsibility for the
+paper’s technical content, results, citations, and conclusions.
+References
+[1] Chen Bai, Jiayi Huang, Xuechao Wei, Yuzhe Ma, Sicheng Li, Hongzhong Zheng,
+Bei Yu, and Yuan Xie. 2023. ArchExplorer: Microarchitecture Exploration Via
+Bottleneck Analysis. In Proceedings of the 56th Annual IEEE/ACM International
+Symposium on Microarchitecture (Toronto, ON, Canada) (MICRO ’23). 268–282.
+doi:10.1145/3613424.3614289
+[2] Chen Bai, Qi Sun, Jianwang Zhai, Yuzhe Ma, Bei Yu, and Martin D. F. Wong. 2021.
+BOOM-Explorer: RISC-V BOOM Microarchitecture Design Space Exploration
+Framework. In 2021 IEEE/ACM International Conference On Computer Aided
+Design (ICCAD). 1–9. doi:10.1109/ICCAD51958.2021.9643455
+[3] Christopher H. Chandler, Sudarshan Chari, and Ian Dworkin. 2013. Does your
+gene need a background check? How genetic background impacts the analysis
+of mutations, genes, and evolution. Trends in Genetics 29, 6 (2013), 358–366.
+doi:10.1016/j.tig.2013.01.009
+[4] Tianshi Chen, Qi Guo, Ke Tang, Olivier Temam, Zhiwei Xu, Zhi-Hua Zhou, and
+Yunji Chen. 2014. ArchRanker: A ranking approach to design space exploration.
+In 2014 ACM/IEEE 41st International Symposium on Computer Architecture (ISCA).
+85–96. doi:10.1109/ISCA.2014.6853198
+[5] Christophe Dubach, Timothy Jones, and Michael O’Boyle. 2007. Microarchi-
+tectural Design Space Exploration Using an Architecture-Centric Approach. In
+Proceedings of the 40th Annual IEEE/ACM International Symposium on Microar-
+chitecture (MICRO ’07). 262–271. doi:10.1109/MICRO.2007.12
+[6] Alban Dutilleul, Hugo Pompougnac, Nicolas Derumigny, Gabriel Rodríguez,
+Valentin Trophime, Christophe Guillon, and Fabrice Rastello. 2024. Performance
+Debugging through Microarchitectural Sensitivity and Causality Analysis. Tech-
+nical Report hal-04851704. INRIA. 13 pages.
+https://inria.hal.science/hal-
+04851704v1/document
+[7] Stijn Eyerman, Lieven Eeckhout, Tejas Karkhanis, and James E. Smith. 2009. A
+Mechanistic Performance Model for Superscalar Out-of-Order Processors. ACM
+Transactions on Computer Systems 27, 2, Article 3 (2009). doi:10.1145/1534909.15
+34910
+[8] Joaquín Ferrer, Juan M. Cebrian, Ricardo Fernández-Pascual, and Manuel E.
+Acacio. 2025. Precise characterization of coherence activity in multicores using
+gem5. The Journal of Supercomputing 81, 8 (2025), 935. doi:10.1007/s11227-025-
+07434-0
+[9] Brian Fields, Shai Rubin, and Rastislav Bodík. 2001. Focusing processor policies
+via critical-path prediction. In Proceedings of the 28th Annual International Sym-
+posium on Computer Architecture (ISCA ’01). 74–85. doi:10.1145/379240.379253
+[10] Brian A. Fields, Rastislav Bodík, Mark D. Hill, and Chris J. Newburn. 2003. Using
+interaction costs for microarchitectural bottleneck analysis. In Proceedings of the
+36th Annual IEEE/ACM International Symposium on Microarchitecture (MICRO-36).
+228–242. doi:10.1109/MICRO.2003.1253198
+[11] Gelin Fu, Tian Xia, Zhongpei Luo, Ruiyang Chen, Wenzhe Zhao, and Pengju
+Ren. 2024. Differential-Matching Prefetcher for Indirect Memory Access. In
+Proceedings of the IEEE International Symposium on High-Performance Computer
+Architecture (HPCA ’24). 439–453. doi:10.1109/HPCA57654.2024.00040
+[12] Marius Grannæs, Magnus Jahre, and Lasse Natvig. 2011.
+Storage Efficient
+Hardware Prefetching using Delta-Correlating Prediction Tables. Journal of
+Instruction-Level Parallelism 13 (2011), 1–16. https://jilp.org/vol13/v13paper2.pdf
+[13] Engin İpek, Sally A. McKee, Rich Caruana, Bronis R. de Supinski, and Martin
+Schulz. 2006. Efficiently exploring architectural design spaces via predictive
+modeling. In Proceedings of the 12th International Conference on Architectural
+Support for Programming Languages and Operating Systems (San Jose, California,
+USA) (ASPLOS XII). Association for Computing Machinery, New York, NY, USA,
+195–206. doi:10.1145/1168857.1168882
+[14] Akanksha Jain and Calvin Lin. 2013. Linearizing Irregular Memory Accesses for
+Improved Correlated Prefetching. In Proceedings of the 46th Annual IEEE/ACM
+International Symposium on Microarchitecture (MICRO ’13). 247–259. doi:10.114
+5/2540708.2540730
+[15] Tejas S. Karkhanis and James E. Smith. 2004. A First-Order Superscalar Processor
+Model. In Proceedings of the 31st Annual International Symposium on Computer
+Architecture (ISCA ’04). 338–349. doi:10.1145/1028176.1006729
+[16] Andrej Karpathy. 2023. llama2.c: Inference Llama 2 in one file of pure C. https:
+//github.com/karpathy/llama2.c
+[17] Srivatsan Krishnan, Amir Yazdanbakhsh, Shvetank Prakash, Jason Jabbour,
+Ikechukwu Uchendu, Susobhan Ghosh, Behzad Boroujerdian, Daniel Richins,
+Devashree Tripathy, Aleksandra Faust, and Vijay Janapa Reddi. 2023. Arch-
+Gym: An Open-Source Gymnasium for Machine Learning Assisted Architec-
+ture Design. In Proceedings of the 50th Annual International Symposium on
+Computer Architecture (Orlando, FL, USA) (ISCA ’23). Article 14, 16 pages.
+doi:10.1145/3579371.3589049
+[18] Benjamin C. Lee and David M. Brooks. 2007. Illustrative Design Space Studies
+with Microarchitectural Regression Models. In Proceedings of the 13th IEEE In-
+ternational Symposium on High Performance Computer Architecture (HPCA ’07).
+340–351. doi:10.1109/HPCA.2007.346211
+[19] Dandan Li, Shuzhen Yao, Yu-Hang Liu, Senzhang Wang, and Xian-He Sun. 2016.
+Efficient Design Space Exploration via Statistical Sampling and AdaBoost Learn-
+ing. In Proceedings of the 53rd Annual Design Automation Conference (Austin, TX,
+USA) (DAC ’16). Article 142. doi:10.1145/2897937.2898012
+[20] Lingda Li, Santosh Pandey, Thomas Flynn, Hang Liu, Noel Wheeler, and Adolfy
+Hoisie. 2022. SimNet: Accurate and High-Performance Computer Architecture
+Simulation using Deep Learning. Proceedings of the ACM on Measurement and
+Analysis of Computing Systems 6, 2, Article 25 (2022). doi:10.1145/3530891
+[21] Sheng Li, Jung Ho Ahn, Richard D. Strong, Jay B. Brockman, Dean M. Tullsen,
+and Norman P. Jouppi. 2009. McPAT: An Integrated Power, Area, and Timing
+Modeling Framework for Multicore and Manycore Architectures. In Proceedings
+of the 42nd Annual IEEE/ACM International Symposium on Microarchitecture
+(MICRO ’09). 469–480. doi:10.1145/1669112.1669172
+[22] Jason Lowe-Power, Abdul Mutaal Ahmad, Ayaz Akram, Mohammad Alian, Rico
+Amslinger, Matteo Andreozzi, Adrià Armejach, Nils Asmussen, Brad Beckmann,
+Srikant Bharadwaj, Gabe Black, Gedare Bloom, Bobby R. Bruce, Daniel Rodrigues
+Carvalho, Jeronimo Castrillon, Lizhong Chen, Nicolas Derumigny, Stephan Di-
+estelhorst, Wendy Elsasser, Carlos Escuin, Marjan Fariborz, Amin Farmahini-
+Farahani, Pouya Fotouhi, Ryan Gambord, Jayneel Gandhi, Dibakar Gope, Thomas
+Grass, Anthony Gutierrez, Bagus Hanindhito, Andreas Hansson, Swapnil Haria,
+Austin Harris, Timothy Hayes, Adrian Herrera, Matthew Horsnell, Syed Ali Raza
+Jafri, Radhika Jagtap, Hanhwi Jang, Reiley Jeyapaul, Timothy M. Jones, Matthias
+Jung, Subash Kannoth, Hamidreza Khaleghzadeh, Yuetsu Kodama, Tushar Kr-
+ishna, Tommaso Marinelli, Christian Menard, Andrea Mondelli, Miquel Moreto,
+Tiago Mück, Omar Naji, Krishnendra Nathella, Hoa Nguyen, Nikos Nikoleris,
+Lena E. Olson, Marc Orr, Binh Pham, Pablo Prieto, Trivikram Reddy, Alec Roelke,
+Mahyar Samani, Andreas Sandberg, Javier Setoain, Boris Shingarov, Matthew D.
+Sinclair, Tuan Ta, Rahul Thakur, Giacomo Travaglini, Michael Upton, Nilay Vaish,
+Ilias Vougioukas, William Wang, Zhengrong Wang, Norbert Wehn, Christian
+Weis, David A. Wood, Hongil Yoon, and Éder F. Zulian. 2020. The gem5 Simulator:
+Version 20.0+. arXiv:2007.03152 [cs.AR] https://arxiv.org/abs/2007.03152
+[23] Yury A. Malkov and Dmitry A. Yashunin. 2020. Efficient and Robust Approximate
+Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs. IEEE
+Transactions on Pattern Analysis and Machine Intelligence 42, 4 (2020), 824–836.
+doi:10.1109/TPAMI.2018.2889473
+[24] Takeshi Matsui, Jonathan T. Lee, and Ian M. Ehrenreich. 2017. Genetic suppres-
+sion: Extending our knowledge from lab experiments to natural populations.
+BioEssays 39, 7 (2017), Article 1700023. doi:10.1002/bies.201700023
+[25] Charith Mendis, Alex Renda, Saman Amarasinghe, and Michael Carbin. 2019.
+Ithemal: Accurate, Portable and Fast Basic Block Throughput Estimation using
+Deep Neural Networks. In Proceedings of the 36th International Conference on
+Machine Learning (ICML ’19). 4505–4515. https://proceedings.mlr.press/v97/me
+ndis19a.html
+[26] Kaushal Mhapsekar, Azam Ghanbari, Bita Aslrousta, and Samira Mirbagher-
+Ajorpaz. 2026. CacheMind: From Miss Rates to Why — Natural-Language, Trace-
+Grounded Reasoning for Cache Replacement. In Proceedings of the 31st ACM
+International Conference on Architectural Support for Programming Languages and
+Operating Systems, Volume 2 (ASPLOS ’26). 307–322. doi:10.1145/3779212.3790136
+[27] Pierre Michaud. 2016. Best-Offset Hardware Prefetching. In Proceedings of the
+IEEE International Symposium on High Performance Computer Architecture (HPCA
+’16). 469–480. doi:10.1109/HPCA.2016.7446087
+[28] Arash Nasr-Esfahany, Mohammad Alizadeh, Victor Lee, Hanna Alam, Brett W.
+Coon, David Culler, Vidushi Dadu, Martin Dixon, Henry M. Levy, Santosh Pandey,
+Parthasarathy Ranganathan, and Amir Yazdanbakhsh. 2025. Concorde: Fast
+12
+
+
+and Accurate CPU Performance Modeling with Compositional Analytical-ML
+Fusion. In Proceedings of the 52nd Annual International Symposium on Computer
+Architecture (ISCA ’25). 1480–1494. doi:10.1145/3695053.3731037
+[29] Alexander Novikov, Ngân V˜u, Marvin Eisenberger, Emilien Dupont, Po-Sen
+Huang, Adam Zsolt Wagner, Sergey Shirobokov, Borislav Kozlovskii, Francisco
+J. R. Ruiz, Abbas Mehrabian, M. Pawan Kumar, Abigail See, Swarat Chaudhuri,
+George Holland, Alex Davies, Sebastian Nowozin, Pushmeet Kohli, and Matej
+Balog. 2025. AlphaEvolve: A coding agent for scientific and algorithmic discovery.
+arXiv:2506.13131
+[30] Santosh Pandey, Amir Yazdanbakhsh, and Hang Liu. 2024. TAO: Re-Thinking
+DL-based Microarchitecture Simulation. Proceedings of the ACM on Measurement
+and Analysis of Computing Systems 8, 2, Article 28 (2024). doi:10.1145/3656012
+[31] Brandon Reagen, José Miguel Hernández-Lobato, Robert Adolf, Michael Gelbart,
+Paul Whatmough, Gu-Yeon Wei, and David Brooks. 2017. A Case for Efficient
+Accelerator Design Space Exploration via Bayesian Optimization. In Proceedings
+of the IEEE/ACM International Symposium on Low Power Electronics and Design
+(ISLPED ’17). 1–6. doi:10.1109/ISLPED.2017.8009208
+[32] Alex Renda, Yishen Chen, Charith Mendis, and Michael Carbin. 2020. DiffTune:
+Optimizing CPU Simulator Parameters with Learned Differentiable Surrogates.
+In Proceedings of the 53rd Annual IEEE/ACM International Symposium on Microar-
+chitecture (MICRO ’20). 442–455. doi:10.1109/MICRO50266.2020.00045
+[33] Bernardino Romera-Paredes, Mohammadamin Barekatain, Alexander Novikov,
+Matej Balog, M. Pawan Kumar, Emilien Dupont, Francisco J. R. Ruiz, Jordan S.
+Ellenberg, Pengming Wang, Omar Fawzi, Pushmeet Kohli, and Alhussein Fawzi.
+2024. Mathematical discoveries from program search with large language models.
+Nature 625, 7995 (2024), 468–475. doi:10.1038/s41586-023-06924-6
+[34] André Seznec. 2016. TAGE-SC-L Branch Predictors Again. In 5th JILP Workshop
+on Computer Architecture Competitions: Championship Branch Prediction (CBP-5).
+https://inria.hal.science/hal-01354253
+[35] Timothy Sherwood, Erez Perelman, Greg Hamerly, and Brad Calder. 2002. Auto-
+matically Characterizing Large Scale Program Behavior. In Proceedings of the 10th
+International Conference on Architectural Support for Programming Languages
+and Operating Systems (ASPLOS X). 45–57. doi:10.1145/605397.605403
+[36] Santhosh Srinath, Onur Mutlu, Hyesoon Kim, and Yale N. Patt. 2007. Feedback
+Directed Prefetching: Improving the Performance and Bandwidth-Efficiency of
+Hardware Prefetchers. In Proceedings of the 13th IEEE International Symposium
+on High Performance Computer Architecture (HPCA ’07). 63–74. doi:10.1109/HP
+CA.2007.346185
+[37] Matthew Edwin Weingarten, Michael Grieco, Stephen Edwards, and Tan-
+vir Ahmed Khan. 2025. Icicle: Open-Source Hardware Support for Top-Down
+Microarchitectural Analysis on RISC-V. In Proceedings of the IEEE International
+Symposium on Workload Characterization (IISWC ’25). 464–477. doi:10.1109/IISW
+C66894.2025.00045
+[38] Ahmad Yasin. 2014. A Top-Down method for performance analysis and counters
+architecture. In 2014 IEEE International Symposium on Performance Analysis of
+Systems and Software (ISPASS). 35–44. doi:10.1109/ISPASS.2014.6844459
+[39] Vinson Young and Ajit Krisshna. 2015. Towards Bandwidth-Efficient Prefetching
+with Slim AMPM. In The 2nd Data Prefetching Championship (DPC-2). https:
+//comparch-conf.gatech.edu/dpc2/resource/dpc2_young.pdf
+[40] Xiangyao Yu, Christopher J. Hughes, Nadathur Satish, and Srinivas Devadas.
+2015. IMP: Indirect Memory Prefetcher. In Proceedings of the 48th International
+Symposium on Microarchitecture (MICRO-48). 178–190. doi:10.1145/2830772.2830
+807
+[41] Jerry Zhao, Ben Korpan, Abraham Gonzalez, and Krste Asanović. 2020. Sonic-
+BOOM: The 3rd Generation Berkeley Out-of-Order Machine. In Fourth Workshop
+on Computer Architecture Research with RISC-V (CARRV). https://carrv.github.io/
+2020/papers/CARRV2020_paper_15_Zhao.pdf
+13
