@@ -6,73 +6,55 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-01
-- 运行时间：2026-12-01 17:28:48 UTC+8
+- 最新运行日期：2026-12-02
+- 运行时间：2026-12-02 23:19:37 UTC+8
 - 运行状态：成功
-- 本次总论文数：17
-- 精读区：6
+- 本次总论文数：11
+- 精读区：0
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 17 篇推荐（精读 6 篇，速读 11 篇）
-- 精读：《Reduction of Multiplexer Amplification Noise in Dawn VIR Spectrometer Data》（8.5/10）, 《Joint Controls of Stem Water Storage, Root Conductance, and Rhizosphere Radial Flow on Hydraulic Redistribution》（8.5/10）
-- 速读：《VideoDispatch: Global Planning and Local Searching for Long Video Understanding》（8.2/10）, 《Bifurcation and Nodal Structure of Periodic Gravity Waves with a Density Jump》（8.1/10）, 《Exact Spinal Optima and Numerical Bounds for the Single-Root Maximum Overhang Problem》（8.0/10）
+- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
+- 速读：《The eigenvalue region of doubly stochastic matrices near roots of unity》（7.5/10）, 《Central fibers of quantum skew-symmetric matrices at roots of unity》（7.4/10）, 《Typical Permutation Automorphism Groups of Simple-Root Cyclic Codes》（7.4/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/01/README](/202612/01/README)
+- 详情：[/202612/02/README](/202612/02/README)
 
 ### 精读区论文标签
-1. [Reduction of Multiplexer Amplification Noise in Dawn VIR Spectrometer Data](/202612/01/2611.38406v1-reduction-of-multiplexer-amplification-noise-in-dawn-vir-spectrometer-data)  
-   标签：评分：8.5/10
-   evidence：检索回退候选
-2. [Joint Controls of Stem Water Storage, Root Conductance, and Rhizosphere Radial Flow on Hydraulic Redistribution](/202612/01/2611.40281v1-joint-controls-of-stem-water-storage-root-conductance-and-rhizosphere-radial-flow-on-hydraulic-redistribution)  
-   标签：评分：8.5/10
-   evidence：检索回退候选
-3. [SIRCA: Root Cause Attribution in LLM Agent Trajectories via Static Interventions](/202612/01/2611.38588v1-sirca-root-cause-attribution-in-llm-agent-trajectories-via-static-interventions)  
-   标签：评分：8.4/10
-   evidence：检索回退候选
-4. [Label-free Self-repair of Visual Fragility in World Action Models](/202612/01/2611.39284v1-label-free-self-repair-of-visual-fragility-in-world-action-models)  
-   标签：评分：8.4/10
-   evidence：检索回退候选
-5. [Linear-Time Optimal Leaf Roots beyond 3-Leaf Powers](/202612/01/2611.31464v2-linear-time-optimal-leaf-roots-beyond-3-leaf-powers)  
-   标签：评分：8.3/10
-   evidence：检索回退候选
-6. [Automorphisms Induced on Cartan Tori and Centers of Quantized Enveloping Algebras](/202612/01/2611.30981v2-automorphisms-induced-on-cartan-tori-and-centers-of-quantized-enveloping-algebras)  
-   标签：评分：8.2/10
-   evidence：检索回退候选
+- 本次无精读推荐。
 
 ### 速读区论文标签
-1. [VideoDispatch: Global Planning and Local Searching for Long Video Understanding](/202612/01/2611.35368v1-videodispatch-global-planning-and-local-searching-for-long-video-understanding)  
-   标签：评分：8.2/10
+1. [The eigenvalue region of doubly stochastic matrices near roots of unity](/202612/02/2611.35235v1-the-eigenvalue-region-of-doubly-stochastic-matrices-near-roots-of-unity)  
+   标签：评分：7.5/10
    evidence：检索回退候选
-2. [Bifurcation and Nodal Structure of Periodic Gravity Waves with a Density Jump](/202612/01/2611.35781v1-bifurcation-and-nodal-structure-of-periodic-gravity-waves-with-a-density-jump)  
-   标签：评分：8.1/10
+2. [Central fibers of quantum skew-symmetric matrices at roots of unity](/202612/02/2611.35300v1-central-fibers-of-quantum-skew-symmetric-matrices-at-roots-of-unity)  
+   标签：评分：7.4/10
    evidence：检索回退候选
-3. [Exact Spinal Optima and Numerical Bounds for the Single-Root Maximum Overhang Problem](/202612/01/2611.37113v1-exact-spinal-optima-and-numerical-bounds-for-the-single-root-maximum-overhang-problem)  
-   标签：评分：8.0/10
+3. [Typical Permutation Automorphism Groups of Simple-Root Cyclic Codes](/202612/02/2611.35449v1-typical-permutation-automorphism-groups-of-simple-root-cyclic-codes)  
+   标签：评分：7.4/10
    evidence：检索回退候选
-4. [On the Singularities of Corotated Elasticity](/202612/01/2611.37613v1-on-the-singularities-of-corotated-elasticity)  
-   标签：评分：8.0/10
+4. [Nonsymmetric Newton Interpolation and Relative Habiro Lifts of Type-$A$ Knot Invariants](/202612/02/2611.35491v1-nonsymmetric-newton-interpolation-and-relative-habiro-lifts-of-type-a-knot-invariants)  
+   标签：评分：7.3/10
    evidence：检索回退候选
-5. [On the parity of kth roots of permutations](/202612/01/2611.38356v1-on-the-parity-of-kth-roots-of-permutations)  
-   标签：评分：7.9/10
+5. [Tunneling governs the current jumps of the boundary-driven XXZ chain](/202612/02/2611.35513v1-tunneling-governs-the-current-jumps-of-the-boundary-driven-xxz-chain)  
+   标签：评分：7.3/10
    evidence：检索回退候选
-6. [Closed bifurcation loops for periodic gravity waves with two layers of constant vorticity](/202612/01/2611.35612v1-closed-bifurcation-loops-for-periodic-gravity-waves-with-two-layers-of-constant-vorticity)  
-   标签：评分：7.8/10
+6. [ChainVul: A Root-Cause-Chain-Based Vulnerability Benchmark for Precise LLM and Agent Assessment](/202612/02/2611.37035v1-chainvul-a-root-cause-chain-based-vulnerability-benchmark-for-precise-llm-and-agent-assessment)  
+   标签：评分：7.2/10
    evidence：检索回退候选
-7. [The full shadow of a polynomial III. Semialgebraicity and reflection rigidity](/202612/01/2611.36494v1-the-full-shadow-of-a-polynomial-iii-semialgebraicity-and-reflection-rigidity)  
-   标签：评分：7.8/10
-   evidence：检索回退候选
-8. [The local survival threshold of the contact process on regular and periodic trees](/202612/01/2611.37823v1-the-local-survival-threshold-of-the-contact-process-on-regular-and-periodic-trees)  
-   标签：评分：7.7/10
-   evidence：检索回退候选
-9. [Quadratic Rational Transformations and Binomial Defining Equations over Finite Fields](/202612/01/2611.39726v1-quadratic-rational-transformations-and-binomial-defining-equations-over-finite-fields)  
+7. [Minimal coupling before or after quantization: a 2PN comparison in Schwarzschild spacetime](/202612/02/2611.40992v1-minimal-coupling-before-or-after-quantization-a-2pn-comparison-in-schwarzschild-spacetime)  
    标签：评分：6.9/10
    evidence：检索回退候选
-10. [Local Square-Root Cancellation for Quartic Weyl Sums](/202612/01/2611.39850v1-local-square-root-cancellation-for-quartic-weyl-sums)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-11. [Floquet multiplicities and Krein signatures of elliptic relative equilibria](/202612/01/2611.40162v1-floquet-multiplicities-and-krein-signatures-of-elliptic-relative-equilibria)  
+8. [Programmatic Multimodal Memory: Learning to Read Long Videos with Code](/202612/02/2611.41408v1-programmatic-multimodal-memory-learning-to-read-long-videos-with-code)  
    标签：评分：6.8/10
+   evidence：检索回退候选
+9. [Mixed-Initiative Mining of Root-Cause Analyses into Audit Priors for C/C++ Vulnerability Hunting](/202612/02/2611.31744v2-mixed-initiative-mining-of-root-cause-analyses-into-audit-priors-for-cc-vulnerability-hunting)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+10. [The polygonal Weinstock inequality and quantitative stability](/202612/02/2611.32028v2-the-polygonal-weinstock-inequality-and-quantitative-stability)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+11. [Damping Ratio and Convergence Rate Analysis for Inverter-Based Power Systems via Root Locus](/202612/02/2611.32111v1-damping-ratio-and-convergence-rate-analysis-for-inverter-based-power-systems-via-root-locus)  
+   标签：评分：6.3/10
    evidence：检索回退候选
 
 
