@@ -6,55 +6,64 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-02
-- 运行时间：2026-12-02 23:19:37 UTC+8
+- 最新运行日期：2026-12-03
+- 运行时间：2026-12-04 04:44:20 UTC+8
 - 运行状态：成功
-- 本次总论文数：11
-- 精读区：0
+- 本次总论文数：14
+- 精读区：3
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《The eigenvalue region of doubly stochastic matrices near roots of unity》（7.5/10）, 《Central fibers of quantum skew-symmetric matrices at roots of unity》（7.4/10）, 《Typical Permutation Automorphism Groups of Simple-Root Cyclic Codes》（7.4/10）
+- 今日共生成 14 篇推荐（精读 3 篇，速读 11 篇）
+- 精读：《DentUnity: One Deduplicated Dataset to Train and Evaluate Dental Classification, Detection and Segmentation》（8.6/10）, 《MCSP: Incorporating multi-view coherence and shape priors in diffusion models for tooth generation》（8.5/10）
+- 速读：《A Compact Rooted-Tree ILP Formulation for the Balanced Minimum Evolution Problem》（7.9/10）, 《Orbit norms, tensor powers, and joint subnormality》（7.8/10）, 《Exponentially many protected zero modes and spectral universality in Floquet many-body systems》（7.3/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/02/README](/202612/02/README)
+- 详情：[/202612/03/README](/202612/03/README)
 
 ### 精读区论文标签
-- 本次无精读推荐。
+1. [DentUnity: One Deduplicated Dataset to Train and Evaluate Dental Classification, Detection and Segmentation](/202612/03/2612.03671v1-dentunity-one-deduplicated-dataset-to-train-and-evaluate-dental-classification-detection-and-segmentation)  
+   标签：评分：8.6/10
+   evidence：检索回退候选
+2. [MCSP: Incorporating multi-view coherence and shape priors in diffusion models for tooth generation](/202612/03/2612.02959v1-mcsp-incorporating-multi-view-coherence-and-shape-priors-in-diffusion-models-for-tooth-generation)  
+   标签：评分：8.5/10
+   evidence：检索回退候选
+3. [Error Sensitive Decoding of AG Codes](/202612/03/2612.03143v1-error-sensitive-decoding-of-ag-codes)  
+   标签：评分：8.0/10
+   evidence：检索回退候选
 
 ### 速读区论文标签
-1. [The eigenvalue region of doubly stochastic matrices near roots of unity](/202612/02/2611.35235v1-the-eigenvalue-region-of-doubly-stochastic-matrices-near-roots-of-unity)  
-   标签：评分：7.5/10
+1. [A Compact Rooted-Tree ILP Formulation for the Balanced Minimum Evolution Problem](/202612/03/2612.04269v1-a-compact-rooted-tree-ilp-formulation-for-the-balanced-minimum-evolution-problem)  
+   标签：评分：7.9/10
    evidence：检索回退候选
-2. [Central fibers of quantum skew-symmetric matrices at roots of unity](/202612/02/2611.35300v1-central-fibers-of-quantum-skew-symmetric-matrices-at-roots-of-unity)  
-   标签：评分：7.4/10
+2. [Orbit norms, tensor powers, and joint subnormality](/202612/03/2612.00488v1-orbit-norms-tensor-powers-and-joint-subnormality)  
+   标签：评分：7.8/10
    evidence：检索回退候选
-3. [Typical Permutation Automorphism Groups of Simple-Root Cyclic Codes](/202612/02/2611.35449v1-typical-permutation-automorphism-groups-of-simple-root-cyclic-codes)  
-   标签：评分：7.4/10
-   evidence：检索回退候选
-4. [Nonsymmetric Newton Interpolation and Relative Habiro Lifts of Type-$A$ Knot Invariants](/202612/02/2611.35491v1-nonsymmetric-newton-interpolation-and-relative-habiro-lifts-of-type-a-knot-invariants)  
+3. [Exponentially many protected zero modes and spectral universality in Floquet many-body systems](/202612/03/2611.37172v1-exponentially-many-protected-zero-modes-and-spectral-universality-in-floquet-many-body-systems)  
    标签：评分：7.3/10
    evidence：检索回退候选
-5. [Tunneling governs the current jumps of the boundary-driven XXZ chain](/202612/02/2611.35513v1-tunneling-governs-the-current-jumps-of-the-boundary-driven-xxz-chain)  
-   标签：评分：7.3/10
-   evidence：检索回退候选
-6. [ChainVul: A Root-Cause-Chain-Based Vulnerability Benchmark for Precise LLM and Agent Assessment](/202612/02/2611.37035v1-chainvul-a-root-cause-chain-based-vulnerability-benchmark-for-precise-llm-and-agent-assessment)  
+4. [Quantitative Hajós Theory and Sharp Stability of Lattice Cube Tilings](/202612/03/2611.38251v1-quantitative-hajs-theory-and-sharp-stability-of-lattice-cube-tilings)  
    标签：评分：7.2/10
    evidence：检索回退候选
-7. [Minimal coupling before or after quantization: a 2PN comparison in Schwarzschild spacetime](/202612/02/2611.40992v1-minimal-coupling-before-or-after-quantization-a-2pn-comparison-in-schwarzschild-spacetime)  
+5. [Structure-Aware Merkle Trees for Tamper-Localizable Dataset and Model Integrity on Blockchain and Distributed Storage](/202612/03/2611.38890v1-structure-aware-merkle-trees-for-tamper-localizable-dataset-and-model-integrity-on-blockchain-and-distributed-storage)  
+   标签：评分：7.2/10
+   evidence：检索回退候选
+6. [A probable-prime test with a proven per-input error bound from anchored roots of unity](/202612/03/2612.00059v1-a-probable-prime-test-with-a-proven-per-input-error-bound-from-anchored-roots-of-unity)  
    标签：评分：6.9/10
    evidence：检索回退候选
-8. [Programmatic Multimodal Memory: Learning to Read Long Videos with Code](/202612/02/2611.41408v1-programmatic-multimodal-memory-learning-to-read-long-videos-with-code)  
+7. [Provenance Laundering in AI-to-AI Information Circulation](/202612/03/2612.00061v1-provenance-laundering-in-ai-to-ai-information-circulation)  
    标签：评分：6.8/10
    evidence：检索回退候选
-9. [Mixed-Initiative Mining of Root-Cause Analyses into Audit Priors for C/C++ Vulnerability Hunting](/202612/02/2611.31744v2-mixed-initiative-mining-of-root-cause-analyses-into-audit-priors-for-cc-vulnerability-hunting)  
-   标签：评分：6.5/10
+8. [Volatility of volatility and leverage under infinite-variation jumps: a square-root law](/202612/03/2612.00542v1-volatility-of-volatility-and-leverage-under-infinite-variation-jumps-a-square-root-law)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-10. [The polygonal Weinstock inequality and quantitative stability](/202612/02/2611.32028v2-the-polygonal-weinstock-inequality-and-quantitative-stability)  
-   标签：评分：6.4/10
+9. [Dimers and $n$-Valued Groups](/202612/03/2612.02364v1-dimers-and-n-valued-groups)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-11. [Damping Ratio and Convergence Rate Analysis for Inverter-Based Power Systems via Root Locus](/202612/02/2611.32111v1-damping-ratio-and-convergence-rate-analysis-for-inverter-based-power-systems-via-root-locus)  
-   标签：评分：6.3/10
+10. [Optimistic Predicate Logic: Rethinking Multi-Objective Bayesian Optimization](/202612/03/2612.02926v1-optimistic-predicate-logic-rethinking-multi-objective-bayesian-optimization)  
+   标签：评分：6.7/10
+   evidence：检索回退候选
+11. [On Common Zeros of Real-Rooted Exponential Sums via Lee-Yang Polynomials](/202612/03/2612.03026v1-on-common-zeros-of-real-rooted-exponential-sums-via-lee-yang-polynomials)  
+   标签：评分：6.6/10
    evidence：检索回退候选
 
 
