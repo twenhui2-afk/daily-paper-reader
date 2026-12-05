@@ -1,0 +1,2712 @@
+ScaleTok: How Should Latent Token Budgets Scale for Diffusion Transformers?
+Yusuf Dalva1,2*
+Arpit Bansal1
+Ashwini Pokle1
+Peyman Milanfar1
+Mauricio Delbracio1
+1Google
+2Virginia Tech
+scaletok.github.io
+Abstract
+Training generative vision models natively across multiple
+resolutions and aspect ratios is costly with standard patch-
+based tokenizers.
+The visual token count grows linearly
+with image area, while the cost of computing self-attention
+scores in a diffusion transformer (DiT) grows quadrati-
+cally with token count. We introduce ScaleTok, a continu-
+ous visual tokenizer that decouples latent sequence length
+from the patch grid.
+Its Continuous Aspect-Aware Posi-
+tional Embeddings (CAPE) crop a shared coordinate grid to
+each aspect ratio before interpolation, enabling us to com-
+pare fixed, square-root, and linear allocation while train-
+ing a single tokenizer per configuration jointly across four
+ImageNet-1K geometries. To distinguish the capacity avail-
+able inside the tokenizer from the visual budget passed to
+the generator, we vary the number of padded text positions
+while holding the class name and visual budget fixed. With
+a ViT-B/16 backbone, these additional positions improve re-
+construction FID under fixed and square-root allocation at
+larger image sizes but worsen it under linear allocation,
+suggesting a register-like role when the visual budget is con-
+strained. We show that the visual budget can grow with the
+square root of image area while retaining both reconstruc-
+tion fidelity and generation quality. At 512 × 512 with 256
+text-token positions, square-root allocation approaches lin-
+ear reconstruction fidelity with half as many visual tokens
+and yields comparable generation FID at roughly half the
+estimated DiT-XL cost per denoising step.
+1. Introduction
+As generative vision models scale, training them natively
+across multiple resolutions and diverse aspect ratios has be-
+come an important design consideration. Whether operating
+in compressed latent space or pixel space, the computational
+cost of a transformer depends on the number of tokens it
+processes. In diffusion transformers (DiTs) [42], the cost
+1This work was done during an internship at Google.
+of computing self-attention scores scales quadratically with
+sequence length, making the visual token budget inherited
+by the generator an important factor in downstream training
+and inference cost.
+Area-proportional allocation is one endpoint of the de-
+sign space. At the other, a fixed budget gives every image
+the same number of visual tokens. Variable-length tokeniz-
+ers allow intermediate budgets [1, 40], raising the question
+of how quickly the visual token budget should grow with im-
+age area to balance reconstruction fidelity against sequence
+length. The visual budget needed for reconstruction may
+also depend on what the tokenizer can recover from text.
+TexTok [59] uses descriptive captions, which can convey
+details about an individual image that a class name alone
+cannot supply. Beyond the information the words convey,
+the text sequence also provides positions that participate in
+the tokenizer’s computation. Can these positions aid re-
+construction when the visual budget is limited, even if they
+carry no additional descriptive information?
+In this work, we present a systematic empirical study of
+the qualitative and quantitative tradeoffs governing multi-
+resolution visual tokenization. To compare allocation rules
+across resolutions and aspect ratios, we need to vary latent
+sequence length independently of the patch grid while pre-
+serving coordinate scale as the aspect ratio changes. To this
+end, we develop ScaleTok, a unified continuous visual au-
+toencoder in which a set of learned latent tokens attends to
+the 2D patch grid to form a compact 1D representation. An
+allocation rule determines how the number of latent tokens
+passed to the generator grows with image area.
+By projecting patches onto a shared master coordinate
+system and varying latent sequence length within a single
+ViT backbone, ScaleTok allows us to compare token al-
+location rules across resolutions and aspect ratios, with a
+single tokenizer trained jointly across geometries for each
+configuration. To support these variable-length sequences
+across diverse spatial dimensions, we introduce Continuous
+Aspect-Aware Positional Embeddings (CAPE). CAPE pro-
+vides a shared coordinate system by cropping the master
+grid to each aspect ratio before resizing it to the patch grid,
+1
+arXiv:2612.06314v1  [cs.CV]  3 Dec 2026
+
+
+(a) Token–quality trade-off
+256 text-token positions
+(b) Detail at 512×512 (top 5×, bottom 4×)
+(c) Padded text workspace
+Allocation rule
+Fixed (constant)
+Square-root
+Linear
+0.6
+0.7
+0.8
+Reconstruction rFID ↓
+256 × 512
+256
+362
+512
+1024
+0.4
+0.5
+0.6
+0.7
+0.8
+Reconstruction rFID ↓
+512 × 512
+256
+(237G)
+512
+(490G)
+1024
+(1049G)
+Latent tokens
+Latent tokens (DiT-XL GFLOPs)
+Square-root vs. linear
+−53% DiT FLOPs
+gFID: 1.73 vs. 1.84
+1
+1
+1
+1
+2
+2
+2
+2
+Input
+512 × 512
+Ground
+truth
+ρfixed
+K = 256
+ρsqrt
+K = 512
+ρlinear
+K = 1024
+4× base
+area
+Target
+detail
+0.76 rFID
+blurred
+0.51 rFID
+−53% FLOPs
+0.50 rFID
+1× FLOPs
+Class name fixed; pad slots vary
+T = 128
+class
+pad
+T = 256
+class
++128 pad slots
+-0.2
+-0.1
+0.0
+0.1
+ΔrFID at 512² ↓
+-0.042
+-0.112
++0.072
+ρfixed
+(256)
+ρsqrt
+(512)
+ρlinear
+(1024)
+Figure 1. How should latent token budgets scale with image resolution? Each configuration uses a single tokenizer trained jointly
+across all four geometries. (a) The top and bottom plots compare allocation rules at 256 × 512 and 512 × 512, respectively, with 256
+text-token positions. Fixed allocation keeps the visual budget constant, while square-root and linear allocation scale it with image area at
+different rates. At 512×512, square-root allocation approaches linear reconstruction fidelity with half the visual tokens, reducing estimated
+DiT-XL FLOPs per denoising step by 53% while yielding comparable gFID (1.73 vs. 1.84). Parentheses below the lower plot report the
+corresponding GFLOPs. (b) Matched crops of the bird’s head (5×) and lemur’s tail (4×) show that square-root allocation preserves fine
+detail comparable to linear allocation. (c) Holding the class name fixed, increasing text-token capacity from 128 to 256 positions through
+padding improves rFID under fixed and square-root allocation but worsens it under linear allocation. This interaction is consistent with a
+register-like role for the additional positions, which do not enter the DiT sequence.
+avoiding unequal stretching along the two axes. By allow-
+ing the visual token budget to grow more slowly than image
+area, ScaleTok can preserve reconstruction fidelity with a
+shorter sequence, enabling more efficient downstream DiT
+training. Using this framework, we evaluate three capacity
+allocation policies (fixed, square-root, and linear in image
+area). Holding the class name fixed, we ask whether addi-
+tional padded text-token positions can provide register-like
+capacity for reconstruction when the visual budget is lim-
+ited.
+Our analysis yields two primary empirical insights. First,
+we find that the visual token budget can grow sub-linearly
+with image area, with square-root allocation approaching
+the reconstruction quality of linear scaling at 512 × 512 us-
+ing half as many visual tokens. The same rule yields similar
+reconstruction fidelity across wide and tall inputs. Second,
+by varying the padded text sequence length while holding
+the text content fixed, we find that additional text-token po-
+sitions can improve reconstruction without increasing the
+visual budget. This benefit depends on the visual capacity
+already available. At larger image sizes, the added positions
+lower reconstruction FID under fixed and square-root allo-
+cation but raise it under linear allocation, consistent with a
+register-like role for these positions [8] when visual capac-
+ity is constrained. We summarize our main contributions
+below.
+• We introduce ScaleTok, a unified visual tokenizer for im-
+ages of varying resolutions and aspect ratios. An explicit
+allocation rule controls how the length of its 1D latent
+representation scales with image area. To support these
+geometries within a single model, we propose Continu-
+ous Aspect-Aware Positional Embeddings (CAPE), which
+crop a shared coordinate grid to each aspect ratio before
+resizing it, avoiding unequal stretching of the two axes.
+• We present a controlled analysis of how latent capacity
+should scale with image area across different backbone
+widths. Square-root allocation approaches the reconstruc-
+tion fidelity of linear allocation with a shorter sequence,
+reducing downstream DiT compute while retaining com-
+parable generation quality.
+• We show that additional text-token positions can improve
+reconstruction without lengthening the visual sequence
+passed to the generator. By holding the text content fixed,
+we isolate the contribution of these positions and show
+how their benefit depends on the available visual capac-
+ity.
+2. Related Work
+Token Budgets in Visual Tokenization.
+Latent genera-
+tive models operate in a compressed space produced by
+an autoencoder [15, 44], whose 2D grid sets the sequence
+length and quadratic attention cost of diffusion transform-
+2
+
+
+ers [16, 42]. Recent tokenizers replace this grid with com-
+pact or variable-length sequences [1, 31, 39, 57], pursue
+stronger spatial compression [6, 53], or allocate tokens by
+content complexity [12, 13, 22, 47, 54]. ChannelTok [41]
+enables flexible-length image tokenization by retaining pre-
+fixes of latent channels ordered by semantic importance.
+Token merging combines existing tokens to shorten se-
+quences within the downstream denoiser [4, 34] or tok-
+enizer [30, 31]. The design space of visual representations
+spans two extremes: implicit neural fields [7, 14, 38, 48]
+fix representational capacity independently of output res-
+olution, while grid tokenizers scale it linearly with image
+area. ScaleTok directly learns a compact latent representa-
+tion under an allocation rule based on image area, allowing
+us to study how latent length should scale to preserve recon-
+struction and generation quality.
+Semantic Conditioning and Auxiliary Tokens.
+Tex-
+Tok [59] uses descriptive captions to offload global seman-
+tics from a compressed visual representation, but remains
+tied to fixed square grids. Multimodal super-resolution also
+combines text with spatial cues, such as depth and segmen-
+tation, to improve reconstruction fidelity [37]. Register to-
+kens [8, 26] separately show that auxiliary positions can
+provide transformers with computational workspace. We
+connect these ideas by studying how text-token capacity
+affects multi-resolution compression, including when the
+added tokens carry no denser supervision.
+Resolution-Agnostic Transformers and Tokenizer Anal-
+yses.
+NaViT [9], FlexiViT [3], and FiT [35] adapt
+transformers to variable image geometries, while Native-
+Resolution Image Synthesis extends this setting to diffusion
+generation [51].
+ViTok [23] studies how tokenizer scal-
+ing affects reconstruction and generation. ARTA [21] al-
+locates finer tokens near predicted class boundaries for se-
+mantic segmentation, while BudgetPix [27] allocates tokens
+according to local image complexity for pixel-space diffu-
+sion. Spectral Image Tokenizer [17] studies progressive re-
+construction and generation by adding discrete codes from
+coarse to fine wavelet scales, while VibeToken [40] asks
+whether a short discrete sequence can support autoregres-
+sive generation at higher resolutions without increasing the
+token budget. With ScaleTok, we study how the continu-
+ous latent budget should scale with image area for recon-
+struction and diffusion generation. We propose Continuous
+Aspect-Aware Positional Embeddings (CAPE), which crop
+a shared grid to each aspect ratio before resizing, avoiding
+unequal stretching along the two axes. CAPE enables us
+to train tokenizers jointly across geometries under different
+allocation rules.
+3. Method
+ScaleTok maps images of varying resolutions and aspect ra-
+tios into compact 1D latent sequences (Figure 2). An ex-
+plicit allocation rule sets latent sequence length from image
+area, allowing us to compare fixed, square-root, and linear
+allocation within a shared architecture and coordinate sys-
+tem. Our central hypothesis is that square-root allocation
+can retain the benefit of additional tokens without transfer-
+ring the full growth in image area to the generator.
+3.1. Preliminaries and Problem Setup
+Latent Generative Modeling.
+A tokenizer maps an im-
+age x ∈RHpix×Wpix×3 to the input sequence Z ∈RK×dz
+of a diffusion transformer (DiT). Non-overlapping p × p
+patches form a grid H = Hpix/p, W = Wpix/p, with
+P = HW patch tokens. For fixed-stride grid tokenizers,
+the generator’s sequence length grows linearly with image
+area (K ∝P).
+Computational Cost of the Budget.
+The generator
+projects each dz-dimensional latent token to width D, giv-
+ing each transformer block a cost of O(KD2 +K2D). Pro-
+jections and MLPs scale linearly with K, while the attention
+term scales quadratically. Their balance depends on K/D,
+with linear terms dominating at small ratios and attention
+at large ratios.
+Doubling both height and width dimen-
+sions quadruples grid-based K at fixed D, so slowing token-
+budget growth reduces both terms and delays the attention-
+dominated regime across layers and sampling steps.
+Token Allocation Rules.
+Let Kbase denote the budget at
+a base grid with Pbase patches and let a = P/Pbase. An
+allocation rule ρ maps this area ratio to
+Kρ = max
+ Kbase, round(Kbase · ρ(a))
+
+,
+ρfixed(a) = 1,
+ρsqrt(a) = √a,
+ρlinear(a) = a.
+(1)
+The fixed rule yields a resolution-independent code analo-
+gous to an implicit field [7, 48]; the linear rule preserves
+token density; and the square-root rule grows sub-linearly
+with area. At four times the base area they allocate Kbase,
+2Kbase, and 4Kbase tokens, respectively (see Figure 1(a)).
+The square-root rule is therefore the decisive intermediate
+case: it tests whether maintaining reconstruction fidelity re-
+quires the latent budget to grow in direct proportion to im-
+age area, or whether slower growth is sufficient.
+Research Questions.
+We ask whether ρsqrt can match lin-
+ear allocation as area grows, which sources of capacity
+make that compression possible, and what cost remains for
+the generator (RQ1); and how one coordinate system can
+preserve orientation and resolution consistency as (H, W)
+3
+
+
+changes (RQ2). Figure 1(c) previews the key interaction
+behind RQ1: the useful latent budget changes with the com-
+putational capacity available around the bottleneck.
+3.2. Allocation, Conditioning, and Capacity
+Every configuration uses a single model trained jointly
+across all resolutions and aspect ratios, with neither
+resolution-specific weights nor resolution-specific posi-
+tional embeddings. Within this shared setting, we compare
+fixed, square-root, and linear allocation to test whether re-
+construction quality requires latent capacity to grow in di-
+rect proportion to image area, or whether slower growth is
+sufficient.
+We then separate latent capacity from two other sources
+of representational capacity: text-token capacity and back-
+bone width. In our class-conditional setup, the encoder and
+decoder receive embeddings of the image’s class name from
+a frozen T5-XL [43]. Varying the padded sequence length
+while keeping the class name unchanged isolates the con-
+tribution of the additional positions. This lets us examine
+whether these positions provide register-like capacity [8]
+when the visual budget is constrained, and how their benefit
+changes as latent capacity increases. To distinguish text-
+token capacity from descriptive content, we also evaluate
+ScaleTok-Caption, which replaces class names with dense
+image captions under linear allocation while keeping the
+visual and text-token budgets, backbone, and training setup
+fixed. Finally, we compare two versions of ScaleTok, a ViT-
+B/16 model (Base) and a narrower model (Micro), to test
+whether allocation trends persist across backbone widths.
+3.3. The ScaleTok Architecture
+Native-Geometry Encoding.
+ScaleTok follows the im-
+age from its native geometry into a variable-length bottle-
+neck and back to a requested target geometry (Figure 2).
+The encoder extracts p × p patches without resizing the im-
+age, then concatenates the resulting P patch tokens with
+T text tokens and Kρ learnable latent tokens. Full self-
+attention mixes all three groups, but only the latent tokens
+are projected to Z ∈RKρ×dz. The patch and encoder-side
+text tokens are discarded, ensuring that ρ alone determines
+the sequence crossing the visual bottleneck.
+Continuous
+Aspect-Aware
+Positional
+Embeddings.
+Supporting native geometries requires these streams to
+share a coordinate system without deforming it as the aspect
+ratio changes.
+Directly interpolating a square positional
+table onto a non-square grid stretches its axes unequally.
+Continuous Aspect-Aware Positional Embeddings (CAPE)
+instead crop before interpolation (Figure 2b). Factorized
+tables PEy, PEx ∈RG×D represent a master grid of G2
+coordinates. For grid (H, W), the longer axis retains all G
+entries and the shorter is cropped proportionally:
+Hcrop = rnd
+
+G ·
+H
+max(H,W )
+
+, Wcrop = rnd
+
+G ·
+W
+max(H,W )
+
+(2)
+Each cropped table is resized along its own axis by 1D bi-
+linear interpolation, and patch (i, j) receives the broadcast
+sum
+PE(i, j) = Resize1D
+ PEy[:Hcrop], H
+
+(i)
++ Resize1D
+ PEx[:Wcrop], W
+
+(j).
+(3)
+Geometry-Conditioned Decoding.
+The crop-first order-
+ing preserves one coordinate density across aspect ratios
+and grounds both encoder patches and decoder queries in
+the same system. For decoding, the target queries com-
+bine a learnable base embedding with CAPE coordinates
+for (Htgt, Wtgt), while a fresh set of text tokens is supplied
+by the frozen text encoder. The query and latent streams
+interact through dual-stream blocks with joint attention and
+2D rotary embeddings. The decoded queries are then pro-
+jected back to patches, rearranged into the target image, and
+refined by a lightweight convolution. Treating target geom-
+etry as an argument allows one decoder to reconstruct every
+supported shape, while the shared coordinate density pre-
+dicts comparable behavior when height and width are ex-
+changed.
+Multi-Resolution Training.
+The same geometric flexi-
+bility must also hold in the training signal.
+ScaleTok is
+trained as a continuous autoencoder with pixel, perceptual,
+and adversarial supervision. For a reconstruction ˆx of input
+x, the objective is
+L =
+x −ˆx
+
+1 + λperc LLPIPS
+ x, ˆx
+
++ λadv Ladv
+ ˆx
+
+. (4)
+A fully convolutional PatchGAN supplies Ladv. Its spatial
+score map scales with the input, allowing one discrimina-
+tor to supervise every geometry. Adversarial supervision
+favors perceptual realism, while the reconstruction terms
+favor agreement with the specific input; overemphasizing
+either can improve one objective at the expense of the other.
+This tension changes with resolution, aspect ratio, and com-
+pression strength, so a fixed adversarial weight would im-
+pose a different effective balance across configurations. We
+instead adapt the weight from the gradient norms of the
+pixel reconstruction and adversarial objectives at the final
+decoder layer Gℓ:
+λadv = clip
+
+∥∇GℓL1∥2
+∥∇GℓLadv∥2 + ϵ, 0, τ
+
+· wadv,
+(5)
+The ceiling τ prevents adversarial gradients from dominat-
+ing. Batches alternate across geometries under ρ; warmup,
+EMA, and optimization details appear in Appendix A.
+4
+
+
+(a) Token flow through ScaleTok
+Patches
++ CAPE
+Text tokens
+class name
+Latent tokens
+learned
+Visual latents
+Kρ tokens
+Text tokens
+fresh embeddings
+Target queries
++ CAPE
+ViT encoder
+ViT decoder
+Input image
+256 × 512
+Discard patch and text outputs
+Reconstruction
+(b) Continuous Aspect-Aware Positional Embeddings (CAPE)
+Column table
+Row table
+columns
+rows
+Two learned tables
+Crop to aspect ratio
+Resize each axis
+Add at each patch
+One per spatial axis
+Keep 16 rows, all 32 columns
+To target height and width
+Same input: 16 × 32 patches
+Figure 2. A single tokenizer for variable geometries and token budgets. (a) Image patches, text tokens, and Kρ learnable latent tokens
+interact through joint attention in the ViT encoder. Only the resulting latent sequence crosses the visual bottleneck; the decoder receives
+fresh text tokens and spatial queries for the requested output geometry. (b) CAPE first crops a factorized master coordinate grid to match
+the aspect ratio, then resizes it with bilinear interpolation. This crop-first construction changes spatial coverage without stretching either
+coordinate axis, allowing the same encoder and decoder to serve every evaluated geometry.
+Downstream Generator.
+The tokenizer encodes spatial
+geometry through CAPE’s factorized, NaViT-style posi-
+tional embeddings. After tokenizer training, standardized Z
+becomes the one-dimensional input sequence of the Stage-
+2 DiT-XL, which uses sinusoidal positional embeddings.
+Timestep and semantic embeddings modulate its blocks
+through AdaLN-Zero. Given zt = αtz0 + σtϵ, the genera-
+tor is trained with v-prediction where vt = αtϵ −σtz0, un-
+der a scaled-linear schedule with zero terminal SNR. With
+Kρ < D, linear terms dominate current DiT compute, while
+larger resolutions shift the balance toward quadratic atten-
+tion costs, increasing the benefit of square-root allocation.
+Sampling details appear in the appendix.
+4. Experiments
+We evaluate ScaleTok on ImageNet-1K [10, 45] across mul-
+tiple resolutions and aspect ratios to answer our two core
+research questions. (RQ1) How do visual latent length Kρ,
+auxiliary text-token capacity T, and backbone width jointly
+affect reconstruction fidelity, and how does the resulting la-
+tent length affect downstream DiT generation quality and
+cost? (RQ2) How consistent is reconstruction across reso-
+lutions and aspect ratios for a single tokenizer with CAPE,
+particularly when height and width are exchanged?
+4.1. Experimental Setup
+Benchmark.
+For each model configuration, we train a
+single unified tokenizer jointly across all four ImageNet-1K
+geometries and evaluate it on each geometry. Relative to
+the 256 × 256 base resolution (a = 1), the 256 × 512 and
+512 × 256 views have twice the image area (a = 2), and
+the 512 × 512 view has four times the image area (a = 4).
+We form rectangular views by center cropping to the target
+aspect ratio without stretching the image, preserving object
+proportions. All tokenizers use 16×16 patches and the same
+base budget of Kbase = 256 visual tokens at a = 1. Fixed
+allocation retains this 256-token budget across all four ge-
+ometries (Eq. (1)). Square-root allocation uses 362 tokens
+for either rectangular view and 512 at 512 × 512, while lin-
+ear allocation uses 512 and 1024 tokens, respectively.
+Model configurations and evaluation.
+We compare two
+versions of the ScaleTok tokenizer, a ViT-B/16 model
+(Base) and a narrower model (Micro), to test whether re-
+construction gains from increasing the visual token budget
+hold across backbone widths. The Base encoder and de-
+coder each have 12 layers, a hidden width of 768, and 12
+attention heads whereas Micro uses a hidden width of 192.
+At long sequence lengths, shortening the sequence saves a
+larger fraction of total tokenizer FLOPs in Micro since at-
+tention accounts for a larger share of its compute. We train
+5
+
+
+256 × 256
+Linear
+Square-root
+512 × 512
+Linear
+Square-root
+256 × 512
+512 × 256
+Linear
+Linear
+Square-root
+Square-root
+Figure 3. ScaleTok reconstructions across image geometries. For each allocation rule, a single tokenizer is trained jointly across all
+four geometries. Both rules preserve fine detail across image shapes, with square-root allocation using fewer visual tokens above the base
+resolution. The top row shows square geometries while bottom row shows rectangular geometries. Each pair shows the input (left) and its
+reconstruction (right).
+and evaluate both Base and Micro under all three alloca-
+tion rules at T = 256 and repeat these experiments for
+Base at T = 128 to isolate the effect of text-token capacity.
+Both capacities encode the same ImageNet class name, so
+increasing T adds padded positions while keeping the text
+content fixed. We evaluate reconstruction with rFID, rIS,
+SSIM, PSNR, and LPIPS. Tables 1 and 2 report results for
+square and rectangular geometries, respectively. To evalu-
+ate generation, we train a separate DiT-XL on the visual la-
+tents produced by each Base tokenizer at T = 256. Table 3
+compares reconstruction and generation FID and Inception
+Score with prior tokenizers at 256 × 256 and 512 × 512.
+The published TexTok [59] results use a separate tokenizer
+for each resolution, whereas each ScaleTok configuration,
+including ScaleTok-Caption, uses a single tokenizer trained
+jointly across all four geometries. Additional training and
+evaluation details and the full reconstruction metrics for this
+comparison are provided in the appendix.
+4.2. Qualitative Results
+For each rule shown in Figure 3, a single tokenizer trained
+jointly across all four geometries preserves object propor-
+tions in square, wide, and tall crops. In the wide crop, linear
+allocation preserves the outline of the goldfinch’s tail and
+the markings on its folded wing. Under square-root allo-
+cation, the facial markings around the macaw’s eye remain
+visible in both the square and tall examples, even where the
+markings narrow to fine lines beside the beak. In both ex-
+amples, square-root allocation preserves these features with
+fewer visual tokens than linear allocation would use at the
+same geometry. The appendix provides additional recon-
+structions for all three rules, including examples in which
+a fixed budget preserves the overall object shape but yields
+smoother textures as image area increases.
+4.3. Latent Budget Scaling
+Allocation and Conditioning Capacity.
+For Base at T =
+128 and 512 × 512, linear allocation gives the lowest rFID,
+while square-root allocation improves over fixed allocation
+with half as many visual tokens as linear (Table 1). In-
+creasing T from 128 to 256 narrows the gap: rFID im-
+proves under square-root allocation and worsens under lin-
+ear allocation. The same pattern holds for both rectangu-
+lar geometries (see Table 2). Because both text lengths en-
+code the same class name, this interaction is consistent with
+a register-like role for the added positions: they can im-
+prove reconstruction at a constrained visual budget without
+lengthening Z.
+We further examine whether richer text content improves
+the representation at fixed capacity. ScaleTok-Caption re-
+places class names with dense captions under linear alloca-
+tion, keeping the Base backbone, T = 256, visual budgets,
+and joint training across geometries unchanged. At both
+square resolutions, dense captions increase rIS but worsen
+rFID, gFID, and gIS relative to class-name conditioning
+(Table 3). Richer descriptions therefore do not consistently
+6
+
+
+Table 1. Reconstruction as image area and latent capacity increase. All rules use 256 latents at 256 × 256; K denotes the budget
+at 512 × 512. For Base with T = 256, square-root allocation approaches linear reconstruction fidelity with half the visual tokens. The
+narrower Micro backbone follows the same ordering at 512 × 512, with a larger gap between the two rules. PSNR is in dB. Bold denotes
+the best value within each model and text-token capacity at each resolution.
+256 × 256
+512 × 512
+Model
+T
+Rule
+K
+rFID↓
+rIS↑
+SSIM↑
+PSNR↑
+LPIPS↓
+rFID↓
+rIS↑
+SSIM↑
+PSNR↑
+LPIPS↓
+Base
+128
+ρfixed
+256
+1.0898
+161.53
+0.5693
+22.57
+0.1465
+0.8012
+183.98
+0.5973
+22.36
+0.2185
+ρsqrt
+512
+1.3017
+158.22
+0.5788
+23.01
+0.1480
+0.6244
+194.52
+0.6315
+24.20
+0.1758
+ρlinear
+1024
+0.9862
+165.64
+0.5942
+23.46
+0.1332
+0.4243
+201.13
+0.6726
+26.09
+0.1360
+Base
+256
+ρfixed
+256
+1.0177
+163.52
+0.5764
+22.81
+0.1403
+0.7595
+189.15
+0.6030
+22.79
+0.2098
+ρsqrt
+512
+1.0859
+164.34
+0.6026
+23.76
+0.1284
+0.5123
+197.26
+0.6485
+25.08
+0.1545
+ρlinear
+1024
+1.0150
+164.56
+0.5874
+23.23
+0.1348
+0.4963
+197.90
+0.6542
+25.20
+0.1510
+Micro
+256
+ρfixed
+256
+2.9980
+126.72
+0.5043
+20.35
+0.2120
+1.5485
+164.26
+0.5620
+20.61
+0.2657
+ρsqrt
+512
+2.7159
+132.51
+0.5562
+22.04
+0.1749
+0.8977
+181.49
+0.6238
+23.49
+0.1836
+ρlinear
+1024
+2.7766
+132.93
+0.5441
+21.64
+0.1837
+0.8202
+187.08
+0.6406
+24.15
+0.1696
+Table 2. Reconstruction across wide and tall image geometries. Exchanging height and width preserves image area and the latent budget
+under each rule. The jointly trained tokenizer yields closely paired reconstruction scores across orientations at both text-token capacities
+and both backbone sizes. PSNR is in dB. Bold denotes the best value within each model and text-token capacity for each orientation.
+256 × 512 (wide)
+512 × 256 (tall)
+Model
+T
+Rule
+K
+rFID↓
+rIS↑
+SSIM↑
+PSNR↑
+LPIPS↓
+rFID↓
+rIS↑
+SSIM↑
+PSNR↑
+LPIPS↓
+Base
+128
+ρfixed
+256
+0.8158
+99.49
+0.6192
+23.80
+0.1694
+0.8054
+102.77
+0.6228
+23.92
+0.1680
+ρsqrt
+362
+0.8414
+101.17
+0.6436
+25.14
+0.1488
+0.7947
+104.84
+0.6473
+25.18
+0.1469
+ρlinear
+512
+0.5926
+105.46
+0.6758
+26.48
+0.1218
+0.5928
+108.59
+0.6748
+26.32
+0.1230
+Base
+256
+ρfixed
+256
+0.8034
+100.99
+0.6259
+24.20
+0.1611
+0.7854
+104.36
+0.6285
+24.24
+0.1608
+ρsqrt
+362
+0.6939
+104.04
+0.6614
+25.97
+0.1305
+0.6760
+107.28
+0.6635
+25.93
+0.1299
+ρlinear
+512
+0.6530
+103.15
+0.6618
+25.80
+0.1301
+0.6211
+106.63
+0.6652
+25.86
+0.1296
+Micro
+256
+ρfixed
+256
+1.5252
+88.95
+0.5727
+21.71
+0.2208
+1.5105
+92.30
+0.5787
+21.91
+0.2169
+ρsqrt
+362
+1.1602
+93.83
+0.6301
+24.14
+0.1642
+1.1368
+97.33
+0.6317
+24.12
+0.1646
+ρlinear
+512
+1.1051
+95.69
+0.6364
+24.38
+0.1599
+1.0851
+98.19
+0.6382
+24.36
+0.1607
+Table 3. Reconstruction and class-conditional generation on ImageNet-1K at two resolutions. Each ScaleTok configuration uses a
+single tokenizer trained jointly across all four geometries with the Base backbone and T = 256. ScaleTok-Caption replaces class names
+with dense image captions under linear allocation, keeping the backbone, text-token capacity, and training setup unchanged. SDVAE and
+ScaleTok are evaluated in our setup. Generation uses DiT-XL except for TiTok. Bold marks the best reported value per metric at each
+resolution. Dashes indicate unreported values. Full reconstruction metrics and 512×512 generation results for fixed allocation are provided
+in the appendix.
+Parameters (M)
+256 × 256
+512 × 512
+Method
+Generator Tokenizer
+K
+rFID↓
+rIS↑
+gFID↓
+gIS↑
+K
+rFID↓
+rIS↑
+gFID↓
+gIS↑
+TiTok (Large)† [57]
+177
+644
+32 2.2100 195.50 2.770 199.80
+64 1.7700
+–
+2.740 221.10
+TiTok (Base)† [57]
+177
+202
+64 1.7000 195.20 2.480 214.70
+128 1.5200
+–
+2.130 261.20
+SDVAE [44]
+675
+84 256 0.6426 182.33 2.589 227.11 1024 0.2255 210.45 3.791 236.66
+TexTok-256† [59]
+675
+176 256 0.6900 192.60 1.460 303.10
+256 0.7300 192.00 1.620 313.80
+Ours
+ScaleTok (ρsqrt)
+675
+176 256 1.0859 164.34 2.724 254.30
+512 0.5123 197.26 1.733 269.07
+ScaleTok (ρlinear)
+675
+176 256 1.0150 164.56 2.330 265.11 1024 0.4963 197.90 1.843 270.21
+ScaleTok-Caption (ρlinear)
+675
+176 256 1.5945 216.01 3.726 226.94 1024 2.9391 229.66 4.520 223.41
+†TiTok and TexTok reconstruction and generation scores are taken from their respective papers.
+7
+
+
+Lorikeet
+White butterfly Great white shark
+Samoyed
+Mushroom
+Cabbage
+Promontory
+Geyser
+SDVAE
+TexTok
+ScaleTok
+K = 1024
+ScaleTok
+K = 512
+ρlinear
+ρsqrt
+Figure 4. Class-conditional generation samples with DiT-XL on ImageNet-1K. At 512 × 512, DiT-XL achieves comparable gFID with
+square-root allocation (1.733 at 512 latent tokens) and linear allocation (1.843 at 1024 latent tokens). Each column compares the same
+class across different tokenizers.
+improve performance in this setting, complementing the
+finding that additional text-token positions can benefit re-
+construction without adding descriptive information.
+Backbone Capacity.
+The narrower Micro backbone also
+benefits substantially from square-root allocation. At 512×
+512 and T = 256, square-root allocation captures nearly
+90% of the rFID improvement from fixed to linear alloca-
+tion while using half as many visual tokens as linear (Ta-
+ble 1). The same pattern holds for wide and tall inputs:
+moving from fixed to square-root allocation yields a larger
+rFID gain than moving from square-root to linear (Table 2).
+Reconstruction across geometries.
+For each configura-
+tion, a single tokenizer trained jointly with CAPE recon-
+structs both square resolutions and both rectangular orien-
+tations (Tables 1 and 2). To assess orientation consistency
+(RQ2), we compare wide and tall crops at the same im-
+age area and visual token budget.
+Across all nine con-
+figurations, SSIM differs by at most 0.006 between ori-
+entations. Figure 3 shows that linear allocation preserves
+the goldfinch’s wing markings in the wide crop, while
+square-root allocation retains the fine markings around the
+macaws’ eyes in both square and tall crops. We provide ad-
+ditional reconstructions for all three rules in the appendix,
+including fixed-budget examples with smoother textures at
+larger image sizes.
+4.4. Downstream Generator Cost
+At current budgets Kρ < D, so halving the sequence ap-
+proximately halves total DiT-XL compute while reducing
+its attention term quadratically. At 512 × 512, square-root
+allocation achieves this reduction relative to linear alloca-
+tion while approaching its reconstruction fidelity and yield-
+ing a slightly lower gFID at the same guidance scale (Ta-
+ble 3). At 512 × 512, fixed allocation further shortens the
+sequence and gives the lowest gFID and highest gIS among
+the three ScaleTok variants, despite its weaker reconstruc-
+tion fidelity. Figure 4 compares samples from the same Ima-
+geNet classes across tokenizers. We provide additional gen-
+eration results and the full FLOP breakdown in the supple-
+mentary material.
+Model size and sampling-step count also affect gener-
+ation quality under a fixed inference budget [36], while
+Easy Consistency Tuning enables few-step sampling by
+fine-tuning pretrained diffusion models [19]. ScaleTok ad-
+dresses a complementary source of cost by reducing the vi-
+sual sequence processed at each denoising step.
+5. Discussion and Conclusion
+We presented ScaleTok, a unified tokenizer that represents
+varying image geometries with an explicitly controlled la-
+tent budget. By varying allocation rule, text-token capac-
+ity, and backbone width within one architecture, we show
+that useful latent length is not determined by image area
+alone. Fixed allocation increasingly sacrifices local detail,
+8
+
+
+while linear allocation grows latent length in proportion to
+image area and increases downstream cost.
+Square-root
+allocation approaches linear reconstruction fidelity with a
+shorter sequence when tokenizer capacity is sufficient. Ad-
+ditional text-token positions improve constrained represen-
+tations without changing text content, but can degrade per-
+formance at larger visual budgets. Register-like text capac-
+ity and backbone width therefore make latent length alone
+an incomplete measure of tokenizer capacity.
+With CAPE, each jointly trained tokenizer yields similar
+reconstruction fidelity across wide and tall geometries. Un-
+der a common DiT-XL backbone, the shorter square-root
+representation also supports comparable generation quality
+at lower estimated cost per denoising step. These savings
+accumulate across generator layers and sampling steps, with
+greater relative savings as attention becomes dominant. Our
+evidence is limited to ImageNet geometries included dur-
+ing tokenizer training and does not establish generalization
+to unseen shapes or domains. Within this scope, ScaleTok
+shows that visual tokenization can scale with spatial extent
+without making latent length proportional to image area.
+LLM Usage Statement
+We used Gemini to assist with revising the manuscript’s
+structure, wording, and grammar; conducting literature
+searches and refining related-work discussions; and dis-
+cussing the presentation and interpretation of experimental
+results. We also used Gemini to format tables and compose
+figures and captions from experimental results, published
+comparison data, and existing image samples.
+For the research code, Gemini assisted with identifying
+and fixing bugs in implementations written by the authors.
+The authors take responsibility for the implementation, ex-
+perimental results, and final manuscript, including the ac-
+curacy of references and the interpretation of results.
+Acknowledgements
+We thank Christian (Chenyang) Qi for reviewing our
+manuscript and providing constructive feedback that im-
+proved its clarity and presentation.
+References
+[1] Roman Bachmann, Jesse Allardice, David Mizrahi, Enrico
+Fini, O˘guzhan Fatih Kar, Elmira Amirloo, Alaaeldin El-
+Nouby, Amir Zamir, and Afshin Dehghan.
+FlexTok: Re-
+sampling images into 1d token sequences of flexible length.
+In International Conference on Machine Learning (ICML),
+2025. 1, 3
+[2] Fan Bao, Shen Nie, Kaiwen Xue, Yue Cao, Chongxuan Li,
+Hang Su, and Jun Zhu. All are worth words: A vit back-
+bone for diffusion models. In 2023 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+22669–22679. IEEE, 2023. 16, 17
+[3] Lucas
+Beyer,
+Pavel
+Izmailov,
+Alexander
+Kolesnikov,
+Mathilde Caron, Simon Kornblith, Xiaohua Zhai, Matthias
+Minderer, Michael Tschannen, Ibrahim Alabdulmohsin, and
+Filip Pavetic.
+FlexiViT: One model for all patch sizes.
+In IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2023. 3
+[4] Daniel Bolya and Judy Hoffman.
+Token merging for fast
+stable diffusion. In 2023 IEEE/CVF conference on computer
+vision and pattern recognition workshops (CVPRW), pages
+4599–4603. IEEE, 2023. 3
+[5] Huiwen Chang, Han Zhang, Lu Jiang, Ce Liu, and William T
+Freeman. MaskGIT: Masked generative image transformer.
+In 2022 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 11305–11315. IEEE, 2022.
+16, 17
+[6] Junyu Chen, Han Cai, Junsong Chen, Enze Xie, Shang Yang,
+Haotian Tang, Muyang Li, Yao Lu, and Song Han. Deep
+compression autoencoder for efficient high-resolution diffu-
+sion models. In International Conference on Learning Rep-
+resentations (ICLR), 2025. 3
+[7] Yinbo Chen, Sifei Liu, and Xiaolong Wang. Learning con-
+tinuous image representation with local implicit image func-
+tion. In IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), 2021. 3
+[8] Timoth´ee Darcet, Maxime Oquab, Julien Mairal, and Piotr
+Bojanowski. Vision transformers need registers. In Inter-
+national Conference on Learning Representations (ICLR),
+2024. 2, 3, 4
+[9] Mostafa Dehghani, Basil Mustafa, Josip Djolonga, Jonathan
+Heek, Matthias Minderer, Mathilde Caron, Andreas Steiner,
+Joan Puigcerver, Robert Geirhos, Ibrahim Alabdulmohsin,
+et al. Patch n’ pack: NaViT, a vision transformer for any as-
+pect ratio and resolution. In Advances in Neural Information
+Processing Systems (NeurIPS), 2023. 3
+[10] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li,
+and Li Fei-Fei. ImageNet: A large-scale hierarchical im-
+age database. In 2009 IEEE Conference on Computer Vision
+and Pattern Recognition, pages 248–255. IEEE, 2009. 5
+[11] Prafulla Dhariwal and Alexander Nichol. Diffusion models
+beat GANs on image synthesis. Advances in neural informa-
+tion processing systems, 34:8780–8794, 2021. 14, 16, 17
+[12] Shivam Duggal,
+Phillip Isola,
+Antonio Torralba,
+and
+William T. Freeman.
+Adaptive length image tokenization
+via recurrent allocation. arXiv preprint arXiv:2411.02393,
+2024. 3
+[13] Shivam Duggal, Sanghyun Byun, William T. Freeman, An-
+tonio Torralba, and Phillip Isola. Single-pass adaptive image
+tokenization for minimum program search. arXiv preprint
+arXiv:2507.07995, 2025. 3
+[14] Emilien Dupont, Hyunjik Kim, S. M. Ali Eslami, Danilo
+Rezende, and Dan Rosenbaum. From data to functa: Your
+data point is a function and you can treat it like one. In In-
+ternational Conference on Machine Learning (ICML), 2022.
+3
+[15] Patrick Esser, Robin Rombach, and Bj¨orn Ommer.
+Tam-
+ing transformers for high-resolution image synthesis.
+In
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), 2021. 2, 16
+9
+
+
+[16] Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim
+Entezari, Jonas M¨uller, Harry Saini, Yam Levi, Dominik
+Lorenz, Axel Sauer, Frederic Boesel, et al. Scaling recti-
+fied flow transformers for high-resolution image synthesis.
+In International Conference on Machine Learning (ICML),
+2024. 3
+[17] Carlos Esteves, Mohammed Suhail, and Ameesh Makadia.
+Spectral image tokenizer. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+17181–17190, 2025. 3
+[18] Shanghua
+Gao,
+Pan
+Zhou,
+Ming-Ming
+Cheng,
+and
+Shuicheng Yan. Masked diffusion transformer is a strong
+image synthesizer. In 2023 IEEE/CVF International Con-
+ference on Computer Vision (ICCV), pages 23107–23116.
+IEEE, 2023. 16
+[19] Zhengyang Geng, Ashwini Pokle, Weijian Luo, Justin Lin,
+and Zico Kolter.
+Consistency models made easy.
+In In-
+ternational Conference on Learning Representations, pages
+75158–75185, 2025. 8
+[20] Google DeepMind. Gemini 3.5 Flash-Lite, 2026. Accessed:
+November 23, 2026. 12
+[21] David Hagerman, Roman Naeem, Erik Brorsson, Fredrik
+Kahl, and Lennart Svensson.
+ARTA: Adaptive mixed-
+resolution token allocation for efficient dense feature extrac-
+tion. arXiv preprint arXiv:2603.26258, 2026. 3
+[22] Moayed Haji-Ali, Willi Menapace, Ivan Skorokhodov,
+Dogyun Park, Anil Kag, Michael Vasilkovsky, Sergey
+Tulyakov, Vicente Ordonez, and Aliaksandr Siarohin. One
+model, many budgets: Elastic latent interfaces for diffusion
+transformers. arXiv preprint arXiv:2603.12245, 2026. 3
+[23] Philippe Hansen-Estruch, David Yan, Ching-Yao Chung, Orr
+Zohar, Jialiang Wang, Tingbo Hou, Tao Xu, Sriram Vish-
+wanath, Peter Vajda, and Xinlei Chen.
+Learnings from
+scaling visual tokenizers for reconstruction and generation.
+In International Conference on Machine Learning (ICML),
+2025. 3
+[24] Ali Hatamizadeh, Jiaming Song, Guilin Liu, Jan Kautz, and
+Arash Vahdat. DiffiT: Diffusion vision transformers for im-
+age generation. In European Conference on Computer Vi-
+sion, pages 37–55. Springer, 2024. 16, 17
+[25] Emiel Hoogeboom, Jonathan Heek, and Tim Salimans. sim-
+ple diffusion: End-to-end diffusion for high resolution im-
+ages.
+In International Conference on Machine Learning,
+pages 13213–13232. PMLR, 2023. 16, 17
+[26] Nick Jiang, Amil Dravid, Alexei A. Efros, and Yossi Gan-
+delsman. Vision transformers don’t need trained registers.
+arXiv preprint arXiv:2506.08010, 2025. 3
+[27] Ozgur Kara, Yujia Chen, Daniel Watson, David Forsyth,
+James Matthew Rehg, Wen-Sheng Chu, and Du Tran. Bud-
+getPix: Compute-adaptive tokenization for pixel-space im-
+age diffusion. arXiv preprint arXiv:2610.12307, 2026. 3
+[28] Tero Karras, Miika Aittala, Jaakko Lehtinen, Janne Hellsten,
+Timo Aila, and Samuli Laine. Analyzing and improving the
+training dynamics of diffusion models. In 2024 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 24174–24184. IEEE, 2024. 17
+[29] Diederik Kingma and Ruiqi Gao.
+Understanding diffu-
+sion objectives as the ELBO with simple data augmenta-
+tion. Advances in Neural Information Processing Systems,
+36:65484–65516, 2023. 16, 17
+[30] Dong Hoon Lee and Seunghoon Hong. Variable-length to-
+kenization via learnable global merging for diffusion trans-
+formers. In Forty-third International Conference on Machine
+Learning, 2026. 3
+[31] Siyuan Li, Luyuan Zhang, Zedong Wang, Juanxi Tian,
+Cheng Tan, Zicheng Liu, Chang Yu, Qingsong Xie, Haonan
+Lu, Haoqian Wang, et al. MergeVQ: A unified framework for
+visual generation and representation with disentangled token
+merging and quantization. In 2025 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+19713–19723. IEEE, 2025. 3
+[32] Tianhong Li, Dina Katabi, and Kaiming He.
+Return of
+unconditional generation: A self-supervised representation
+generation method. In The Thirty-eighth Annual Conference
+on Neural Information Processing Systems, 2024. 16
+[33] Tianhong Li, Yonglong Tian, He Li, Mingyang Deng, and
+Kaiming He. Autoregressive image generation without vec-
+tor quantization. In Advances in Neural Information Pro-
+cessing Systems, 2024. 16, 17
+[34] Wenbo Lu, Shaoyi Zheng, Yuxuan Xia, and Shengjie Wang.
+ToMA: Token merge with attention for diffusion models. In
+Proceedings of the 42nd International Conference on Ma-
+chine Learning, pages 40930–40951. PMLR, 2025. 3
+[35] Zeyu Lu, Zidong Wang, Di Huang, Chengyue Wu, Xihui
+Liu, Wanli Ouyang, and Lei Bai. FiT: Flexible vision trans-
+former for diffusion model. In International Conference on
+Machine Learning (ICML), 2024. 3
+[36] Kangfu Mei, Zhengzhong Tu, Mauricio Delbracio, Hossein
+Talebi, Vishal M Patel, and Peyman Milanfar. Bigger is not
+always better: Scaling properties of latent diffusion models.
+Transactions on Machine Learning Research, 2024. 8
+[37] Kangfu Mei, Hossein Talebi, Mojtaba Ardakani, Vishal M
+Patel, Peyman Milanfar, and Mauricio Delbracio. The power
+of context:
+How multimodality improves image super-
+resolution. In 2025 IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 23141–23152.
+IEEE, 2025. 3
+[38] Ben Mildenhall, Pratul P. Srinivasan, Matthew Tancik,
+Jonathan T. Barron, Ravi Ramamoorthi, and Ren Ng. NeRF:
+Representing scenes as neural radiance fields for view
+synthesis.
+In European Conference on Computer Vision
+(ECCV), 2020. 3
+[39] Keita Miwa, Kento Sasaki, Hidehisa Arai, Tsubasa Taka-
+hashi, and Yu Yamaguchi. One-D-Piece: Image tokenizer
+meets quality-controllable compression.
+arXiv preprint
+arXiv:2501.10064, 2025. 3
+[40] Maitreya Patel, Jingtao Li, Weiming Zhuang, Yezhou Yang,
+and Lingjuan Lv.
+VibeToken: Scaling 1d image tokeniz-
+ers and autoregressive models for dynamic resolution gener-
+ations. In IEEE/CVF Conference on Computer Vision and
+Pattern Recognition (CVPR), 2026. 1, 3
+[41] Sukriti Paul, Arpit Bansal, and Tom Goldstein. ChannelTok:
+Efficient flexible-length vision tokenization. arXiv preprint
+arXiv:2606.04461, 2026. 3
+10
+
+
+[42] William Peebles and Saining Xie. Scalable diffusion models
+with transformers. In IEEE/CVF International Conference
+on Computer Vision (ICCV), 2023. 1, 3, 16, 17
+[43] Colin Raffel, Noam Shazeer, Adam Roberts, Katherine Lee,
+Sharan Narang, Michael Matena, Yanqi Zhou, Wei Li, and
+Peter J. Liu. Exploring the limits of transfer learning with a
+unified text-to-text transformer. Journal of Machine Learn-
+ing Research (JMLR), 2020. 4
+[44] Robin Rombach, Andreas Blattmann, Dominik Lorenz,
+Patrick Esser, and Bj¨orn Ommer. High-resolution image syn-
+thesis with latent diffusion models. In IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), 2022.
+2, 7, 15, 16, 17
+[45] Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, San-
+jeev Satheesh, Sean Ma, Zhiheng Huang, Andrej Karpathy,
+Aditya Khosla, Michael Bernstein, et al.
+Imagenet large
+scale visual recognition challenge. International journal of
+computer vision, 115(3):211–252, 2015. 5
+[46] Axel Sauer, Katja Schwarz, and Andreas Geiger. Stylegan-
+xl: Scaling stylegan to large diverse datasets. In ACM SIG-
+GRAPH 2022 conference proceedings, pages 1–10, 2022.
+16, 17
+[47] Junhong Shen, Kushal Tirumala, Michihiro Yasunaga, Is-
+han Misra, Luke Zettlemoyer, Lili Yu, and Chunting Zhou.
+CAT: Content-adaptive image tokenization. arXiv preprint
+arXiv:2501.03120, 2025. 3
+[48] Vincent Sitzmann, Julien N. P. Martel, Alexander W.
+Bergman, David B. Lindell, and Gordon Wetzstein.
+Im-
+plicit neural representations with periodic activation func-
+tions. In Advances in Neural Information Processing Sys-
+tems (NeurIPS), 2020. 3
+[49] Peize Sun, Yi Jiang, Shoufa Chen, Shilong Zhang, Bingyue
+Peng, Ping Luo, and Zehuan Yuan. Autoregressive model
+beats diffusion: Llama for scalable image generation. arXiv
+preprint arXiv:2406.06525, 2024. 16
+[50] Keyu Tian, Yi Jiang, Zehuan Yuan, BINGYUE PENG, and
+Liwei Wang. Visual autoregressive modeling: Scalable im-
+age generation via next-scale prediction.
+In The Thirty-
+eighth Annual Conference on Neural Information Processing
+Systems, 2024. 16, 17
+[51] Zidong Wang, Lei Bai, Xiangyu Yue, Wanli Ouyang, and
+Yiyuan Zhang.
+Native-resolution image synthesis.
+arXiv
+preprint arXiv:2506.03131, 2025. 3
+[52] Mark Weber, Lijun Yu, Qihang Yu, Xueqing Deng, Xiao-
+hui Shen, Daniel Cremers, and Liang-Chieh Chen. MaskBit:
+Embedding-free image generation via bit tokens. Transac-
+tions on Machine Learning Research, 2024. Featured Certi-
+fication, Reproducibility Certification. 16
+[53] Qingsong Xie, Zhao Zhang, Zhe Huang, Yanhao Zhang,
+Haonan Lu, and Zhenyu Yang. Layton: Latent consistency
+tokenizer for 1024-pixel image reconstruction and genera-
+tion by 256 tokens. arXiv preprint arXiv:2503.08377, 2025.
+3
+[54] Wilson Yan, Volodymyr Mnih, Aleksandra Faust, Matei Za-
+haria, Pieter Abbeel, and Hao Liu. ElasticTok: Adaptive to-
+kenization for image and video. In International Conference
+on Learning Representations (ICLR), 2025. 3
+[55] Jiahui Yu, Xin Li, Jing Yu Koh, Han Zhang, Ruoming Pang,
+James Qin, Alexander Ku, Yuanzhong Xu, Jason Baldridge,
+and Yonghui Wu. Vector-quantized image modeling with im-
+proved VQGAN. In International Conference on Learning
+Representations, 2022. 16
+[56] Lijun Yu, Jos´e Lezama, Nitesh Bharadwaj Gundavarapu,
+Luca Versari, Kihyuk Sohn, David Minnen, Yong Cheng,
+Agrim Gupta, Xiuye Gu, Alexander G. Hauptmann, Boqing
+Gong, Ming-Hsuan Yang, Irfan Essa, David A. Ross, and Lu
+Jiang. Language model beats diffusion — tokenizer is key to
+visual generation. In International Conference on Learning
+Representations (ICLR), 2024. 16, 17
+[57] Qihang Yu, Mark Weber, Xueqing Deng, Xiaohui Shen,
+Daniel Cremers, and Liang-Chieh Chen. An image is worth
+32 tokens for reconstruction and generation. In Advances in
+Neural Information Processing Systems (NeurIPS), 2024. 3,
+7, 15, 16, 17
+[58] Sihyun Yu, Sangkyung Kwak, Huiwon Jang, Jongheon
+Jeong, Jonathan Huang, Jinwoo Shin, and Saining Xie.
+Representation alignment for generation: Training diffusion
+transformers is easier than you think. In International Con-
+ference on Learning Representations, 2025. 16, 17
+[59] Kaiwen Zha, Lijun Yu, Alireza Fathi, David A. Ross,
+Cordelia Schmid, Dina Katabi, and Xiuye Gu. Language-
+guided image tokenization for generation.
+In IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), 2025. 1, 3, 6, 7, 14, 15, 16, 17
+11
+
+
+A. Implementation Details
+We describe the tokenizer architecture and training proce-
+dure, followed by DiT-XL training and the sampling and
+evaluation protocol. Table 4 summarizes the model and op-
+timization settings.
+A.1. Tokenizer Architecture and Conditioning
+Backbone configurations.
+We compare a ViT-B/16 to-
+kenizer (Base) and a narrower tokenizer (Micro).
+Base
+uses a ViT-B/16 encoder and decoder, each with 12 trans-
+former blocks, hidden width 768, 12 attention heads, and
+an MLP expansion ratio of four (intermediate width 3072).
+The attention head dimension is 64. The blocks use pre-
+LayerNorm with ϵ = 10−6, and stochastic depth and
+dropout are both zero. Micro follows the same architecture
+as Base, with hidden width 192.
+Each configuration uses a single tokenizer trained jointly
+on all four geometries. We train and evaluate both back-
+bones under fixed, square-root, and linear allocation with
+T = 256, and additionally train and evaluate Base with
+T = 128 to isolate the effect of text-token capacity.
+Continuous latent representation.
+The encoder pro-
+cesses non-overlapping 16 × 16 image patches and projects
+its visual latent tokens to dz = 8 channels. All three al-
+location rules use Kbase = 256 tokens at 256 × 256; the
+allocation rule determines Kρ at larger image areas. These
+tokens form the one-dimensional continuous sequence Z ∈
+RKρ×dz. The Base decoder projects its output queries to
+RGB patches through a linear head of size 768 →162 · 3.
+Continuous
+Aspect-Aware
+Positional
+Embeddings.
+Both the encoder and decoder use CAPE. Two learned
+tables, PEy, PEx ∈RG×D with G = 32, define row and
+column embeddings on a shared reference grid over [0, 1]2.
+For an input patch grid of height H and width W, we crop
+the tables to
+Hcrop = round
+
+G
+H
+max(H, W)
+
+,
+Wcrop = round
+
+G
+W
+max(H, W)
+
+.
+(6)
+We independently resize the cropped row and column tables
+to H and W entries using one-dimensional linear interpola-
+tion. Patch (i, j) receives their sum:
+PE(i, j) = PEy,interp(i) + PEx,interp(j).
+(7)
+Cropping before interpolation preserves the aspect ratio rep-
+resented by the shared coordinates.
+Text conditioning.
+A frozen T5-XL produces text em-
+beddings of width 2048 for the encoder and decoder. The
+input follows the template ‘‘A {resolution} crop
+of an image of {text}.’’ and is padded to T =
+128 or T
+=
+256 positions.
+The class-name experi-
+ments keep the text content fixed when changing T. The
+decoder receives fresh text embeddings alongside its vi-
+sual query sequence.
+ScaleTok-Caption uses dense im-
+age captions in place of class names, with the same Base
+backbone, T = 256, linear allocation, and joint training
+setup. We generate these captions using Gemini 3.5 Flash-
+Lite (gemini-3.5-flash-lite) [20] with the prompt:
+“Write a detailed 75-word caption for this image. Describe
+the main subjects, background, colors, visual elements, and
+composition in detail.”
+A.2. Tokenizer Training
+Optimization and training schedule.
+We train the tok-
+enizer for 270 epochs, alternating batches across the four
+geometries. The autoencoder and discriminator both use
+Adam with the optimization settings in Table 4.
+Reconstruction and perceptual losses.
+For input x and
+reconstruction ˆx, the tokenizer objective combines pixel,
+perceptual, and adversarial losses:
+Ltok = ∥x −ˆx∥1 + λpercLLPIPS(x, ˆx)
++ λadvLadv(ˆx).
+(8)
+We use VGG-based LPIPS with λperc = 0.1. The adversar-
+ial term is the non-saturating GAN loss described below.
+Discriminator.
+A fully convolutional PatchGAN pro-
+cesses the RGB image through four downsampling layers
+and a scoring head. All convolutions use padding one. Each
+downsampling layer is followed by LeakyReLU with slope
+0.2; the discriminator also uses spectral normalization. Its
+architecture is
+Layer
+Channels
+Kernel
+Stride
+1
+3 →128
+4 × 4
+2
+2
+128 →256
+4 × 4
+2
+3
+256 →512
+4 × 4
+2
+4
+512 →1024
+4 × 4
+2
+Head
+1024 →1
+3 × 3
+1
+The output contains one score per location on a grid at one-
+sixteenth of the image height and width.
+Adversarial training.
+The discriminator is disabled
+for the first 80,000 steps (approximately 16 epochs).
+After this warmup, its logistic loss with R1 regularization
+12
+
+
+Table 4. Model and optimization settings. The tokenizer column describes the Base configuration. Each tokenizer is trained jointly across
+all four image geometries. The text-token and backbone variants are described in Section A.1; tokenizer losses and generator sampling
+settings are given in Sections A.2 and A.4, respectively.
+Setting
+ScaleTok tokenizer (Base)
+DiT-XL generator
+Architecture and inputs
+Backbone
+ViT-B encoder and decoder
+28 blocks, width 1152, 16 heads
+Input
+256 × 256, 256 × 512, 512 × 256, 512 × 512
+images
+Standardized continuous latents
+Patch size
+16 × 16 pixels
+1 × 1 latent tokens
+Latent dimension, dz
+8
+8
+Visual token budget
+Kbase = 256 at 256 × 256
+256–1024 tokens
+Positional embeddings
+CAPE, 32 × 32 master grid
+Sinusoidal
+Optimization
+Optimizer
+Adam
+AdamW
+Optimizer (β1, β2)
+(0.0, 0.99)
+(0.9, 0.99)
+Learning rate
+10−4 (autoencoder and discriminator)
+5 × 10−4
+Learning-rate schedule
+Cosine decay, 1-epoch warmup
+Cosine decay, 1-epoch warmup
+Weight decay
+0
+0.01
+Global batch size
+256
+1024 (32 per chip)
+Training duration
+270 epochs (≈1.35 × 106 steps)
+350 epochs (437,850 steps)
+Precision
+bfloat16
+float32
+EMA decay
+Step-dependent, approaching 0.999
+Constant 0.999
+Hardware
+TPU v5e
+TPU v5e
+is
+LD,R1 = −Ex[log σ(D(x))]
+−Eˆx[log(1 −σ(D(ˆx)))]
++ γ
+2 Ex[∥∇xD(x)∥2
+2],
+(9)
+where D is the discriminator, σ is the sigmoid function, and
+γ = 10. We also apply LeCAM regularization with weight
+10−4. The tokenizer’s adversarial weight is adapted using
+the gradient norms at its final decoder layer Gℓ:
+λadv = wadv clip
+
+∥∇GℓL1∥2
+∥∇GℓLadv∥2 + ϵ, 0, τ
+
+,
+(10)
+with ϵ = 10−4, τ = 1.5, and wadv = 0.1.
+Tokenizer exponential moving average.
+We track an ex-
+ponential moving average (EMA) of the autoencoder pa-
+rameters:
+θ(t)
+EMA = βtθ(t−1)
+EMA + (1 −βt)θ(t).
+(11)
+The tokenizer uses a step-dependent decay,
+βt = min
+
+0.999, 1 −
+10
+10 + teff
+
+,
+teff = max(0, t −80,000).
+(12)
+Thus, the decay increases toward 0.999 after adversarial
+training begins.
+A.3. DiT-XL Training
+Latent preparation.
+We train a separate DiT-XL on the
+visual latents from each Base tokenizer with T = 256. Be-
+fore generator training, the latent channels are standardized
+as
+˜Z = Z −µ
+σ
+,
+(13)
+where µ, σ ∈R8 are computed from 10,000 validation im-
+ages for each tokenizer. The statistics are broadcast across
+the visual token sequence.
+Architecture and conditioning.
+DiT-XL has 28 trans-
+former blocks, hidden width D = 1152, 16 attention heads
+with head dimension 72, and MLP width 4608. Each eight-
+dimensional latent is treated as one input token. AdaLN-
+Zero modulates the blocks using timestep and semantic con-
+ditioning embeddings. All reported runs use sinusoidal po-
+sitional embeddings. Gradient checkpointing is enabled in
+all 28 blocks.
+Diffusion objective and optimization.
+The generator
+uses v-prediction.
+For standardized clean latents z0 and
+Gaussian noise ϵ, the noisy input and target are
+zt = αtz0 + σtϵ,
+vt = αtϵ −σtz0.
+(14)
+We use 1,000 diffusion training timesteps with a scaled-
+linear noise schedule, β ∈[10−4, 0.02]. The schedule en-
+13
+
+
+forces zero terminal SNR.
+Conditioning is dropped with
+probability 0.10 for classifier-free guidance.
+DiT-XL is trained for 350 epochs (437,850 steps) with
+AdamW using the settings in Table 4. Generator EMA fol-
+lows Equation 11 with constant decay βt = 0.999.
+A.4. Sampling and Evaluation
+Sampling.
+We use deterministic DDIM sampling with 50
+or 250 denoising steps and evaluate guidance scales from
+1.0 to 4.0. Quantitative evaluation and qualitative sampling
+use the EMA checkpoints.
+Evaluation protocol.
+Following the reconstruction eval-
+uation protocol of Zha et al. [59], we report rFID, rIS,
+SSIM, PSNR, and LPIPS on 50,000 images from the
+ImageNet-1K training set. Validation images are used sep-
+arately to estimate latent normalization statistics. For class-
+conditional generation, we generate 50,000 images with
+250-step DDIM sampling and compute gFID and gIS us-
+ing the OpenAI ADM evaluation suite [11].
+Comparisons.
+Table 5 reports full reconstruction metrics,
+while Tables 6 and 7 report reconstruction and generation
+at the two square resolutions, including fixed allocation at
+512 × 512. SDVAE and ScaleTok variants are evaluated
+in our setup; competitor scores are drawn from published
+results, as detailed in the table captions.
+B. Broader Impact
+ScaleTok
+improves
+the
+computational
+efficiency
+of
+diffusion-based image generation through controlled latent
+token allocation.
+Our experiments use ImageNet-1K, a
+well-established benchmark for image recognition and
+class-conditional generation. The resulting insights support
+the development of more computationally accessible
+generative models.
+Applications beyond this benchmark
+should assess biases inherited from training images and au-
+tomatically generated captions, particularly when generated
+content depicts people or demographic groups. Evaluation
+should account for the intended use, affected communities,
+and differences between training and deployment data, and
+inform safeguards appropriate to the application.
+14
+
+
+C. Additional Quantitative Results
+Table 5 reports full reconstruction metrics. Tables 6 and 7 compare reconstruction and generation at 256×256 and 512×512,
+respectively, grouping prior methods by model family.
+Table 5. Full reconstruction results on ImageNet-1K at two resolutions. Each ScaleTok configuration uses a single tokenizer trained
+jointly across all four geometries, with the Base backbone and T = 256. TiTok and TexTok scores are from their respective papers;
+SDVAE and ScaleTok are evaluated in our setup.
+Method
+Tokenizer
+(M)
+K
+rFID↓
+rIS↑
+SSIM↑
+PSNR↑
+LPIPS↓
+ImageNet-1K 256 × 256
+TiTok (Large) [57]
+644
+32
+2.2100
+195.50
+–
+–
+–
+TiTok (Base) [57]
+202
+64
+1.7000
+195.20
+–
+–
+–
+SDVAE [44]
+84
+256
+0.6426
+182.33
+0.8623
+30.94
+0.0498
+TexTok-256 [59]
+176
+256
+0.6900
+192.60
+0.6454
+24.38
+0.0998
+Ours
+ScaleTok (ρfixed)
+176
+256
+1.0177
+163.52
+0.5764
+22.81
+0.1403
+ScaleTok (ρsqrt)
+176
+256
+1.0859
+164.34
+0.6026
+23.76
+0.1284
+ScaleTok (ρlinear)
+176
+256
+1.0150
+164.56
+0.5874
+23.23
+0.1348
+ScaleTok-Caption (ρlinear)
+176
+256
+1.5945
+216.01
+0.6295
+23.43
+0.1382
+ImageNet-1K 512 × 512
+TiTok (Large) [57]
+644
+64
+1.7700
+–
+–
+–
+–
+TiTok (Base) [57]
+202
+128
+1.5200
+–
+–
+–
+–
+SDVAE [44]
+84
+1024
+0.2255
+210.45
+0.9094
+34.19
+0.0502
+TexTok-256 [59]
+176
+256
+0.7300
+192.00
+0.6682
+24.45
+0.1875
+Ours
+ScaleTok (ρfixed)
+176
+256
+0.7595
+189.15
+0.6030
+22.79
+0.2098
+ScaleTok (ρsqrt)
+176
+512
+0.5123
+197.26
+0.6485
+25.08
+0.1545
+ScaleTok (ρlinear)
+176
+1024
+0.4963
+197.90
+0.6542
+25.20
+0.1510
+ScaleTok-Caption (ρlinear)
+176
+1024
+2.9391
+229.66
+0.6302
+24.06
+0.1694
+15
+
+
+Table 6. Reconstruction and class-conditional generation on ImageNet-1K at 256 × 256. Each ScaleTok configuration uses a single
+tokenizer trained jointly across all four geometries, with the Base backbone and T = 256. Published generation scores follow Tex-
+Tok [59] (Table 2); TiTok gIS is from its original paper. Reconstruction scores follow TexTok (Table 1) and the comparisons in TiTok [57].
+SDVAE and ScaleTok are evaluated in our setup with DiT-XL. Dashes indicate unavailable or inapplicable values.
+∗Before generator
+patchification. †Finest-scale token grid; VAR also generates coarser grids.
+Parameters (M)
+Reconstruction
+Generation
+Method
+Generator
+Tokenizer
+K
+rFID↓
+rIS↑
+gFID↓
+gIS↑
+GANs
+StyleGAN-XL [46]
+168
+–
+–
+–
+–
+2.300
+265.10
+Pixel diffusion
+ADM-U [11]
+731
+–
+–
+–
+–
+3.940
+215.80
+simple diffusion [25]
+2000
+–
+–
+–
+–
+2.440
+256.30
+VDM++ [29]
+2000
+–
+–
+–
+–
+2.120
+267.70
+Masked image modeling
+MaskGIT [5]
+227
+66
+256
+2.2800
+–
+6.180
+182.10
+RCG [32]
+512
+66
+256
+–
+–
+2.250
+300.70
+TiTok-L-32 [57]
+177
+644
+32
+2.2100
+195.50
+2.770
+199.80
+TiTok-B-64 [57]
+177
+202
+64
+1.7000
+195.20
+2.480
+214.70
+TiTok-S-128 [57]
+287
+72
+128
+1.7100
+–
+1.970
+281.80
+MAGVIT-v2 [56]
+307
+116
+256
+∼0.9
+–
+1.780
+319.40
+MaskBit [52]
+305
+54
+256
+–
+–
+1.520
+328.60
+Autoregressive
+VQGAN [15]
+1400
+23
+256
+7.9400
+–
+15.780
+78.30
+ViT-VQGAN [55]
+1700
+64
+1024
+1.2800
+–
+4.170
+175.10
+LlamaGen-3B [49]
+3100
+72
+576
+–
+–
+2.180
+263.30
+VAR-d30 [50]
+2000
+109
+256†
+–
+–
+1.920
+323.10
+MAR-H [33]
+943
+66
+256
+–
+–
+1.550
+303.70
+Latent diffusion
+LDM-4 [44]
+400
+55
+4096
+0.2700
+–
+3.600
+247.70
+U-ViT-H [2]
+501
+84
+1024∗
+0.6200
+–
+2.290
+263.90
+DiT-XL/2 [42]
+675
+84
+1024∗
+0.6200
+–
+2.270
+278.20
+DiffiT [24]
+–
+–
+–
+–
+–
+1.730
+276.50
+MDTv2-XL/2 [18]
+676
+84
+1024∗
+–
+–
+1.580
+314.70
+REPA + SiT-XL/2 [58]
+675
+84
+1024∗
+–
+–
+1.800
+284.00
+SDVAE + DiT-XL [42, 44]
+675
+84
+256
+0.6426
+182.33
+2.589
+227.11
+TexTok-32 + DiT-XL [59]
+675
+176
+32
+2.4000
+156.20
+2.750
+294.60
+TexTok-64 + DiT-XL [59]
+675
+176
+64
+1.5300
+169.80
+2.060
+290.00
+TexTok-128 + DiT-XL [59]
+675
+176
+128
+1.0400
+183.30
+1.660
+294.40
+TexTok-256 + DiT-XL [59]
+675
+176
+256
+0.6900
+192.60
+1.460
+303.10
+Ours
+ScaleTok (ρsqrt)
+675
+176
+256
+1.0859
+164.34
+2.724
+254.30
+ScaleTok (ρlinear)
+675
+176
+256
+1.0150
+164.56
+2.330
+265.11
+ScaleTok-Caption (ρlinear)
+675
+176
+256
+1.5945
+216.01
+3.726
+226.94
+16
+
+
+Table 7. Reconstruction and class-conditional generation on ImageNet-1K at 512 × 512. Each ScaleTok configuration uses a single
+tokenizer trained jointly across all four geometries, with the Base backbone and T = 256. Published generation scores follow Tex-
+Tok [59] (Table 2); TiTok gIS and REPA result follow their corresponding papers [57, 58]. SDVAE and ScaleTok are evaluated in our
+setup with DiT-XL. Dashes indicate unavailable or inapplicable values. ∗Before generator patchification. †Finest-scale token grid; VAR
+also generates coarser grids.
+Parameters (M)
+Reconstruction
+Generation
+Method
+Generator
+Tokenizer
+K
+rFID↓
+rIS↑
+gFID↓
+gIS↑
+GANs
+StyleGAN-XL [46]
+168
+–
+–
+–
+–
+2.410
+267.80
+Pixel diffusion
+ADM-U [11]
+731
+–
+–
+–
+–
+3.850
+221.70
+simple diffusion [25]
+2000
+–
+–
+–
+–
+3.020
+248.70
+VDM++ [29]
+2000
+–
+–
+–
+–
+2.650
+278.10
+Masked image modeling
+MaskGIT [5]
+227
+66
+1024
+1.9700
+–
+7.320
+156.00
+TiTok-L-64 [57]
+177
+644
+64
+1.7700
+–
+2.740
+221.10
+TiTok-B-128 [57]
+177
+202
+128
+1.5200
+–
+2.130
+261.20
+MAGVIT-v2 [56]
+307
+116
+256
+1.2200
+–
+1.910
+324.30
+Autoregressive
+VAR-d36-s [50]
+2400
+109
+1024†
+–
+–
+2.630
+303.20
+MAR-L [33]
+481
+66
+1024
+–
+–
+1.730
+279.90
+Latent diffusion
+U-ViT-H [2]
+501
+84
+4096∗
+0.1900
+–
+4.050
+263.80
+DiT-XL/2 [42]
+675
+84
+4096∗
+0.1900
+–
+3.040
+240.80
+DiffiT [24]
+562
+84
+4096∗
+–
+–
+2.670
+252.10
+REPA + SiT-XL/2 [58]
+675
+84
+4096∗
+–
+–
+2.080
+274.60
+EDM2-XXL [28]
+1500
+84
+4096
+–
+–
+1.810
+–
+SDVAE + DiT-XL [42, 44]
+675
+84
+1024
+0.2255
+210.45
+3.791
+236.66
+TexTok-32 + DiT-XL [59]
+675
+176
+32
+2.3300
+161.50
+2.740
+303.20
+TexTok-64 + DiT-XL [59]
+675
+176
+64
+1.5200
+171.70
+1.990
+301.90
+TexTok-128 + DiT-XL [59]
+675
+176
+128
+0.9700
+185.50
+1.800
+305.40
+TexTok-256 + DiT-XL [59]
+675
+176
+256
+0.7300
+192.00
+1.620
+313.80
+Ours
+ScaleTok (ρfixed)
+675
+176
+256
+0.7595
+189.15
+1.721
+318.67
+ScaleTok (ρsqrt)
+675
+176
+512
+0.5123
+197.26
+1.733
+269.07
+ScaleTok (ρlinear)
+675
+176
+1024
+0.4963
+197.90
+1.843
+270.21
+ScaleTok-Caption (ρlinear)
+675
+176
+1024
+2.9391
+229.66
+4.520
+223.41
+D. Computational Cost
+To evaluate the operational efficiency of ScaleTok, Table 8 and Table 9 provide comprehensive FLOP breakdowns across all
+spatial resolutions (256 × 256, 256 × 512, 512 × 512) and token scaling policies (Linear, Square-Root, and Fixed) for both
+Stage 1 Visual Tokenizer (Encoder + Decoder) and Stage 2 Latent Diffusion Transformer (DiT-XL).
+17
+
+
+Table 8. Stage 1: Multi-resolution visual tokenizer FLOPs (encoder and decoder). FLOP breakdowns for the symmetric ViT-Base
+encoder and decoder across image geometries and allocation rules. The patch count is Npatches = HpixWpix/P 2, with P = 16. The listed
+sequence length S = Npatches + Nlatents counts only visual positions; reported FLOPs also include the T text-token positions participating
+in encoder and decoder self-attention.
+Resolution
+Pixel Count
+Scaling Policy
+Npatches
+Nlatents
+Seq Len (S)
+Linear/MLP [GFLOPs]
+Attention [GFLOPs]
+Total Compute [GFLOPs]
+% Compute vs. Linear
+256 × 256
+65,536
+Linear
+256
+256
+512
+173.94
+19.33
+193.3
+0.0%
+Sqrt
+256
+256
+512
+173.94
+19.33
+193.3
+0.0%
+Fixed
+256
+256
+512
+173.94
+19.33
+193.3
+0.0%
+256 × 512
+(or 512 × 256)
+131,072
+Linear
+512
+512
+1024
+347.89
+77.31
+425.2
+0.0%
+Sqrt
+512
+362
+874
+296.93
+56.32
+353.3
+−16.9%
+Fixed
+512
+256
+768
+260.92
+43.49
+304.4
+−28.4%
+512 × 512
+262,144
+Linear
+1024
+1024
+2048
+695.78
+309.24
+1005.0
+0.0%
+Sqrt
+1024
+512
+1536
+521.84
+173.95
+695.8
+−30.8%
+Fixed
+1024
+256
+1280
+434.87
+120.80
+555.7
+−44.7%
+Table 9. Stage 2: Latent Diffusion Transformer (DiT-XL) FLOPs per Denoising Step. FLOP scaling per diffusion step as a function
+of latent token sequence length SDiT = Nlatents. The sub-linear Square-Root policy delivers a 2.14× ratio of linear to square-root FLOPs
+and 53.2% total compute reduction at 512 × 512 compared to linear patch allocation.
+Resolution
+Pixel Count
+Scaling Policy
+Nlatents (SDiT)
+Linear/MLP [GFLOPs]
+Attention [GFLOPs]
+Total Compute [GFLOPs]
+Compute Reduction
+Linear / Rule FLOPs
+256 × 256
+65,536
+Linear
+256
+228.30
+8.46
+236.8
+0.0%
+1.00×
+Sqrt
+256
+228.30
+8.46
+236.8
+0.0%
+1.00×
+Fixed
+256
+228.30
+8.46
+236.8
+0.0%
+1.00×
+256 × 512
+(or 512 × 256)
+131,072
+Linear
+512
+456.61
+33.82
+490.4
+0.0%
+1.00×
+Sqrt
+362
+322.84
+16.91
+339.8
+−30.7%
+1.44×
+Fixed
+256
+228.30
+8.46
+236.8
+−51.7%
+2.07×
+512 × 512
+262,144
+Linear
+1024
+913.22
+135.29
+1048.5
+0.0%
+1.00×
+Sqrt
+512
+456.61
+33.82
+490.4
+−53.2%
+2.14×
+Fixed
+256
+228.30
+8.46
+236.8
+−77.4%
+4.43×
+E. Additional Qualitative Results
+E.1. Image Reconstruction
+We provide additional reconstruction examples for all three allocation rules across the four training geometries. Each pair
+shows the input on the left and its reconstruction on the right.
+E.2. Class-Conditional Generation
+We compare additional 512 × 512 samples from DiT-XL trained on SDVAE, ScaleTok-Caption, and ScaleTok under linear
+and square-root allocation. Each column shows generation samples for the given ImageNet class. ScaleTok-Caption uses
+dense image captions during tokenizer training.
+18
+
+
+Fixed allocation (ρfixed)
+256 × 256, K = 256
+512 × 512, K = 256
+Input
+Reconstruction
+Input
+Reconstruction
+Figure 5. Additional square-image reconstructions under fixed allocation. A single tokenizer handles both resolutions as part of joint
+training across all four geometries. Each pair shows the input (left) and its reconstruction (right). The visual budget K is shown above
+each column group.
+19
+
+
+Fixed allocation (ρfixed)
+256 × 512, K = 256
+Input
+Reconstruction
+Input
+Reconstruction
+512 × 256, K = 256
+Input
+Reconstruction
+Input
+Reconstruction
+Figure 6. Additional rectangular-image reconstructions under fixed allocation. A single tokenizer handles both orientations as part
+of joint training across all four geometries. Each pair shows the input (left) and its reconstruction (right), with the original aspect ratio
+preserved. The visual budget K is shown above each group.
+20
+
+
+Square-root allocation (ρsqrt)
+256 × 256, K = 256
+512 × 512, K = 512
+Input
+Reconstruction
+Input
+Reconstruction
+Figure 7. Additional square-image reconstructions under square-root allocation. A single tokenizer handles both resolutions as part
+of joint training across all four geometries. Each pair shows the input (left) and its reconstruction (right). The visual budget K is shown
+above each column group.
+21
+
+
+Square-root allocation (ρsqrt)
+256 × 512, K = 362
+Input
+Reconstruction
+Input
+Reconstruction
+512 × 256, K = 362
+Input
+Reconstruction
+Input
+Reconstruction
+Figure 8. Additional rectangular-image reconstructions under square-root allocation. A single tokenizer handles both orientations as
+part of joint training across all four geometries. Each pair shows the input (left) and its reconstruction (right), with the original aspect ratio
+preserved. The visual budget K is shown above each group.
+22
+
+
+Linear allocation (ρlinear)
+256 × 256, K = 256
+512 × 512, K = 1024
+Input
+Reconstruction
+Input
+Reconstruction
+Figure 9. Additional square-image reconstructions under linear allocation. A single tokenizer handles both resolutions as part of joint
+training across all four geometries. Each pair shows the input (left) and its reconstruction (right). The visual budget K is shown above
+each column group.
+23
+
+
+Linear allocation (ρlinear)
+256 × 512, K = 512
+Input
+Reconstruction
+Input
+Reconstruction
+512 × 256, K = 512
+Input
+Reconstruction
+Input
+Reconstruction
+Figure 10. Additional rectangular-image reconstructions under linear allocation. A single tokenizer handles both orientations as part
+of joint training across all four geometries. Each pair shows the input (left) and its reconstruction (right), with the original aspect ratio
+preserved. The visual budget K is shown above each group.
+24
+
+
+Tokenizer
+Lorikeet
+Cabbage
+Mushroom
+Leopard
+Great white
+shark
+White
+butterfly
+Promontory
+SDVAE
+K = 1024
+ScaleTok-Caption
+ρlinear
+K = 1024
+ScaleTok
+ρlinear
+K = 1024
+ScaleTok
+ρsqrt
+K = 512
+Figure 11. Additional class-conditional generation samples at 512 × 512. Each column compares one sample from each tokenizer for
+the same ImageNet class using DiT-XL. ScaleTok-Caption is our dense-caption tokenizer variant.
+Tokenizer
+Coyote
+Great Dane
+Samoyed
+Geyser
+Spotted
+salamander
+Mountain
+Magpie
+SDVAE
+K = 1024
+ScaleTok-Caption
+ρlinear
+K = 1024
+ScaleTok
+ρlinear
+K = 1024
+ScaleTok
+ρsqrt
+K = 512
+Figure 12. Additional class-conditional generation samples at 512 × 512. Each column compares one sample from each tokenizer for
+the same ImageNet class using DiT-XL. ScaleTok-Caption is our dense-caption tokenizer variant.
+25
+
+
+Tokenizer
+Leopard
+White
+butterfly
+Coyote
+Great Dane
+Spotted
+salamander
+Mountain
+Magpie
+SDVAE
+K = 1024
+ScaleTok-Caption
+ρlinear
+K = 1024
+ScaleTok
+ρlinear
+K = 1024
+ScaleTok
+ρsqrt
+K = 512
+Figure 13. Additional class-conditional generation samples at 512 × 512. Each column compares one sample from each tokenizer for
+the same ImageNet class using DiT-XL. ScaleTok-Caption is our dense-caption tokenizer variant.
+26

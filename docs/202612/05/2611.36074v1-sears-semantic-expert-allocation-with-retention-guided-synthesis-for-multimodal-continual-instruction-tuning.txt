@@ -1,0 +1,4892 @@
+1
+SEARS: Semantic Expert Allocation with
+Retention-guided Synthesis for Multimodal
+Continual Instruction Tuning
+Huaijie Wang, De Cheng, Senior Member, IEEE, Jie Li, Nannan Wang, Senior Member, IEEE, Xinbo
+Gao, Fellow, IEEE
+Abstract—Real-world
+vision–language
+applications
+require
+multimodal large language models to continually adapt to new
+domains and instruction requirements. Multimodal continual
+instruction tuning must preserve both visual understanding and
+adherence to earlier instruction-defined task goals and response
+requirements. Expert-based adaptation can mitigate inter-task
+interference by retaining task-specific capabilities in separate
+modules. Instructions provide a natural cue for selecting these
+modules. However, we observe that most tasks have distinct
+instruction semantics, whereas some exhibit substantial overlap,
+making instruction-based selection between task-specific experts
+ambiguous. The challenge is therefore to organize experts accord-
+ing to instruction semantics while preserving earlier functions
+when experts are reused for new tasks. To address this challenge,
+we propose Semantic Expert Allocation with Retention-guided
+Synthesis (SEARS), which combines instruction-guided expert
+allocation with post-training adaptive synthesis. It retains task-
+specific instruction prototypes while selectively allocating or
+reusing projector– Low-Rank Adaptation (LoRA) experts, termed
+logical roots, based on instruction similarity. For reused roots,
+Adaptive Retention Synthesis (ARS) combines historical and
+newly adapted effective LoRA weights, incorporating new-task
+adaptation while limiting interference with previously learned
+capabilities. Relative weight amplitudes determine the initial
+update proportion for each weight, and change confidence
+adjusts the retained fraction based on the strength of the
+change relative to an empirical module-wise scale. Truncated
+SVD restores the prescribed rank, and ARS adds no learn-
+able parameters or stored importance statistics. Experiments
+on four multimodal continual instruction-tuning benchmarks
+demonstrate leading overall performance and improved final
+performance on previously learned tasks. Code is available at
+https://github.com/HuaijieWang/SEARS.
+Index Terms—Multimodal Continual Instruction Tuning, Low-
+Rank Adaptation, Semantic Expert Allocation, Adaptive Reten-
+tion Synthesis.
+I. Introduction
+M
+ULTIMODAL large language models have achieved
+strong performance across diverse vision–language
+tasks through alignment and instruction tuning [1]–[3], yet full
+fine-tuning for downstream adaptation remains computation-
+ally and memory intensive. Low-Rank Adaptation (LoRA) [4]
+Huaijie Wang, Jie Li, Xinbo Gao are with School of Electronic Engineering,
+Xidian University, Xi’an, China (email: huaijie wang@stu.xidian.edu.cn, lee-
+jie@mail.xidian.edu.cn, xbgao@mail.xidian.edu.cn). De Cheng and Nannan
+Wang are with School of Telecommunications Engineering, Xidian University,
+Xi’an, China (email: dcheng@xidian.edu.cn, nnwang@xidian.edu.cn).
+Corresponding Author: Xinbo Gao (xbgao@mail.xidian.edu.cn)
+provides a parameter-efficient alternative by introducing a
+small set of trainable low-rank factors while keeping the pre-
+trained backbone frozen. Owing to its efficiency and modular
+design, LoRA has been widely adopted for visual instruction
+tuning [5], [6]. Nevertheless, real-world applications require
+models to continually accommodate new domains and in-
+struction requirements without revisiting historical training
+data [6]–[8]. In such settings, successive adaptation is vul-
+nerable to catastrophic forgetting, as newly optimized param-
+eters can disrupt previously learned vision–language align-
+ment and instruction-conditioned responses [5], [7]. Conse-
+quently, multimodal continual instruction tuning must preserve
+acquired capabilities (i.e., stability) while adapting to new
+requirements (i.e., plasticity).
+Unlike class-incremental learning [9], [10], which preserves
+recognition of old categories under a common classifica-
+tion objective, multimodal continual instruction tuning must
+also preserve instruction-defined task behaviors, preventing
+subsequent learning from shifting responses away from the
+goals and requirements of earlier instructions [5], [7], [11],
+[12]. These tasks span image recognition, captioning, visual
+question answering, and visual grounding, with instructions
+specifying both what the model should do and how it should
+respond. Forgetting may therefore also manifest as degraded
+instruction alignment, with generated responses deviating from
+the intended task requirements or failing to satisfy previously
+specified output-format constraints [5], [7]. To mitigate for-
+getting without repeatedly updating the full pretrained model,
+parameter-efficient continual learning has explored prompt
+retrieval and composition [13]–[15], adapter organization [16],
+constrained low-rank updates [17], [18], and structured expert
+adaptation [5], [6], [8], [19]. For approaches that maintain task-
+specific modules, successful prediction also requires selecting
+suitable modules without task identifiers. Instructions provide
+a natural cue for this selection: they describe the requested
+operations and response requirements, allowing the model to
+distinguish different task demands. However, these semantic
+cues do not always distinguish task identities, since different
+tasks may use related datasets and similar instructions. Fig. 1
+visualizes instruction-conditioned routing profiles across four
+benchmarks. Some profiles overlap, including VizWiz and
+Flickr30k on UCIT, and GQA and VQAv2 on CVIT and CoIN.
+When such tasks use separate experts, ambiguous instruction-
+based identification can direct an example to an expert trained
+for a different task. Maintaining one expert per task therefore
+arXiv:2611.36074v1  [cs.CV]  26 Nov 2026
+
+
+2
+(a) UCIT: routing profiles
+IN-R
+Arxiv
+VizWiz
+Icon
+CLEVR-M
+Flickr
+(b) TriGap: routing profiles
+PMC
+Doc
+Chart
+Icon
+Info
+Arxiv
+Roadside
+Chem
+Flood
+CLEVR
+(c) CVIT: routing profiles
+Science
+Text
+Flickr
+ImageNet
+GQA
+VQAv2
+(d) CoIN: routing profiles
+Science
+Text
+ImageNet
+GQA
+VizWiz
+REC
+VQAv2
+OCR
+Fig. 1. t-SNE visualization of instruction-conditioned routing profiles on (a) UCIT, (b) TriGap, (c) CVIT, and (d) CoIN. Colors denote task identities.
+does not ensure reliable access to the capabilities it has
+acquired.
+In this work, we propose Semantic Expert Allocation with
+Retention-guided Synthesis (SEARS), a framework that retains
+a separate instruction prototype for each task and organizes
+projector–LoRA experts as logical roots. Before training, in-
+struction similarity determines whether an arriving task reuses
+an existing root or creates a new one. During training, only
+the selected projector and LoRA factors are updated, while
+other experts remain unchanged. Restricting updates to the
+selected expert reduces interference with previously acquired
+instruction-dependent behaviors, helping the model preserve
+its ability to satisfy earlier task objectives and response re-
+quirements. For a reused root, the key challenge is that in-
+struction similarity supports expert sharing but does not deter-
+mine how much new adaptation should be incorporated while
+retaining earlier task functions. We address this challenge
+with post-training Adaptive Retention Synthesis (ARS), which
+combines the stored and newly trained effective LoRA weights
+to regulate new adaptation and reduce interference with earlier
+task-execution and response behaviors. At inference, the model
+computes task probabilities from instruction prototypes and
+sums the probabilities of tasks sharing an expert to determine
+each expert’s inference weight.
+To determine this balance without accumulating additional
+activation or gradient statistics, we seek a weight-based es-
+timate of parameter importance. Dohare et al. [20] assess
+connection contribution using the magnitude of the product of
+a unit’s activation and its outgoing weight. Since an effective
+LoRA update is a linear weighted sum of input features,
+its weight magnitudes provide a proxy for relative connec-
+tion contribution under a common input. Relative amplitudes
+therefore propose entry-wise mixing ratios between the stored
+and newly trained weights. These ratios compare connection
+contributions but do not explicitly account for current-task
+changes relative to the module reference. Since acquisition-
+change energy is unevenly distributed, we introduce change
+confidence to adaptively regulate retention of the amplitude-
+proposed updates: stronger relative changes receive higher
+retention, whereas weaker ones undergo greater contraction.
+The reference scale is calibrated from the empirical center of
+these change profiles at each synthesis step. ARS combines
+the two signals in effective LoRA weight space, and truncated
+singular value decomposition (SVD) restores the prescribed
+rank. The resulting expert incorporates new adaptation without
+adding learnable parameters or requiring additional stored
+statistics for parameter-importance estimation.
+Our approach offers advantages in both theoretical analysis
+and empirical performance. We derive two properties of ARS:
+(1) change confidence adaptively regulates retention of the
+amplitude proposal according to relative change strength;
+(2) once the merging coefficients are fixed, truncated SVD
+minimizes the reconstruction error of the merged weights at
+the prescribed rank, retaining a compact LoRA representation.
+These properties explain how synthesis controls the incor-
+porated changes and retains the prescribed per-expert LoRA
+budget. In experimental evaluations, our method achieves
+leading overall performance across four multimodal continual
+instruction-tuning benchmarks and improves final performance
+on previously learned tasks. We summarize our contributions
+as follows:
+• We propose SEARS for multimodal continual instruction
+tuning, which allocates a new logical root or reuses an
+existing one based on instruction similarity. It retains
+task-specific instruction prototypes and aggregates task
+probabilities at the root level, reducing the impact of
+identity ambiguity among tasks that share an expert.
+• We augment this framework with ARS for reused experts,
+combining relative weight amplitudes with empirically
+calibrated change confidence and restoring the prescribed
+LoRA rank through SVD. This incorporates new adaptation
+without adding learnable parameters to the stored expert
+or requiring additional stored statistics for parameter-
+importance estimation.
+• Our method achieves leading overall performance across
+four multimodal continual instruction-tuning benchmarks
+and demonstrates substantial improvements over existing
+approaches in final task performance.
+
+
+3
+II. Related Work
+A. Multimodal Large Language Models
+Multimodal large language models combine visual represen-
+tations with the language understanding and generation abilities
+of pretrained LLMs [21]–[23]. A central problem is aligning
+visual features with the language model’s input space. BLIP-
+2 [24] introduces a lightweight Querying Transformer between
+frozen image encoders and language models. MiniGPT-4 [25]
+connects a frozen visual encoder to a frozen language model
+through a trainable projection layer. InternVL [3] scales visual
+pretraining and progressively aligns the visual model with
+the LLM for generic visual–linguistic tasks. These approaches
+establish effective connections between visual representations
+and pretrained language capabilities.
+Instruction tuning further teaches models to respond to
+diverse natural-language requests [26]. LLaVA [1] constructs
+visual instruction-following data to train a general-purpose
+visual assistant. InstructBLIP [2] conditions visual feature
+extraction on the instruction and trains across a range of vision–
+language tasks. LLaVA-1.5 [27] improves the connector and
+instruction-tuning data, while Qwen-VL [28] extends visual
+understanding to localization and text reading. Otter [29]
+incorporates multimodal in-context examples into instruction
+tuning to support image and video understanding.
+These advances provide a common generative interface for vi-
+sual tasks with different knowledge and response requirements.
+Continual adaptation adds the requirement of learning newly
+arriving tasks without losing earlier functions. Our work builds
+on pretrained multimodal models and studies how lightweight
+adaptation states should be accessed and updated when the
+complete instruction-tuning data cannot be revisited jointly.
+B. Parameter-Efficient Continual Learning
+Continual learning preserves knowledge under sequential
+training through rehearsal, regularization, and architectural
+mechanisms [11], [12], [30], [31]. Rehearsal reinforces ear-
+lier behavior through stored or reconstructed examples [32]–
+[34], while regularization constrains important parameters or
+predictions [9], [35]–[38]. With pretrained foundation mod-
+els, recent studies implement adaptation through lightweight
+prompts, adapters, and low-rank updates while keeping the
+backbone frozen. According to their adaptation and preservation
+mechanisms, these approaches can be grouped as follows.
+1) Prompt-based methods encode task knowledge in learnable
+tokens or prefixes [39]–[44]. L2P [13] and DualPrompt [14]
+retrieve prompts from a pool, whereas CODA-Prompt [15]
+learns input-conditioned prompt composition. The prompt
+pool stores task knowledge, while input-conditioned retrieval
+determines which prompts are used without requiring a supplied
+task identifier.
+2) Adapter-based methods introduce lightweight transforma-
+tions into pretrained models [45]–[47]. EKPC [36] protects
+shared-adapter parameters and compensates for class-prototype
+drift, while StPR [37] combines selective semantic distillation
+with temporal expert routing. LAE [16] accumulates adaptation
+through online and offline modules, and SEMA [48] detects
+distribution shifts for selective reuse and expansion. Expert
+Gate [49] also maintains task-conditioned networks with expert
+selection. These methods organize adaptation capacity and
+access to historical expertise [50]. Expansion preserves existing
+modules at increasing storage and selection costs, whereas reuse
+requires protecting modules during subsequent updates.
+3) LoRA-based methods represent adaptation as low-rank
+weight updates [4], [51]. O-LoRA [17] and InfLoRA [18]
+constrain update subspaces to reduce interference [52]. SD-
+LoRA [53] decouples update magnitudes and directions, while
+CL-LoRA [54] combines shared and task-specific adaptation.
+Related gradient-projection methods [55], [56] regulate update
+directions to protect historical knowledge. These approaches
+highlight the need to control adaptation beyond freezing the
+backbone.
+C. Multimodal Continual Instruction Tuning
+Multimodal continual instruction tuning evaluates both the
+acquisition of new task functions and the retention of earlier
+visual knowledge and instruction-following behavior. CoIN [7]
+establishes a benchmark for this setting, identifies instruction-
+alignment failures, and introduces MoELoRA. SMoLoRA [5]
+distinguishes visual-understanding and instruction-following
+forgetting and uses separate adaptation paths. These findings
+show that preserving visual knowledge alone is insufficient if
+the model cannot produce the response required by an earlier
+instruction. Recent approaches address this problem through
+adaptation organization and constraints on continued updates.
+For adaptation organization, ModalPrompt [57] selects
+and fuses prompts through dual-modality guidance, while
+DRAPE [58] generates image–instruction-conditioned prompts.
+HiDe-LLaVA [8] combines task-specific expansion and task-
+general fusion using representation similarity. CL-MoE [19] em-
+ploys dual routing and momentum updates, whereas DISCO [59]
+organizes modular adaptation. ProgLoRA [6] allocates LoRA
+blocks by task relevance, and Continual LLaVA [60] retrieves
+intrinsic and contextual increments. PCLR [61] compresses
+and integrates knowledge within a LoRA rank pool, while
+MoBLoRA [62] combines shared orthogonal bases with task-
+specific mixing matrices. Hyper-LLaVA [63] improves routing
+through hyperbolic task-distribution matching and uncertainty-
+aware modality weighting.
+For stability during continued updates, SEFE [64] addresses
+response-style and knowledge forgetting, while Octopus [65]
+uses history-free gradient orthogonalization. KeepLoRA [66]
+protects pretrained and historical knowledge through residual-
+subspace adaptation, and SiGMA [67] guides adaptation and
+merging through parameter-sign consistency. 𝜙-DPO [68] intro-
+duces pairwise preferences and an imbalance-aware objective.
+SAME [69] addresses both routing and expert drift through
+spectral-aware routing and curvature-aware expert updates
+based on historical input statistics, jointly considering capability
+access and preservation.
+Our work retains task-specific instruction prototypes while
+selectively sharing projector–LoRA experts, termed logical
+roots. Instruction similarity determines whether an arriving task
+creates or reuses a root, and only the selected expert is trained.
+For a reused root, ARS combines its stored and newly trained
+
+
+4
+effective LoRA weights to regulate the incorporation of new
+adaptation, with fixed-rank restoration preserving the parameter
+budget. At inference, task probabilities are aggregated by root to
+weight the corresponding LoRA updates and projector outputs.
+III. Methodology
+A. Problem Formulation
+We consider multimodal continual instruction tuning over
+𝑇sequential tasks. The training set of task 𝑡is D𝑡
+=
+{(X𝑡,𝑛, u𝑡,𝑛, y𝑡,𝑛)}𝑁𝑡
+𝑛=1, where X𝑡,𝑛∈X is an image, u𝑡,𝑛∈
+V 𝑁ins
+𝑡,𝑛is its instruction, and y𝑡,𝑛∈V 𝑁ans
+𝑡,𝑛is the target response.
+Here X is the image domain and V is the token vocabulary.
+For example 𝑛in task 𝑡, 𝑁ins
+𝑡,𝑛and 𝑁ans
+𝑡,𝑛count the instruction
+and target-response tokens, respectively. Only D𝑡is accessible
+at stage 𝑡; earlier training sets cannot be revisited. At inference,
+the model must answer instructions from all observed tasks
+without their task identifiers. The objective is to acquire the
+arriving task while retaining earlier visual knowledge and
+instruction-dependent responses within one generative model.
+Unlike standard class-incremental learning under a common
+classification objective, this setting must retain the ability
+to execute earlier instruction-defined tasks and satisfy their
+response requirements.
+B. Overall Framework
+The framework of SEARS is illustrated in Fig. 2. For task
+𝑡, the visual encoder extracts token features Xvis from image
+X𝑡,𝑛. The projector P𝑔(·; 𝚽𝑔), with parameter vector 𝚽𝑔,
+maps these features into the language model’s input space.
+The projected features and instruction tokens u𝑡,𝑛are used to
+generate a response autoregressively. The projector and LoRA
+factor pairs {A𝑔,ℓ, B𝑔,ℓ}𝐿
+ℓ=1 form an expert indexed by logical
+root 𝑔, where ℓindexes an adapted mapping and 𝐿is the
+number of adapted mappings. A frozen instruction encoder
+Ftxt produces 𝐷𝑐-dimensional features, whose normalized
+means form task prototypes. Before training, Semantic Expert
+Allocation compares the current prototype cscan
+𝑡
+∈R𝐷𝑐with
+stored prototypes {cstore
+𝑗
+} 𝑗<𝑡to select an existing root 𝑔𝑡or
+create a new one. The superscripts scan and store distinguish
+the prototype used before acquisition from the one retained
+afterward. Each task keeps its own prototype even when several
+tasks share a root. For reuse, the selected root’s stored projector
+parameters and LoRA factors initialize current-task training,
+and its pre-training effective LoRA weights are retained for
+subsequent synthesis. When the semantic similarity criterion
+for reuse is not met, we initialize the new root’s projector from
+the pretrained multimodal projector, initialize its LoRA factor
+A𝑔𝑡,ℓwith Gaussian random weights, and initialize B𝑔𝑡,ℓto zero.
+Only the selected projector parameters 𝚽𝑔𝑡and LoRA factors
+{A𝑔𝑡,ℓ, B𝑔𝑡,ℓ}𝐿
+ℓ=1 are optimized on D𝑡; the visual encoder,
+pretrained language-model weights, and other experts remain
+frozen.
+After training, a newly created root is stored directly, while a
+reused root is updated by ARS. As illustrated in Fig. 2(b), ARS
+starts from the stored effective LoRA weights and uses relative
+weight amplitudes to propose an entry-wise update toward
+the newly trained weights. Change confidence then adjusts the
+fraction of the proposed update retained at each entry: changes
+that are stronger relative to the module’s reference scale retain a
+larger fraction, whereas weaker changes leave the weights closer
+to their stored values. This balances the preservation of earlier
+capabilities with adaptation to new instructions. Truncated SVD
+restores the prescribed rank 𝑅ℓ, and the resulting LoRA factors
+are stored with the newly trained projector. At inference, task
+probabilities are summed by root to weight the effective LoRA
+updates and projector outputs.
+C. Preliminaries
+a) Low-Rank Adaptation: For adapted mapping ℓ
+∈
+{1, . . . , 𝐿} with frozen weight W0,ℓ∈R𝐷out,ℓ×𝐷in,ℓ, LoRA [4]
+introduces the effective update
+ΔW𝑔,ℓ= 𝜍ℓB𝑔,ℓA𝑔,ℓ,
+(1)
+where A𝑔,ℓ∈R𝑅ℓ×𝐷in,ℓ, B𝑔,ℓ∈R𝐷out,ℓ×𝑅ℓ, 𝑅ℓis the prescribed
+rank, and 𝜍ℓ> 0 is the fixed execution scale. The operator acts on
+a module input hℓ∈R𝐷in,ℓand has the same shape as W0,ℓ. All
+roots use this common frozen backbone; their effective LoRA
+weights are adaptations relative to it.
+Definition 1 (Logical root): A logical root 𝑔is an exe-
+cutable expert consisting of a multimodal projector P𝑔and
+the LoRA factor pairs {A𝑔,ℓ, B𝑔,ℓ}𝐿
+ℓ=1. Its projector parameters
+are collected in the vector 𝚽𝑔∈R𝐷proj by vectorizing its
+matrices and biases, where 𝐷proj is their total parameter count.
+Concatenating this vector and the vectorized LoRA factors gives
+𝜽𝑔∈R𝐷proj+𝐷LoRA, with 𝐷LoRA = Í𝐿
+ℓ=1 𝑅ℓ(𝐷in,ℓ+ 𝐷out,ℓ). The
+assignment H𝑡: {1, . . . , 𝑡} →G𝑡maps each observed task
+identity to a root, where G𝑡⊆{1, . . . , 𝑡} indexes the tasks that
+created the retained experts. Tasks assigned to one root share its
+executable parameters but retain separate instruction prototypes.
+b) Inter- and Intra-Task Performance: Continual instruc-
+tion performance depends on both access to suitable expertise
+and the capabilities retained in that expertise. To express this
+relationship, let 𝜉= (X, u, y) be an evaluation example and
+let S denote the event that the generated response meets its
+task’s success criterion. Let 𝐽be the true task identity and
+b𝐽= arg max 𝑗𝜋task
+𝑗
+(u) the identity with the largest routing
+weight, with ties resolved by a fixed rule. Here 𝜋task
+𝑗
+(u) is defined
+in Eq. (21); Pr denotes probability over evaluation examples and
+their responses. We write C = {H𝑡(b𝐽) = H𝑡(𝐽)} for the event
+of correct root association and C𝑐for its complement. The law
+of total probability gives
+Pr(S) = Pr(C) Pr(S | C)
++ Pr(C𝑐) Pr(S | C𝑐).
+(2)
+Equation (2) separates the frequency of correct root association
+from response success under each association outcome. In
+both cases, the response is generated with the soft mixture in
+Section III-F. With shared roots, an incorrect identity prediction
+can still refer to the same expert. For a fixed assignment, correct
+identity prediction implies correct root association, yielding
+Pr(C) ≥Pr(b𝐽= 𝐽). During soft execution, redistributing
+identity probabilities within a root preserves its contribution
+whenever their total mass is unchanged. These relationships
+
+
+5
+Generate a 
+brief caption 
+for the image.
+...
+(b) Adaptive Retention Synthesis (ARS)
+Δ𝐖2
+Δ𝐖𝑇
+𝐁∗
+𝐀∗
+Large Language Model
+LoRA
+(Δ𝐖𝑇)
+×N Blocks
+Tokenizer
+Instruction
+Frozen 
+Pretrained 
+Weight
+After Training
+Task T
+Generate a 
+brief caption 
+for the image.
+Task 2
+What is the 
+object in the 
+image?
+Task 1
+Normalized Change Energy
+𝜌
+Change Confidence
+𝚲= 𝝆⊙𝚲𝑎𝑚𝑝
+𝚲𝑎𝑚𝑝= 𝐈𝑇⊘(𝐈𝑇+ 𝐈2)
+𝐈𝑖,𝑗
+2
+Δ𝐖∗= Δ𝐖2 +
+𝚲⊙(Δ𝐖𝑇- Δ𝐖2)
+SVD
+Synthesis
+Overlapping 
+Instructions
+Different
+Instructions
+Inference
+Δ𝐖3
+3
+Δ𝐖1
+1
+෢
+Δ𝐖
+𝑇
+Instruction 1
+Instruction 3
+Instruction 2&T
+…
+Reduce Inter-Task Confusion
+𝐈𝑖,𝑗
+𝑇
+Probability
+Mix
+෢
+Δ𝐖
+𝑇
+Δ𝐖1
+1
+Δ𝐖3
+3
+…
+Text
+Encoder
+Instruction
+…
+1
+0
+Stability
+Plasticity
+Task 2
+Task T
+ARS
+Stability Plasticity Balance
+Forgetting
+Amplitude
+(a) Semantic Expert Allocation
+Text Encoder
+Instruction Prototypes
+Δ𝐖𝑇
+𝑇
+Create New
+Logical Root
+
+
+Task T
+Task 2
+Similarity ≥Θ
+Reuse Root
+Δ𝐖2
+Δ𝐖𝑇
+Δ𝐖∗
+𝑇
+2
+init.
+ARS
+Projector
+(𝑇)
+Visual 
+Encoder
+Fig. 2. Overview of SEARS. (a) Semantic Expert Allocation compares instruction prototypes before training. In this example, Tasks 2 and 𝑇share a logical root,
+while others retain separate roots. (b) After training, ARS uses relative weight amplitudes and change confidence to balance retention and acquisition in the reused
+root. Truncated SVD restores the LoRA rank, and the trained projector is retained directly. Darker matrix cells indicate larger absolute weights. At inference, task
+probabilities are summed by root and used to weight effective LoRA updates and projector outputs.
+motivate Semantic Expert Allocation for accessing acquired ex-
+pertise and ARS for preserving that expertise during continued
+adaptation. Appendix.B-A provides the detailed analysis.
+D. Semantic Expert Allocation
+The preceding analysis examines continual performance
+through both expert matching across tasks and task compe-
+tence within experts. Instructions describe task objectives and
+response requirements, providing a natural basis for selecting
+appropriate experts. However, different tasks may have similar
+instruction requirements, so assigning separate experts solely
+by task identity does not reflect their semantic relationships.
+We therefore use instruction similarity to determine whether an
+arriving task reuses an existing logical root or creates a new one.
+A frozen instruction encoder Ftxt [21] maps instructions into a
+common semantic space. Before training, we scan 𝑁scan
+𝑡
+current
+instructions, denoted by {uscan
+𝑡,𝑛}𝑁scan
+𝑡
+𝑛=1 , and form
+cscan
+𝑡
+= Norm©­
+«
+1
+𝑁scan
+𝑡
+𝑁scan
+𝑡∑︁
+𝑛=1
+Ftxt(uscan
+𝑡,𝑛)ª®
+¬
+,
+(3)
+where Norm(v) = v/∥v∥2 for any nonzero vector v. For 𝑡> 1,
+the closest historical identity is
+𝑠𝑡, 𝑗= (cscan
+𝑡
+)⊤cstore
+𝑗
+,
+𝑗★
+𝑡= arg max
+𝑗<𝑡𝑠𝑡, 𝑗.
+(4)
+Given the reuse threshold Θ, the root decision is
+𝑔𝑡=
+(
+H𝑡−1( 𝑗★
+𝑡),
+𝑡> 1, 𝑠𝑡, 𝑗★
+𝑡≥Θ,
+𝑡,
+otherwise.
+(5)
+When 𝑡> 1 and 𝑠𝑡, 𝑗★
+𝑡
+≥Θ, task 𝑡reuses the existing root
+𝑔𝑡= H𝑡−1( 𝑗★
+𝑡). The projector parameters 𝚽𝑔𝑡and LoRA factors
+{A𝑔𝑡,ℓ, B𝑔𝑡,ℓ}𝐿
+ℓ=1 are initialized from that root’s latest stored
+state. Otherwise, a new root 𝑔𝑡= 𝑡is created. We set H𝑡(𝑡) =
+𝑔𝑡while keeping all historical assignments unchanged. During
+acquisition, we optimize only 𝜽𝑔𝑡. Let 𝑦𝑡,𝑛,𝑞be target token 𝑞
+in y𝑡,𝑛and y𝑡,𝑛,<𝑞its preceding target tokens. Let 𝑝M denote
+the conditional next-token distribution of the multimodal model
+M. The mean negative log-likelihood over all target-response
+tokens is
+L𝑡(𝜽𝑔𝑡) = −
+1
+Í𝑁𝑡
+𝑛=1 𝑁ans
+𝑡,𝑛
+𝑁𝑡
+∑︁
+𝑛=1
+𝑁ans
+𝑡,𝑛
+∑︁
+𝑞=1
+log 𝑝M
+ 𝑦𝑡,𝑛,𝑞| X𝑡,𝑛, u𝑡,𝑛, y𝑡,𝑛,<𝑞; 𝜽𝑔𝑡
+ .
+(6)
+The backbone and all other roots remain frozen. We accumu-
+late the instruction features encountered during this training and
+store their normalized mean as cstore
+𝑡
+. For a newly created root,
+we directly store the trained projector and LoRA factors. When
+a root is reused, training continues from its stored state, with
+the pre-training and acquired effective LoRA weights denoted
+by ΔWold
+𝑔𝑡,ℓand ΔWnew
+𝑔𝑡,ℓ, respectively. ARS combines these
+two effective linear operators, while the projector is handled
+separately because parameter interpolation in its nonlinear
+two-layer mapping does not generally correspond to output
+interpolation. For an interpolation coefficient 𝛾∈(0, 1),
+P𝑔𝑡
+
+Xvis; (1 −𝛾)𝚽old
+𝑔𝑡+ 𝛾𝚽new
+𝑔𝑡
+
+. (1 −𝛾)P𝑔𝑡
+
+Xvis; 𝚽old
+𝑔𝑡
+
++ 𝛾P𝑔𝑡
+
+Xvis; 𝚽new
+𝑔𝑡
+
+,
+(7)
+where . denotes nonidentity. We retain the newly trained
+projector for current-task visual–language alignment and apply
+ARS to the effective LoRA weights. Appendix.B-E examines
+continued projector adaptation together with LoRA synthesis
+and root-level inference through paired comparisons.
+Each accepted reuse avoids allocating an additional expert
+while preserving the arriving identity’s prototype. The root
+
+
+6
+count is
+𝐾𝑡= |G𝑡| = 𝑡−
+𝑡∑︁
+𝑢=2
+𝜄𝑢,
+(8)
+where 𝜄𝑢= I[𝑔𝑢≠𝑢] indicates accepted reuse for task 𝑢. The
+resulting state budget depends on which tasks share experts.
+E. Adaptive Retention Synthesis
+Semantic expert allocation allows related tasks to share an
+expert, but continued training may interfere with that expert’s
+previously learned functions. Moreover, current-task adaptation
+changes different connections to different extents, which a
+uniform mixing ratio does not capture. We therefore introduce
+ARS to regulate the incorporation of new adaptation at each
+weight entry while keeping the stored expert compact. Its
+synthesis coefficients are computed directly from the stored
+and newly trained effective LoRA weights, avoiding persistent
+activation or gradient-based importance statistics. Relative
+amplitude provides an initial balance between the two states,
+while change confidence regulates update retention according
+to change strength relative to an empirically calibrated module
+reference. Truncated SVD then restores the prescribed rank
+without adding parameters to the stored expert.
+1) Relative Amplitude and Empirical Calibration: Inspired
+by the connection utility of Dohare et al. [20], we seek an
+importance proxy that requires no additional activation or
+gradient statistics. In a linear mapping, connection contribution
+depends on both the input activation and its weight. Our statistics
+show nearly identical activation across related tasks. When the
+activation statistics agree, their common factor cancels from
+the relative connection contribution. We therefore use weight
+magnitudes as an importance proxy and adopt the squared-
+energy form for synthesis. Appendix.B-B provides the detailed
+statistics and approximation analysis. Suppress root and module
+indices and define
+D = ΔWnew −ΔWold,
+Z = D⊙2.
+(9)
+The amplitude importance and proposed new-state share are
+I𝜁= (|ΔW𝜁| + 𝜀1)⊙𝛼,
+𝜁∈{old, new},
+𝚲amp = Inew ⊘(Iold + Inew + 𝜀1),
+(10)
+where 𝛼= 2, 𝜀> 0 is a numerical constant, 1 is an all-ones
+matrix of the same size as D, and ⊙and ⊘denote element-wise
+product and division. The resulting share favors the acquired
+state where the magnitude of its effective weight is larger relative
+to the stored state. For mapping ℓ, the importance and coefficient
+matrices, together with D and Z, lie in R𝐷out,ℓ×𝐷in,ℓ.
+The effective weight is the product of the LoRA factors,
+including its execution scale. For any invertible C, the pairs
+(B, A) and (BC, C−1A) have the same product. We therefore
+compute amplitude and change statistics from the effective
+LoRA weight matrices. Equivalent factorizations of the stored
+and acquired weights consequently yield the same synthesis
+coefficients. Let U𝑡index the participating mappings of the
+reused root. For mapping ℓ∈U𝑡, let 𝑍𝑡,ℓ,𝑎𝑏= (Z𝑡,ℓ)𝑎𝑏be the
+squared change in row 𝑎and column 𝑏. We compute
+𝑚𝑡,ℓ= Medlo
+ {𝑍𝑡,ℓ,𝑎𝑏}𝑎,𝑏
+ ,
+¯𝑧𝑡,ℓ= 1
+𝑛ℓ
+∑︁
+𝑎,𝑏
+𝑍𝑡,ℓ,𝑎𝑏.
+(11)
+where 𝑛ℓ= 𝐷out,ℓ𝐷in,ℓis the module’s entry count. The opera-
+tor Medlo returns the middle entry after sorting, using the lower
+of the two central entries for an even count. Over mappings with
+positive median and mean, U+
+𝑡= {ℓ∈U𝑡: 𝑚𝑡,ℓ> 0, ¯𝑧𝑡,ℓ> 0},
+we define
+𝜂𝑡,ℓ= 𝑚𝑡,ℓ
+¯𝑧𝑡,ℓ
+,
+𝜅𝑡= Medmid{𝜂𝑡,ℓ: ℓ∈U+
+𝑡}.
+(12)
+The operator Medmid returns the middle ratio for an odd count
+and averages the two central ratios for an even count. If U+
+𝑡
+is empty, we keep the stored LoRA factors and the newly
+trained projector. The ratio 𝜂𝑡,ℓis unchanged when a module’s
+displacement is multiplied by a positive constant. Thus the center
+compares change profiles independently of their absolute scales,
+with equal weight assigned to each module.
+Pooling all entries into one distribution would weight modules
+according to their entry counts. The present construction instead
+obtains a ratio within each module and then estimates a shared
+center across modules. Attention and feed-forward mappings
+therefore contribute one ratio each, while retaining their own
+absolute change scales. The calibration separates the common
+reference statistic from the module-specific magnitude used by
+the gate. The module reference is then
+𝜏2
+𝑡,ℓ= 𝑚𝑡,ℓ
+𝜅𝑡
+.
+(13)
+For ℓ∈U+
+𝑡, this reference can also be written as (𝜂𝑡,ℓ/𝜅𝑡) ¯𝑧𝑡,ℓ.
+A mapping whose ratio equals the empirical center thus uses its
+own mean squared change as the reference. The superscript in
+𝜏2
+𝑡,ℓdenotes a scale in squared-weight units.
+2) Change-Dependent Retention: For the current synthesis
+step, suppress the index 𝑡and write Damp
+ℓ
+= 𝚲amp
+ℓ
+⊙Dℓfor the
+amplitude-proposed update. Set Ωℓ= {(𝑎, 𝑏) : 𝑍ℓ,𝑎𝑏> 0} and
+𝜒ℓ= max{𝜏2
+ℓ, 𝜀} + 𝜀. The retained update solves
+Dret
+ℓ= arg min
+Y
+1
+2 ∥Y −Damp
+ℓ
+∥2
+𝐹+ 1
+2
+∑︁
+(𝑎,𝑏)∈Ωℓ
+𝜒ℓ
+𝑍ℓ,𝑎𝑏
+𝑌2
+𝑎𝑏,
+𝑌𝑎𝑏= 0
+for (𝑎, 𝑏) ∉Ωℓ.
+(14)
+The penalty 𝜒ℓ/𝑍ℓ,𝑎𝑏is stronger for weaker relative changes.
+The unique solution is Dret
+ℓ= 𝝆ℓ⊙Damp
+ℓ
+, where
+𝜌ℓ,𝑎𝑏=
+𝑍ℓ,𝑎𝑏
+𝑍ℓ,𝑎𝑏+ 𝜒ℓ
+.
+(15)
+The entries 𝜌ℓ,𝑎𝑏form the confidence matrix 𝝆ℓ∈R𝐷out,ℓ×𝐷in,ℓ.
+At a fixed reference, stronger changes retain a larger fraction
+of the proposed update; unchanged entries have zero retention.
+Appendix.B-D derives this rule, and Appendix.B-E evaluates
+its effect on new- and earlier-task responses.
+The resulting coefficient and dense target are
+𝚲= 𝝆⊙𝚲amp,
+ΔW★= ΔWold + 𝚲⊙D.
+(16)
+
+
+7
+3) Fixed-Rank
+Reconstruction
+and
+Local
+Stability:
+Element-wise synthesis can increase matrix rank. We recon-
+struct the dense target under the prescribed LoRA rank budget.
+For the computed synthesis coefficients 𝚲, we restore the
+prescribed rank by minimizing weighted deviations from the
+stored and acquired effective weights:
+J (M) = 1
+2
+
+√
+1 −𝚲⊙(M −ΔWold)
+
+2
+𝐹
++ 1
+2
+
+√
+𝚲⊙(M −ΔWnew)
+
+2
+𝐹.
+(17)
+Let M ∈R𝐷out,ℓ×𝐷in,ℓdenote a candidate effective LoRA weight
+update. The complementary weights specify how closely each
+entry should follow the previous and newly trained weights.
+Because they sum to one, this objective reduces to a Frobenius
+reconstruction of ΔW★.
+Corollary 1 (Fixed-rank reconstruction): Let the stored and
+acquired effective weights be finite matrices of the same shape.
+Hold 𝚲fixed with entries in [0, 1]. The unique dense minimizer
+of J is ΔW★. If ΔW★= U𝚺V⊤, then
+d
+ΔW = U ¯𝑅𝚺¯𝑅V⊤
+¯𝑅∈arg min
+rank(M)≤¯𝑅
+J (M),
+(18)
+where 𝑑min = min(𝐷in, 𝐷out) and
+¯𝑅= min(𝑅, 𝑑min). In
+this compact SVD, U ∈R𝐷out×𝑑min, 𝚺∈R𝑑min×𝑑min, and
+V ∈R𝐷in×𝑑min. Let 𝜎𝑖= (𝚺)𝑖𝑖be the 𝑖th singular value in
+nonincreasing order. The subscript ¯𝑅indicates that the first ¯𝑅
+singular triplets are retained. The reconstruction residual norm
+satisfies 𝑒2
+𝑅= Í
+𝑖> ¯𝑅𝜎2
+𝑖, and
+∥𝚲⊙D∥𝐹≤∥𝚲amp ⊙D∥𝐹,
+∥d
+ΔW −ΔWold∥𝐹≤∥𝚲⊙D∥𝐹+ 𝑒𝑅.
+(19)
+Equation (19) further relates the restored LoRA displacement
+to the retained update and truncation residual. Appendix.B-C
+derives the fixed-rank optimum and scale-preserving recovery
+of LoRA factors.
+Proposition 1 (Local historical response-loss bound): Let
+𝝑collect the reused root’s vectorized effective LoRA matrices
+and projector parameters. With other roots, task prototypes, and
+inference weights fixed, let Rold be the expected response loss
+on earlier tasks. Assume its gradient is 𝛽-Lipschitz along the
+segment from the stored effective state 𝝑𝑜to the final effective
+state 𝝑𝑓. Set 𝑏ℓ= ∥𝚲ℓ⊙Dℓ∥𝐹+ 𝑒𝑅,ℓ, 𝑑Φ = ∥𝚽new −𝚽old∥2,
+and let 𝐺ℓ, 𝐺Φ be the corresponding block-gradient norms at
+𝝑𝑜. The signed loss difference ΔRold := Rold(𝝑𝑓) −Rold(𝝑𝑜)
+satisfies
+ΔRold ≤
+∑︁
+ℓ
+
+𝐺ℓ𝑏ℓ+ 𝛽
+2 𝑏2
+ℓ
+
++ 𝐺Φ𝑑Φ + 𝛽
+2 𝑑2
+Φ.
+(20)
+The retained LoRA update and reconstruction residual enter
+the bound through 𝑏ℓ, while 𝑑Φ captures projector adaptation.
+Appendix.B-D provides the response-loss analysis, including
+changes in root probabilities.
+F. Inference
+After stage 𝑡, the 𝐸= 𝑡task identities are assigned to 𝐾= 𝐾𝑡
+distinct roots, enumerated as G𝑡= {𝑟1, . . . , 𝑟𝐾}. Here 𝑘is a
+position in this enumeration, and 𝑟𝑘is the corresponding root
+identifier. For instruction u, let f(u) = Norm(Ftxt(u)) ∈R𝐷𝑐
+and compute
+𝑠𝑗(u) = f(u)⊤cstore
+𝑗
+,
+𝝅task(u) = softmax s(u)/𝑇𝑟
+.
+(21)
+Here s(u) ∈R𝐸collects the cosine scores, 𝜋task
+𝑗
+(u) is the routing
+weight of identity 𝑗, and 𝑇𝑟> 0 is the routing temperature.
+Define the root-membership matrix G𝑡∈{0, 1}𝐸×𝐾by
+𝐺𝑡, 𝑗𝑘= I[H𝑡( 𝑗) = 𝑟𝑘],
+𝝅root(u) = G⊤
+𝑡𝝅task(u).
+(22)
+In 𝝅root(u) ∈R𝐾, entry 𝜋root
+𝑘
+(u) is the routing weight of root
+𝑟𝑘. Each identity belongs to one root, so the root weights are
+nonnegative and sum to one. Both adaptation paths use these
+weights:
+ΔWroute
+ℓ
+=
+𝐾
+∑︁
+𝑘=1
+𝜋root
+𝑘
+(u)ΔW𝑟𝑘,ℓ,
+(23)
+Osoft =
+𝐾
+∑︁
+𝑘=1
+𝜋root
+𝑘
+(u)P𝑟𝑘(Xvis; 𝚽𝑟𝑘).
+(24)
+Here Xvis ∈R𝑁𝑣×𝐷𝑣contains 𝑁𝑣visual tokens from the frozen
+visual encoder, each with feature dimension 𝐷𝑣. Each projector
+maps these tokens to the language model’s input space of
+dimension 𝐷𝑚, so its output and the weighted mixture Osoft
+both lie in R𝑁𝑣×𝐷𝑚. Projectors are mixed after their individual
+nonlinear transformations; LoRA updates are mixed as effective
+linear operators.
+The same grouping allows the bank to store only reachable
+roots. For 𝐷LoRA = Í
+ℓ𝑅ℓ(𝐷in,ℓ+ 𝐷out,ℓ) LoRA entries and
+𝐷proj projector entries per root, the saving relative to an identity-
+wise bank is
+Δ𝐷bank = (𝐸−𝐾)(𝐷LoRA + 𝐷proj).
+(25)
+Thus, semantic sharing controls the number of states and SVD
+controls their individual rank, while root aggregation preserves
+the soft operators.
+IV. Experiments
+A. Experimental Setups
+1) Benchmarks: We evaluate our method on four publicly
+available multimodal continual instruction-tuning benchmarks.
+(a) UCIT [8], [70] contains ImageNet-R, ArXivQA, VizWiz,
+IconQA, CLEVR-Math, and Flickr30k. It combines recognition,
+question answering, mathematical reasoning, and captioning,
+including related instructions associated with different tasks.
+(b) TriGap [69] presents ten tasks: PMCVQA, DocVQA,
+ChartQA, IconQA, InfographicVQA, ArXivQA, Roadside,
+ChemVQA, FloodNetVQA, and CLEVR. Its longer, specialized
+task stream evaluates adaptation across heterogeneous domains.
+(c) CVIT-Single [5], abbreviated as CVIT, contains ScienceQA,
+TextVQA, Flickr30k, ImageNet, GQA, and VQAv2, with one
+instruction type per task. (d) CoIN [7] contains ScienceQA,
+TextVQA, ImageNet, GQA, VizWiz, referring expression com-
+prehension (REC), VQAv2, and OCR-VQA. It combines visual
+
+
+8
+TABLE I
+Comparison with existing methods on UCIT. The best results are in bold, and the second-best results are underlined.
+Method
+Venue
+ImageNet-R ArXivQA VizWiz IconQA CLEVR-Math Flickr30k
+MFT
+MFN MAA
+BWT
+Zero-shot
+–
+16.27
+53.73
+38.39
+19.20
+20.63
+41.88
+31.68
+–
+–
+–
+Individual
+–
+91.67
+90.83
+57.87
+78.43
+76.63
+61.72
+76.19
+–
+–
+–
+LoRA-FT [4]
+ICLR 2022
+58.03
+77.63
+44.39
+67.40
+61.77
+58.22
+76.89 61.24 76.55 -18.78
+O-LoRA [17]
+EMNLP 2023
+77.50
+78.07
+44.50
+63.13
+64.73
+58.16
+76.01 64.35 78.02 -13.99
+MoELoRA [7]
+NeurIPS 2024
+70.07
+77.70
+44.69
+50.03
+54.03
+57.34
+71.17 58.98 75.08 -14.63
+ModalPrompt [57] EMNLP 2025
+51.07
+87.27
+48.11
+39.23
+46.57
+42.93
+52.65 52.53 57.67
+-0.15
+CL-MoE [19]
+CVPR 2025
+66.33
+77.00
+44.78
+51.87
+53.53
+57.42
+71.46 58.49 74.19 -15.56
+HiDe [8]
+ACL 2025
+84.03
+90.73
+44.43
+58.93
+41.37
+54.25
+69.96 62.29 77.32
+-9.20
+SEFE [64]
+ICML 2025
+80.83
+78.00
+47.01
+69.63
+65.83
+57.92
+75.98 66.54 78.76 -11.33
+DISCO [59]
+ICCV 2025
+87.43
+93.07
+46.96
+68.13
+65.70
+56.69
+75.87 69.66 81.60
+-7.45
+KeepLoRA [66]
+ICLR 2026
+82.43
+86.70
+46.54
+67.80
+66.40
+57.18
+–
+67.84
+–
+–
+Octopus [65]
+CVPR 2026
+88.20
+93.03
+58.46
+60.50
+69.00
+56.87
+70.60 71.01
+–
+–
+SAME [69]
+ICML 2026
+83.83
+91.40
+51.33
+65.27
+53.50
+57.43
+–
+67.12
+–
+–
+SiGMA [67]
+ECCV 2026
+83.40
+94.07
+54.83
+51.03
+57.83
+55.87
+–
+66.17
+–
+–
+DRAPE [58]
+NeurIPS 2026
+85.07
+91.60
+55.68
+62.53
+65.77
+55.82
+–
+69.41
+–
+–
+SEARS
+–
+91.33
+92.60
+54.40
+74.63
+76.10
+56.84
+75.54 74.32 83.01
+-1.47
+TABLE II
+Comparison with existing methods on TriGap. The best results are in bold, and the second-best results are underlined.
+Method
+Venue
+PMCVQA DocVQA ChartQA IconQA InfographicVQA ArxivQA Roadside ChemVQA FloodNetVQA CLEVR Avg.
+Zero-shot
+–
+35.40
+12.68
+9.36
+19.27
+5.06
+53.77
+7.40
+5.30
+47.41
+20.37
+21.60
+FT-LoRA [4]
+ICLR 2022
+34.20
+23.32
+9.84
+37.07
+23.53
+83.83
+7.00
+12.70
+80.31
+60.27
+37.21
+MoELoRA [7]
+NeurIPS 2024
+39.03
+37.49
+12.44
+43.43
+35.17
+90.90
+7.93
+20.70
+90.41
+67.00
+44.45
+HiDe [8]
+ACL 2025
+37.00
+33.20
+10.52
+41.97
+24.09
+79.20
+7.73
+11.17
+57.39
+23.00
+32.53
+ModalPrompt [57] EMNLP 2025
+38.23
+38.23
+11.92
+44.73
+37.37
+84.47
+10.13
+12.43
+71.52
+52.50
+40.15
+CL-MoE [19]
+CVPR 2025
+40.53
+36.79
+13.72
+52.70
+32.27
+93.00
+7.77
+18.33
+80.09
+65.90
+44.11
+DISCO [59]
+ICCV 2025
+42.03
+43.50
+18.01
+63.13
+38.23
+91.27
+11.02
+22.13
+80.25
+55.87
+46.54
+SAME [69]
+ICML 2026
+41.60
+43.87
+17.56
+64.03
+39.57
+90.46
+10.83
+21.77
+81.09
+54.50
+46.53
+SEARS
+–
+44.23
+50.00
+17.52
+68.10
+42.25
+93.93
+12.67
+33.50
+82.82
+68.33
+51.33
+recognition, grounding, and question answering. We use the
+prescribed task orders and train/test splits. Training accesses
+only the arriving task, and evaluation covers all learned tasks
+without their task identifiers.
+2) Implementation Details: The main backbone is LLaVA-
+v1.5-7B [27], with InternVL-Chat-7B [3] additionally evaluated
+on UCIT. The visual encoder and language-model backbone are
+frozen, and only the selected root’s projector and LoRA factors
+are optimized. A frozen CLIP text encoder [21] constructs
+instruction prototypes. For LLaVA, we use AdamW and one
+epoch per task, with learning rates of 2 × 10−4 for LoRA
+and 2 × 10−5 for the projector. The default expert rank is 16.
+The per-device batch size is 32 with two gradient-accumulation
+steps on one A800 GPU. The semantic threshold is Θ = 0.95,
+the amplitude exponent is 𝛼= 2, and the numerical floor is
+𝜀= 10−12. The calibration coefficient 𝜅𝑡is estimated from
+participating module ratios at each synthesis event.
+3) Evaluation Metrics: Let 𝑎𝑡, 𝑗be the score on task 𝑗after
+learning task 𝑡.
+MFT = 1
+𝑇
+𝑇
+∑︁
+𝑡=1
+𝑎𝑡,𝑡,
+MFN = 1
+𝑇
+𝑇
+∑︁
+𝑗=1
+𝑎𝑇, 𝑗,
+MAA = 1
+𝑇
+𝑇
+∑︁
+𝑡=1
+1
+𝑡
+𝑡∑︁
+𝑗=1
+𝑎𝑡, 𝑗,
+BWT =
+1
+𝑇−1
+𝑇−1
+∑︁
+𝑗=1
+(𝑎𝑇, 𝑗−𝑎𝑗, 𝑗).
+(26)
+MFT measures acquisition immediately after learning each task.
+MFN measures the final retained task performance, and MAA
+averages performance throughout the stream. BWT measures the
+change in earlier-task scores relative to their acquisition stages;
+higher values indicate better retention. Jointly considering
+these quantities distinguishes effective acquisition and retention
+from limited learning with little subsequent change. For the
+shared-root pair on UCIT, we additionally report Sim-Acc =
+(𝑎𝑇,VizWiz + 𝑎𝑇,Flickr30k)/2. This measures how well the shared
+expert serves both tasks. For CVIT, AP and MAP denote final
+and stage-averaged performance under the benchmark’s native
+task scores, including CIDEr for Flickr30k [5]. TriGap and
+CoIN report final task-wise scores and their macro-average.
+ScienceQA uses overall test accuracy. We compare aggregates
+within each benchmark because their task-score conventions
+differ. For class-incremental learning, 𝐴Last denotes the accuracy
+on all learned classes after the final task, while 𝐴Avg averages the
+accuracy on the classes learned so far across all training stages.
+B. Main Results
+We compare with three groups of continual adaptation
+methods. Shared and constrained updates include sequential
+LoRA fine-tuning [4], subspace-constrained O-LoRA [17],
+magnitude–direction adaptation with DoRA [51], regularized
+C-LoRA and EWC [35], [71], and history-free gradient or-
+
+
+9
+TABLE III
+Comparison with existing methods on CVIT-Single. The best results are in bold, and the second-best results are underlined.
+Method
+Venue
+Science
+Text
+Flickr
+ImageNet
+GQA
+VQAv2
+AP
+MAP
+BWT
+Zero-shot
+–
+52.72
+2.95
+52.64
+22.10
+2.73
+0.65
+22.30
+–
+–
+SeqLoRA [4]
+ICLR 2022
+55.31
+50.22
+33.89
+22.73
+50.52
+64.61
+46.21
+57.41
+-48.10
+MoELoRA [7]
+NeurIPS 2024
+55.01
+48.87
+32.04
+22.00
+50.03
+63.64
+45.27
+56.16
+-48.05
+DoRA [51]
+ICML 2024
+51.26
+46.36
+36.41
+28.24
+45.29
+56.87
+44.07
+65.03
+-31.12
+C-LoRA [71]
+TMLR 2024
+57.25
+38.70
+56.50
+25.27
+42.89
+54.06
+45.78
+57.04
+-19.58
+EWC [35]
+PNAS 2017
+57.04
+50.02
+32.96
+22.85
+50.16
+64.54
+46.26
+56.19
+-49.71
+Eproj [72]
+TIP 2026
+65.29
+52.87
+148.19
+39.45
+28.06
+57.86
+65.29
+73.53
+-14.02
+SMoLoRA [5]
+ICCV 2025
+77.36
+58.29
+151.99
+95.35
+51.96
+65.71
+83.44
+84.85
+-3.23
+LiLoRA [73]
+AAAI 2026
+77.88
+58.83
+152.93
+96.02
+58.28
+65.33
+84.88
+87.70
+-3.13
+SEARS
+–
+88.14
+64.22
+176.44
+97.37
+59.75
+64.31
+91.71
+95.08
+-0.74
+TABLE IV
+Comparison with existing methods on CoIN. The best results are in bold, and the second-best results are underlined.
+Method
+Venue
+ScienceQA
+TextVQA
+ImageNet
+GQA
+VizWiz
+REC
+VQAv2
+OCR-VQA
+Accuracy
+MoELoRA [7]
+NeurIPS 2024
+62.02
+52.05
+37.21
+53.12
+43.32
+33.22
+57.92
+65.75
+50.58
+Continual LLaVA [60]
+–
+58.67
+49.99
+57.66
+62.53
+42.32
+16.25
+64.33
+74.91
+53.33
+ModalPrompt [57]
+EMNLP 2025
+68.42
+56.40
+41.13
+61.11
+50.13
+36.69
+66.90
+59.68
+55.06
+SEFE [64]
+ICML 2025
+75.35
+58.66
+83.10
+54.25
+48.85
+16.75
+65.35
+66.25
+58.57
+ProgLoRA [6]
+ACL 2025
+74.84
+51.83
+83.90
+49.93
+53.87
+31.19
+62.71
+64.44
+59.09
+HiDe-LLaVA [8]
+ACL 2025
+73.20
+56.92
+69.28
+61.33
+50.76
+59.18
+67.12
+64.76
+62.82
+PCLR [61]
+ICLR 2026
+78.33
+58.24
+86.08
+58.14
+57.61
+33.04
+64.17
+61.92
+62.19
+Octopus [65]
+CVPR 2026
+79.72
+53.60
+82.18
+60.50
+51.49
+62.17
+66.38
+64.72
+65.10
+𝜙-DPO [68]
+CVPR 2026
+77.84
+59.17
+95.61
+64.32
+54.55
+60.74
+69.99
+68.69
+68.86
+SAME [69]
+ICML 2026
+78.35
+60.69
+90.21
+61.70
+54.13
+59.87
+66.04
+63.59
+66.82
+Hyper-LLaVA [63]
+ICML 2026
+77.10
+59.02
+93.49
+60.54
+57.88
+51.81
+66.76
+65.13
+66.47
+MoBLoRA [62]
+ACL 2026
+84.96
+60.46
+96.87
+60.07
+61.70
+32.95
+64.82
+60.85
+65.34
+DRAPE [58]
+NeurIPS 2026
+70.67
+59.61
+94.16
+61.37
+54.43
+67.92
+66.53
+65.11
+67.48
+SEARS
+–
+87.29
+64.03
+96.53
+58.33
+50.96
+76.10
+64.88
+64.07
+70.27
+thogonalization with Octopus [65]. KeepLoRA [66] restricts
+adaptation to a residual subspace that protects pretrained
+and historical knowledge, while SiGMA [67] uses parame-
+ter signs to guide adaptation and merging. These methods
+primarily regulate changes to adaptation parameters. Prompt
+and increment-based methods include modality-guided Modal-
+Prompt [57], input-conditioned cross-modal prompt generation
+with DRAPE [58], intrinsic and contextual increment retrieval
+in Continual LLaVA [60], and projector expansion in EProj [72].
+Expert-based and structured methods include MoELoRA [7],
+dual-momentum CL-MoE [19], hierarchical HiDe-LLaVA [8],
+modular DISCO [59], and progressive ProgLoRA [6]. This
+group also includes SMoLoRA [5], which separates visual and
+instruction adaptation; LiLoRA [73], which factorizes shared
+and task-specific updates; SEFE [64], which addresses response-
+style and knowledge forgetting; and SAME [69], which controls
+stability across the instruction stream. PCLR [61] progressively
+compresses and integrates knowledge within a LoRA rank pool,
+while MoBLoRA [62] reconstructs task-specific adaptations
+from shared orthogonal bases. Hyper-LLaVA [63] combines
+hyperbolic task-distribution matching with uncertainty-aware
+modality weighting. We additionally compare with 𝜙-DPO [68],
+which uses pairwise preference supervision and an imbalance-
+aware objective. Zero-shot and Individual tuning are untuned
+and task-isolated references, respectively, where reported.
+Table I shows that SEARS achieves the best MFN and MAA
+on UCIT, improving MFN by 3.31 points over the strongest
+competing result. While LoRA-FT exhibits substantial forget-
+ting despite strong immediate acquisition, and ModalPrompt’s
+small backward change accompanies weaker task performance,
+our method maintains a more favorable acquisition–retention
+trade-off. This improvement is achieved while VizWiz and
+Flickr30k share one executable root. Table II reports a 4.79-
+point improvement in the final average score on TriGap. Its
+relatively well-separated task profiles (Fig. 1) suggest limited
+instruction-based task ambiguity. Accordingly, the tasks retain
+distinct roots, and ARS is not invoked; this setting primar-
+ily examines task-specific acquisition and soft inference. On
+CVIT, Table III shows the best AP, MAP, and BWT, with
+AP exceeding the strongest competing result by 6.83 points.
+The improvements over SMoLoRA [5] and LiLoRA [73] are
+accompanied by stronger retention of earlier scientific question
+answering and captioning capabilities. Table IV further shows
+the highest final average on CoIN, exceeding DRAPE and 𝜙-
+DPO by 2.79 and 1.41 points, respectively. The improvement
+is accompanied by strong scientific question answering, text
+understanding, and grounding performance, indicating effective
+retention across different instruction requirements. Together,
+these results demonstrate the effectiveness of the framework
+across task streams requiring either shared or separate experts,
+
+
+10
+TABLE V
+Progressive component ablation on UCIT. Sem. Expert denotes semantic expert organization, including expert allocation and root-level
+inference; Amp. and Conf. denote amplitude share and change confidence. Sim-Acc averages the two starred tasks. The all-cross row
+corresponds to sequential LoRA fine-tuning. Best and second-best results are boldfaced and underlined.
+Sem. Expert Amp. Conf. ImageNet-R ArXivQA VizWiz∗IconQA CLEVR-Math Flickr30k∗MFT↑MFN↑MAA↑BWT↑Sim-Acc↑
+✗
+✗
+✗
+58.03
+77.63
+44.39
+67.40
+61.77
+58.22
+76.89 61.24
+76.55 −18.78
+51.31
+✓
+✗
+✗
+91.23
+93.07
+48.00
+75.00
+75.40
+56.18
+75.29 73.15
+82.81
+−2.57
+52.09
+✓
+✓
+✗
+91.47
+92.37
+51.67
+75.27
+75.97
+57.43
+75.43 74.03
+82.90
+−1.68
+54.55
+✓
+✓
+✓
+91.33
+92.60
+54.40
+74.63
+76.10
+56.84
+75.54 74.32
+83.01
+−1.47
+55.62
+TABLE VI
+Comparison of synthesis rules on UCIT. The six task columns report final scores; Sim-Acc averages the two starred tasks. The best and
+second-best results are boldfaced and underlined, respectively.
+Rule
+ImageNet-R ArXivQA VizWiz∗IconQA CLEVR-Math Flickr30k∗MFT↑MFN↑MAA↑BWT↑Sim-Acc↑
+Direct update
+91.53
+93.00
+46.11
+75.87
+76.20
+57.99
+75.92
+73.45
+83.07
+−2.97
+52.05
+Fisher weighting
+91.50
+92.67
+47.79
+73.30
+76.57
+55.82
+75.21
+72.94
+82.73
+−2.72
+51.81
+Uniform interpolation
+91.43
+92.23
+51.28
+75.70
+76.27
+56.81
+75.54
+73.95
+82.91
+−1.90
+54.05
+Utility
+91.47
+92.70
+51.45
+75.60
+76.73
+57.20
+75.76
+74.19
+83.07
+−1.88
+54.33
+ARS (ours)
+91.33
+92.60
+54.40
+74.63
+76.10
+56.84
+75.54
+74.32
+83.01
+−1.47
+55.62
+while the following ablations examine the contributions of
+expert organization and ARS.
+C. Ablation Studies
+We conduct ablation studies to examine how root-level
+expert organization and ARS contribute to continual instruction
+learning. We first progressively introduce expert organization,
+amplitude share, and change confidence, and then compare
+alternative synthesis rules. Further analyses investigate root-
+level execution, empirical confidence calibration, fixed-rank
+restoration, and projector adaptation.
+1) Component Ablation: Table V starts from sequential
+LoRA fine-tuning, which continually updates a single adaptation
+state on arriving tasks. This baseline achieves strong immediate
+acquisition, but its substantially lower final performance indi-
+cates that learning the current task does not ensure preservation
+of earlier capabilities. The Sem. Expert configuration instead
+maintains instruction-conditioned projector–LoRA experts and
+restricts training to the selected expert, with task probabilities
+aggregated by root at inference. This limits the exposure of
+unrelated task functions to subsequent updates. The improve-
+ment in MFN from 61.24 to 73.15, together with the stronger
+final recognition and question-answering scores, demonstrates
+the benefit of semantically organized adaptation states.
+Amplitude-based synthesis further combines the stored and
+newly trained effective LoRA weights within a reused expert.
+Compared with expert organization alone, this configuration im-
+proves the final performance of both VizWiz and Flickr30k. This
+suggests that organizing experts and consolidating their parame-
+ters address different requirements: the former determines which
+adaptation state serves a task, whereas the latter controls how
+that state incorporates subsequent learning. Change confidence
+additionally regulates the amplitude-proposed update according
+to its strength relative to the module reference. Stronger relative
+changes retain a larger proportion of the proposal, while weaker
+changes receive greater contraction. Adding this regulation
+TABLE VII
+CIL no-replay comparison on 10S-CUB and 10S-ImageNet-A with ViT
+B/16 backbone. Results are reported as mean ± standard deviation.
+Best and second-best results are boldfaced and underlined.
+10S-CUB
+10S-ImageNet-A
+Method
+𝐴Last ↑
+𝐴Avg ↑
+𝐴Last ↑
+𝐴Avg ↑
+Seq-FT
+64.82 ± 2.30 75.28 ± 1.56 52.56 ± 2.08 63.36 ± 1.32
+Amplitude-only 79.37 ± 0.64 87.50 ± 0.74 57.13 ± 1.27 65.80 ± 1.81
+ARS
+80.52 ± 1.24 88.49 ± 0.73 58.22 ± 1.13 66.51 ± 1.83
+improves Sim-Acc by 1.07 points and yields better final average
+performance and backward transfer. This trade-off is consistent
+with the purpose of controlling adaptation within a shared ex-
+pert: incorporating new instruction requirements while reducing
+the disruption to previously acquired capabilities caused by
+new-task learning. The complete configuration consequently
+provides the strongest final and shared-task performance among
+the component variants.
+Table VII further examines the application of ARS to class-
+incremental learning on ten-task CUB and ImageNet-A. Sequen-
+tial LoRA fine-tuning directly retains the newly trained state,
+whereas amplitude-only synthesis combines the stored and ac-
+quired states according to their relative weight magnitudes. ARS
+additionally uses change confidence to regulate the retention
+of the proposed changes. Among the reported configurations,
+ARS achieves the highest final and stage-averaged accuracy
+on both datasets. Its strong performance throughout the task
+sequence, together with the retained accuracy after the final
+task, demonstrates its applicability to successive classification
+tasks beyond multimodal instruction tuning.
+2) Alternative Synthesis Rules: Table VI compares alter-
+native consolidation rules for LoRA experts. Direct updating
+keeps the acquired state, uniform interpolation assigns equal
+weights, and Fisher weighting combines independently acquired
+LoRA factors using diagonal gradient-derived importance [35],
+
+
+11
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+100
+97
+2
+50
+50
+2
+86
+11
+2
+5
+94
+50
+50
+Science
+Text
+Flickr
+ImageNet
+GQA
+VQAv2
+Science
+Text
+Flickr
+ImageNet
+GQA
+VQAv2
+95
+3
+1
+4
+89
+1
+3
+3
+100
+98
+1
+1
+2
+5
+50
+42
+1
+6
+42
+50
+Science
+Text
+ImageNet
+GQA
+Viz
+REC
+VQAv2
+OCR
+Science
+Text
+ImageNet
+GQA
+Viz
+REC
+VQAv2
+OCR
+92
+3
+1
+1
+4
+85
+1
+2
+3
+3
+93
+1
+5
+1
+1
+4
+44 10
+39
+36 34
+3
+4
+17
+4
+1
+99
+4
+35 14
+45
+29 20
+1
+3
+1
+45
+0
+25
+50
+75
+100
+Mean routing weight (%)
+IN-R
+Arxiv
+Viz/
+FlickrIcon
+CLEVR-M
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+100
+97
+2
+100
+2
+86
+11
+2
+5
+94
+100
+Science
+Text
+Flickr
+ImageNet
+GQA/
+VQAv2
+Science
+Text
+Flickr
+ImageNet
+GQA
+VQAv2
+95
+3
+2
+4
+89
+1
+5
+100
+98
+2
+2
+5
+92
+1
+6
+92
+Science
+Text
+ImageNet
+GQA/
+VQAv2Viz
+REC
+OCR
+Science
+Text
+ImageNet
+GQA
+Viz
+REC
+VQAv2
+OCR
+92
+3
+3
+4
+85
+1
+5
+3
+93
+3
+5
+1
+4
+83
+10
+36
+34
+3
+8
+17
+1
+99
+4
+80
+14
+29
+20
+2
+3
+45
+0
+25
+50
+75
+100
+Mean routing weight (%)
+(a) UCIT: task identities
+(b) CVIT: task identities
+(c) CoIN: task identities
+(d) UCIT: logical roots
+(e) CVIT: logical roots
+(f) CoIN: logical roots
+Fig. 3. Mean soft routing weights over task identities (top) and logical roots (bottom) on UCIT, CVIT, and CoIN. Rows denote true tasks. Root weights aggregate
+the probabilities of identities assigned to the same root.
+TABLE VIII
+Importance-estimation cost and shared-task performance on UCIT.
+𝑁stat and storage assume one FP32 importance summary per task. 𝐺data
+measures additional forward and backward GFLOPs per 640-token
+example. Sim-Acc is the mean final score of VizWiz and Flickr30k.
+Importance rule
+𝑁stat ↓
+Storage (MiB)↓
+𝐺data ↓
+Sim-Acc↑
+Fisher weighting 239 861 760
+915.00
+17 434.28
+51.81
+Utility
+6 832 128
+26.06
+8 937.79
+54.33
+ARS (ours)
+0
+0.00
+0.00
+55.62
+[74]. Utility instead weights each connection by its absolute
+weight and mean absolute input activation [20]. Direct updating
+favors immediate acquisition but degrades earlier VizWiz per-
+formance. Utility improves the shared-task balance over direct
+updating and Fisher weighting, while ARS further improves
+Sim-Acc from 54.33 to 55.62. The confidence-free amplitude
+variant in Table V also obtains a comparable Sim-Acc of
+54.55 without storing activations, supporting the weight-based
+importance construction.
+Table VIII compares the storage and computation required
+for importance estimation. Storing one FP32 summary for
+each of the six tasks requires 26.06 MiB for Utility and
+915.00 MiB for Fisher weighting, whereas ARS retains no
+additional activation or gradient summaries. Utility estimates
+input activations through an additional forward pass, and Fisher
+weighting also computes gradients. The table reports their addi-
+tional data-dependent computation per 640-token example over
+the supported operators. ARS computes importance from the
+available weights; its squared-amplitude calculation costs 25.90
+GFLOPs for the two weight states without an additional data
+pass. Together with its higher Sim-Acc, this provides a favorable
+TABLE IX
+Share of squared acquisition-change energy carried by the largest
+1%, 5%, 10%, and 20% of entries on UCIT, CVIT, and CoIN.
+Benchmark
+Top 1%
+Top 5%
+Top 10%
+Top 20%
+UCIT
+12.38%
+34.52%
+50.68%
+70.33%
+CVIT
+12.31%
+34.67%
+50.98%
+70.68%
+CoIN
+11.79%
+33.62%
+49.80%
+69.65%
+balance between performance, storage, and computation.
+3) Identity Ambiguity and Root-Level Execution: Fig. 3
+shows how task probabilities are combined for shared experts.
+On UCIT, VizWiz and Flickr30k receive separate task proba-
+bilities, and these probabilities are added to weight the expert
+they share. GQA and VQAv2 show the corresponding behavior
+on CVIT and CoIN. Redistributing probability between tasks
+that share an expert therefore leaves its contribution unchanged
+when their sum is fixed.
+4) Effect of Change Confidence:
+Fig. 4 compares the
+amplitude-only proposal 𝚲amp ⊙D with the gated write
+𝝆⊙𝚲amp ⊙D. Each point is a module: the horizontal and
+vertical coordinates are the squared Frobenius norms of these
+two writes, respectively, divided by ∥D∥2
+𝐹. The points lie below
+the equal-write line, illustrating the contraction in Eq. (19). The
+different degrees of contraction show that the gate responds
+to module-specific changes. Together with the ablation results
+in Table V, these observations indicate that change-dependent
+update retention improves the final performance of the shared
+expert, providing a better balance between new-task adaptation
+and preservation of previously learned capabilities.
+Table IX measures the energy carried by the largest squared
+
+
+12
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Amplitude-only write / change energy
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Confidence-gated write /
+change energy
+Energy reduction: 45.4%
+Equal write
+Adapted modules
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Amplitude-only write / change energy
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Energy reduction: 46.1%
+Equal write
+Adapted modules
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Amplitude-only write / change energy
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Energy reduction: 46.0%
+Equal write
+Adapted modules
+(a) UCIT
+(b) CVIT
+(c) CoIN
+Fig. 4. Confidence-gated write contraction on UCIT, CVIT, and CoIN. Each point represents an adapted module. Proposed and gated write energies are normalized
+by acquisition-change energy; the dashed line denotes equal write energy.
+TABLE X
+Confidence-calibration sensitivity on UCIT. The six task columns report final performance. Sim-Acc averages the final scores of VizWiz and
+Flickr30k. The best results are boldfaced, and the second-best results are underlined.
+Setting
+ImageNet-R
+ArXivQA
+VizWiz∗
+IconQA
+CLEVR-Math
+Flickr30k∗
+MFT↑
+MFN↑
+MAA↑
+BWT↑
+Sim-Acc↑
+𝜅= 0 (w/o 𝜌)
+91.47
+92.37
+51.67
+75.27
+75.97
+57.43
+75.43
+74.03
+82.90
+−1.68
+54.55
+𝜅= 0.375
+91.33
+92.60
+54.40
+74.63
+76.10
+56.84
+75.54
+74.32
+83.01
+−1.47
+55.62
+𝜅= 0.455
+91.57
+92.83
+54.05
+74.50
+75.60
+56.86
+75.41
+74.24
+83.06
+−1.41
+55.46
+𝜅= 0.6
+91.60
+92.40
+53.92
+73.80
+75.23
+57.23
+75.23
+74.03
+82.86
+−1.44
+55.58
+0.25
+0.30
+0.35
+0.425
+Median / mean of squared changes
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Empirical cumulative fraction
+0.371
+0.375
+0.386
+UCIT
+CVIT
+CoIN
+Fig. 5.
+Empirical cumulative distributions of module-wise median-to-mean
+ratios of squared weight changes on UCIT, CVIT, and CoIN. Markers and
+dashed guides indicate the empirical medians.
+changes. Across the three benchmarks, relatively few entries
+carry a disproportionate share of acquisition-change energy.
+This supports entry-wise retention and a module-relative ref-
+erence: equal treatment of all entries would ignore the uneven
+change structure. These results support regulating amplitude-
+based updates according to relative change strength. The
+confidence ablation in Table V further demonstrates the benefit
+of this regulation for final task performance.
+Fig. 5 compares the scale-free change profiles of the adapted
+modules. Their centers vary across benchmarks, motivating
+calibration based on the observed changes. We use the median
+of the valid module-wise ratios as the empirical center for each
+synthesis step. This estimator minimizes the sum of absolute
+deviations of the module-wise ratios from the center. It therefore
+provides a representative module center for the reference scale
+in Eq. (13). Table X examines confidence calibration on UCIT.
+Here, 𝜅= 0 denotes the confidence-free control; 𝜅= 0.375
+matches the observed empirical center; 𝜅= 0.455 is the median-
+to-mean ratio of squared zero-mean Gaussian variables, whose
+normalized squares follow a chi-squared distribution with one
+degree of freedom; and 𝜅= 0.6 tests a larger calibration
+value. Disabling confidence favors the later Flickr30k task but
+weakens retention on VizWiz. The Gaussian reference achieves
+the strongest MAA and BWT, but not the best final or shared-
+task performance. Further increasing 𝜅favors Flickr30k without
+improving the final average. The empirical-center setting obtains
+the highest MFN and Sim-Acc, supporting the use of the
+empirical center to balance similar tasks.
+5) Fixed-Rank Restoration: Table XI compares fixed-rank
+restoration with retaining the dense synthesis target. Their
+final and stage-averaged task performance remain close, while
+the low-rank representation requires substantially less storage.
+Dense execution has better backward transfer in this comparison,
+but does not consistently improve the other task metrics.
+The comparison supports fixed-rank restoration as a practical
+balance between retained performance and the size of the shared
+expert.
+Fig. 6 shows that fixed-rank restoration preserves most
+synthesis-target energy across UCIT, CVIT, and CoIN, where a
+relative Frobenius error 𝑒corresponds to retained energy 1−𝑒2.
+Although reconstruction fidelity varies across projections and
+
+
+13
+TABLE XI
+Comparison of rank-16 restoration and dense synthesis on UCIT and CVIT in continual-learning performance and merged LoRA storage. The
+best results are in bold.
+Benchmark
+Representation
+MFT
+MFN/AP
+MAA/MAP
+BWT
+Merged LoRA Root (M / GiB)
+UCIT
+Rank-16 SVD
+75.54
+74.32
+83.01
+-1.47
+39.98 / 0.074
+Dense ΔW
+75.27
+74.44
+83.02
+-1.00
+6476.01 / 12.062
+CVIT
+Rank-16 SVD
+92.32
+91.71
+95.08
+-0.74
+39.98 / 0.074
+Dense ΔW
+91.76
+91.33
+94.66
+-0.51
+6476.01 / 12.062
+Q
+K
+V
+O
+Gate
+Up
+Down
+Adapted projection
+92
+94
+96
+98
+100
+Retained dense-target energy (%)
+Q
+K
+V
+O
+Gate
+Up
+Down
+Adapted projection
+92
+94
+96
+98
+100
+Q
+K
+V
+O
+Gate
+Up
+Down
+Adapted projection
+92
+94
+96
+98
+100
+(a) UCIT
+(b) CVIT
+(c) CoIN
+Fig. 6. Retained synthesis-target energy after fixed-rank restoration on UCIT, CVIT, and CoIN. Box plots summarize layer-wise results for each adapted projection.
+UCIT
+CVIT
+CoIN
+TriGap
+0
+200
+400
+600
+800
+Parameters (million)
+365.7
+304.8
+-16.7%
+365.7
+304.8
+-16.7%
+487.7
+426.7
+-12.5%
+441.8
+441.8
+0.0%
+Separate task experts
+SEARS (Synthesis experts)
+UCIT
+CVIT
+CoIN
+TriGap
+0
+200
+400
+600
+800
+1000
+MFLOPs / token
+483.9
+402.6
+-16.8%
+483.9
+402.6
+-16.8%
+647.0
+565.3
+-12.6%
+468.9
+468.9
+0.0%
+Separate task experts
+SEARS (Synthesis experts)
+UCIT
+CVIT
+CoIN
+TriGap
+0
+200
+400
+600
+MFLOPs / visual token
+251.7
+209.7
+-16.7%
+251.7
+209.7
+-16.7%
+335.5
+293.6
+-12.5%
+419.4
+419.4
+0.0%
+Separate task experts
+SEARS (Synthesis experts)
+(a) Adaptation-bank parameters
+(b) Dense LoRA path per LM token
+(c) Soft projector path per visual token
+Fig. 7.
+Parameter and computation costs of separate task experts and SEARS with shared experts. Blue bars retain one expert per task; purple bars retain and
+evaluate each logical root once. (a) Projector and LoRA parameters, (b) dense LoRA computation per language-model token, and (c) projector computation per
+visual token. Dashed brackets indicate relative reductions.
+layers, the dominant components of the synthesized weights
+are retained. Together with the comparable task performance
+and substantially lower storage cost in Table XI, this supports
+fixed-rank restoration as an effective balance between retained
+performance and adaptation-state size.
+6) Continued Projector Adaptation: Fig. 8 compares frozen
+and trainable root-level projectors. For the similar tasks, con-
+tinued projector training leaves the task-selection distributions
+nearly unchanged and slightly improves final performance,
+without worsening aggregate backward transfer. The stable
+selection patterns are consistent with instruction scoring being
+computed independently by the frozen instruction encoder.
+These results support continued projector adaptation for visual–
+language alignment and retaining the newly trained projector
+within a reused root, while applying ARS only to the effective
+LoRA weights.
+D. Computation and Parameter Cost
+Fig. 7 examines the storage and computation savings enabled
+by expert sharing, using the same backbone dimensions and per-
+expert LoRA rank. The reference retains one adaptation state
+per task, whereas SEARS retains one projector–LoRA state per
+logical root. Fig. 7(a) counts projector and LoRA parameters,
+showing the storage saved by removing redundant expert copies.
+Fig. 7(b) reports theoretical FLOPs per language-model token
+for the dense LoRA block implementation: fewer expert blocks
+reduce both factor multiplication and dense-gate computation.
+Fig. 7(c) reports projector FLOPs per visual token. Aggregating
+task probabilities before projector evaluation allows each shared
+projector to be computed once.
+
+
+14
+TABLE XII
+Comparison with existing methods on UCIT using InternVL. The best results are in bold, and the second-best results are underlined.
+Method
+Venue
+ImageNet-R ArXivQA VizWiz IconQA CLEVR-Math Flickr30k
+MFT↑MFN↑MAA↑BWT↑
+Zero-shot
+–
+21.10
+63.20
+40.59
+24.70
+21.20
+44.67
+35.91
+–
+–
+–
+LoRA-FT [4]
+ICLR 2022
+76.50
+78.60
+45.57
+71.13
+61.63
+58.82
+79.20
+65.38
+80.66
+-16.59
+O-LoRA [17]
+EMNLP 2023
+90.30
+93.53
+46.26
+68.40
+65.17
+56.06
+70.97
+69.95
+81.23
+-1.22
+MoELoRA [7]
+NeurIPS 2024
+68.57
+80.47
+45.43
+69.23
+65.93
+58.57
+79.25
+64.70
+80.07
+-17.46
+ModalPrompt [57]
+EMNLP 2025
+57.10
+63.90
+42.11
+37.40
+47.50
+45.76
+48.98
+48.96
+53.52
+-0.02
+CL-MoE [19]
+CVPR 2025
+74.23
+78.77
+44.77
+53.90
+72.73
+58.23
+71.39
+63.77
+77.44
+-9.15
+HiDe [8]
+ACL 2025
+90.00
+93.77
+50.49
+71.03
+61.10
+55.08
+76.29
+70.25
+82.97
+-7.25
+SEFE [64]
+ICML 2025
+85.93
+76.90
+47.42
+69.77
+63.37
+58.19
+73.55
+66.93
+79.44
+-7.94
+DISCO [59]
+ICCV 2025
+92.13
+94.13
+48.11
+73.90
+67.53
+58.06
+78.92
+72.31
+84.24
+-7.93
+HiDE∗+PMA [75]
+ACM MM 2026
+91.70
+94.87
+51.66
+71.00
+69.20
+56.88
+76.91
+72.55
+84.28
+-4.36
+DISCO∗+PMA [75] ACM MM 2026
+93.37
+95.07
+59.90
+74.97
+82.83
+58.40
+79.04
+77.42
+86.59
+-1.61
+SEARS
+–
+95.23
+93.67
+60.14
+83.57
+85.30
+58.72
+80.60
+79.44
+86.94
+-1.39
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+0
+50
+100
+Native task score
+(a) Final task performance
+Frozen Projector
+Trainable Projector
+Frozen
+Projector
+Trainable
+Projector
+-2
+0
+BWT (pp)
+-2.66
+-2.57
+(b) Backward transfer
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+100
+97
+2
+50
+50
+2
+86
+11
+2
+5
+94
+50
+50
+(c) Frozen Projector: task-ID probability
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+IN-R
+Arxiv
+Viz
+Icon
+CLEVR-M
+Flickr
+100
+97
+2
+50
+50
+2
+86
+11
+2
+5
+94
+50
+50
+(d) Trainable Projector: task-ID probability
+0
+50
+100
+Mean weight (%)
+0
+50
+100
+Mean weight (%)
+Fig. 8.
+Frozen and trainable root-wise projectors on UCIT. Top: final task
+performance and backward transfer. Bottom: task-identity routing distributions.
+UCIT, CVIT, and CoIN benefit from shared experts, reducing
+both adaptation-parameter storage and inference computation
+without lowering the prescribed rank. TriGap instead exhibits
+more distinct instruction-conditioned profiles (Fig. 1), with
+observed prototype similarities belowthesemantic-reusethresh-
+old. Separate experts are retained in this setting rather than
+forcing synthesis across weakly related tasks.
+E. Further Analysis
+1) Different Multimodal Backbones: Table XII further eval-
+uates SEARS with InternVL [3]. After replacing LLaVA with
+InternVL, SEARS maintains a substantial overall advantage
+over existing methods, achieving the strongest MFT, MFN, and
+MAA. The higher MFT reflects effective acquisition of new
+task capabilities, while the improvements in MFN and MAA
+show that this advantage persists after subsequent learning
+and throughout the task stream. These results support the
+applicability of SEARS across different multimodal backbones.
+2) Soft and Hard Routing: Fig. 9 compares soft routing
+with hard Top-1 selection using the same expert bank. Soft
+routing achieves less negative backward transfer, indicating
+PMC
+Doc
+Chart
+Icon
+Info
+Arxiv
+Road
+Chem
+Flood
+CLEVR
+0
+25
+50
+75
+100
+Native task score (%)
+(a) Final task performance
+Soft
+Hard Top-1
+2
+4
+6
+8
+10
+Training stage
+-1.0
+-0.5
+0.0
+BWT (pp)
+-0.428
+-0.776
+Soft
+Hard Top-1
+(b) Old-task backward transfer
+Fig. 9. Soft and hard Top-1 routing on TriGap. (a) Final task performance and
+(b) backward transfer over the task stream.
+better retention of previously learned capabilities. Unlike hard
+selection, which relies entirely on one expert, soft routing
+preserves probability-weighted contributions from multiple
+experts, reducing sensitivity to uncertain expert selection.
+3) Sensitivity to LoRA Rank: Table XIII examines the
+influence of LoRA rank on UCIT. Increasing the rank initially
+improves final and stage-averaged performance, suggesting that
+insufficient adaptation capacity can limit learned capabilities.
+However, the gains diminish as the rank increases and are not
+proportional to the added parameters. Rank 16 achieves the
+strongest MFT, MFN, and MAA, whereas further expansion
+to rank 32 increases storage without improving these metrics.
+Moreover, a larger rank does not consistently reduce forgetting.
+We therefore adopt rank 16 to balance task performance,
+knowledge retention, and parameter cost.
+
+
+15
+TABLE XIII
+Sensitivity to LoRA rank on UCIT. State (M) reports the total projector and LoRA parameters stored in the five logical roots, in millions. The
+best results are boldfaced, and the second-best results are underlined.
+Rank
+ImageNet-R
+ArXivQA
+VizWiz
+IconQA
+CLEVR-Math
+Flickr30k
+MFT↑
+MFN↑
+MAA↑
+BWT↑
+State (M)
+2
+90.63
+91.77
+47.11
+72.50
+72.80
+57.07
+74.06
+71.98
+81.58
+−2.49
+129.88
+4
+90.70
+93.33
+49.95
+74.40
+75.13
+56.72
+75.12
+73.37
+82.50
+−2.10
+154.87
+8
+91.17
+93.27
+53.28
+74.30
+74.77
+56.69
+75.04
+73.91
+82.81
+−1.35
+204.84
+16
+91.33
+92.60
+54.40
+74.63
+76.10
+56.84
+75.54
+74.32
+83.01
+−1.47
+304.78
+32
+91.37
+90.67
+54.84
+74.67
+75.30
+57.21
+75.16
+74.01
+82.48
+−1.38
+504.67
+TABLE XIV
+Ten-task class-incremental comparison with and without Gaussian feature sampling using ViT-B/16-IN21K. Results for ARS are reported as the
+mean ± sample standard deviation over three random seeds.
+10S-ImageNet-R
+10S-ImageNet-A
+10S-CIFAR100
+10S-CUB
+Method
+𝐴Last ↑
+𝐴Avg ↑
+𝐴Last ↑
+𝐴Avg ↑
+𝐴Last ↑
+𝐴Avg ↑
+𝐴Last ↑
+𝐴Avg ↑
+Without Gaussian feature sampling
+L2P [13]
+72.34 ± 0.17
+77.36 ± 0.64
+44.04 ± 0.93
+51.24 ± 2.26
+84.06 ± 0.88
+88.26 ± 1.34
+67.02 ± 1.90
+79.62 ± 1.60
+CODA-Prompt [15]
+73.31 ± 0.50
+78.47 ± 0.53
+52.08 ± 0.12
+63.92 ± 0.12
+83.21 ± 3.39
+87.71 ± 3.17
+77.23 ± 1.12
+81.90 ± 0.85
+InfLoRA [18]
+74.75 ± 0.64
+80.67 ± 0.55
+49.20 ± 1.12
+60.92 ± 0.61
+86.75 ± 0.35
+91.72 ± 0.15
+70.82 ± 0.23
+81.39 ± 0.14
+SD-LoRA [53]
+77.34 ± 0.35
+82.04 ± 0.24
+55.96 ± 0.73
+64.95 ± 1.63
+88.01 ± 0.31
+92.54 ± 0.18
+77.48 ± 0.20
+85.59 ± 0.44
+ARS (ours)
+79.58 ± 0.23
+84.81 ± 0.45
+58.22 ± 1.13
+66.51 ± 1.83
+88.84 ± 0.35
+92.48 ± 1.13
+80.52 ± 1.24
+88.49 ± 0.73
+With Gaussian feature sampling
+SLCA [76]
+79.35 ± 0.28
+83.29 ± 0.46
+61.05 ± 0.63
+68.88 ± 2.31
+91.26 ± 0.37
+94.29 ± 0.92
+84.68 ± 0.09
+90.77 ± 0.79
+SSIAT [77]
+79.38 ± 0.59
+83.63 ± 0.43
+62.43 ± 1.63
+70.83 ± 1.63
+91.35 ± 0.26
+94.35 ± 0.60
+88.75 ± 0.38
+93.00 ± 0.90
+MOS [78]
+77.68 ± 0.41
+82.06 ± 0.53
+54.75 ± 1.09
+63.32 ± 2.38
+91.53 ± 0.35
+94.21 ± 0.91
+89.97 ± 0.32
+93.43 ± 0.60
+ARS (ours)
+81.65 ± 0.45
+86.06 ± 0.25
+63.90 ± 0.72
+71.07 ± 1.75
+91.53 ± 0.11
+94.42 ± 1.02
+90.35 ± 0.11
+93.90 ± 0.56
+4) Class-Incremental Application: Table XIV evaluates the
+applicability of ARS to class-incremental learning on four ten-
+task benchmarks using ViT-B/16 pretrained on ImageNet-21K.
+The comparisons cover settings with and without Gaussian
+feature sampling for classifier adaptation. Here, ARS con-
+solidates successive LoRA updates without instruction-based
+expert allocation, and prediction covers all classes learned up
+to each stage. L2P [13] retrieves input-dependent prompts from
+a learned pool, while CODA-Prompt [15] composes prompt
+components through attention. InfLoRA [18] constrains low-
+rank updates to reduce inter-task interference, whereas SD-
+LoRA [53] decouples the learning of update magnitudes and
+directions. SLCA [76] combines slow representation learning
+with classifier alignment. SSIAT [77] incrementally trains a
+shared adapter and compensates for prototype semantic shifts,
+while MOS [78] combines adapter merging with self-refined
+adapter retrieval. Without Gaussian feature sampling, ARS
+achieves the strongest final accuracy on all four datasets and the
+strongest stage-averaged accuracy on three, indicating that ARS
+remains effective when consolidating updates across successive
+classification tasks. With feature sampling, it maintains the
+strongest final and stage-averaged accuracy across all four
+datasets. These results suggest that balancing historical and
+newly acquired weights helps retain learned capabilities while
+accommodating new classes. The consistent advantages across
+both settings further support the applicability of ARS beyond
+multimodal instruction tuning.
+V. Conclusion
+In this work, we presented SEARS for multimodal continual
+instruction tuning. It retains task-specific instruction prototypes
+while selectively sharing projector–LoRA experts. Specifically,
+Semantic Expert Allocation uses instruction similarity to de-
+termine whether an arriving task should reuse an existing
+logical root or create a new one. For a reused root, post-
+training Adaptive Retention Synthesis (ARS) combines its
+stored and newly acquired effective LoRA weights using relative
+weight amplitudes and empirically calibrated change confi-
+dence. Truncated SVD restores the prescribed LoRA rank, and
+the synthesis requires neither additional learnable parameters
+nor stored importance statistics. Extensive experiments on
+four benchmarks demonstrate leading overall performance and
+improved retention on previously learned tasks. Further evalu-
+ations support the applicability of SEARS across multimodal
+backbones and the effectiveness of ARS in class-incremental
+learning.
+Limitations & Future Directions: Our current framework adopts
+a fixed semantic threshold and prescribed LoRA ranks. Future
+work will explore more flexible expert allocation and rank
+selection, and extend the framework to longer task streams and
+more diverse application scenarios.
+References
+[1] H. Liu, C. Li, Q. Wu, and Y. J. Lee, “Visual instruction tuning,” Advances
+in neural information processing systems, vol. 36, pp. 34 892–34 916,
+2023.
+
+
+16
+[2] W. Dai, J. Li, D. Li, A. Tiong, J. Zhao, W. Wang, B. Li, P. N. Fung, and
+S. Hoi, “Instructblip: Towards general-purpose vision-language models
+with instruction tuning,” Advances in neural information processing
+systems, vol. 36, pp. 49 250–49 267, 2023.
+[3] Z. Chen, J. Wu, W. Wang, W. Su, G. Chen, S. Xing, M. Zhong, Q. Zhang,
+X. Zhu, L. Lu et al., “Internvl: Scaling up vision foundation models
+and aligning for generic visual-linguistic tasks,” in Proceedings of the
+IEEE/CVF conference on computer vision and pattern recognition, 2024,
+pp. 24 185–24 198.
+[4] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and
+W. Chen, “Lora: Low-rank adaptation of large language models,” arXiv
+preprint arXiv:2106.09685, 2021.
+[5] Z. Wang, C. Che, Q. Wang, Y. Li, Z. Shi, and M. Wang, “Smolora:
+Exploring and defying dual catastrophic forgetting in continual visual
+instruction tuning,” in 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV).
+IEEE, 2025, pp. 177–186.
+[6] Y. Yu, D. Zhang, Y. Ren, X. Zhao, X. Chen, and C. Chu, “Progressive
+lora for multimodal continual instruction tuning,” in Findings of the
+Association for Computational Linguistics: ACL 2025, 2025, pp. 2779–
+2796.
+[7] C. Chen, J. Zhu, X. Luo, H. T. Shen, J. Song, and L. Gao, “Coin: A
+benchmark of continual instruction tuning for multimodel large language
+models,” Advances in neural information processing systems, vol. 37, pp.
+57 817–57 840, 2024.
+[8] H. Guo, F. Zeng, Z. Xiang, F. Zhu, D.-H. Wang, X.-Y. Zhang, and C.-L.
+Liu, “Hide-llava: Hierarchical decoupling for continual instruction tuning
+of multimodal large language model,” in Proceedings of the 63rd Annual
+Meeting of the Association for Computational Linguistics (Volume 1:
+Long Papers), 2025, pp. 13 572–13 586.
+[9] Z. Li and D. Hoiem, “Learning without forgetting,” IEEE transactions on
+pattern analysis and machine intelligence, vol. 40, no. 12, pp. 2935–2947,
+2017.
+[10] D.-W. Zhou, Q.-W. Wang, Z.-H. Qi, H.-J. Ye, D.-C. Zhan, and Z. Liu,
+“Class-incremental learning: A survey,” IEEE transactions on pattern
+analysis and machine intelligence, vol. 46, no. 12, pp. 9851–9873, 2024.
+[11] M. De Lange, R. Aljundi, M. Masana, S. Parisot, X. Jia, A. Leonardis,
+G. Slabaugh, and T. Tuytelaars, “A continual learning survey: Defying
+forgetting in classification tasks,” IEEE transactions on pattern analysis
+and machine intelligence, vol. 44, no. 7, pp. 3366–3385, 2021.
+[12] L. Wang, X. Zhang, H. Su, and J. Zhu, “A comprehensive survey of
+continual learning: Theory, method and application,” IEEE transactions
+on pattern analysis and machine intelligence, vol. 46, no. 8, pp. 5362–
+5383, 2024.
+[13] Z. Wang, Z. Zhang, C.-Y. Lee, H. Zhang, R. Sun, X. Ren, G. Su, V. Perot,
+J. Dy, and T. Pfister, “Learning to prompt for continual learning,” in
+2022 IEEE/CVF conference on computer vision and pattern recognition
+(CVPR).
+IEEE, 2022, pp. 139–149.
+[14] Z. Wang, Z. Zhang, S. Ebrahimi, R. Sun, H. Zhang, C.-Y. Lee, X. Ren,
+G. Su, V. Perot, J. Dy et al., “Dualprompt: Complementary prompting for
+rehearsal-free continual learning,” in European conference on computer
+vision.
+Springer, 2022, pp. 631–648.
+[15] J. S. Smith, L. Karlinsky, V. Gutta, P. Cascante-Bonilla, D. Kim,
+A. Arbelle, R. Panda, R. Feris, and Z. Kira, “Coda-prompt: Continual
+decomposed attention-based prompting for rehearsal-free continual learn-
+ing,” in 2023 IEEE/CVF conference on computer vision and pattern
+recognition (CVPR).
+IEEE, 2023, pp. 11 909–11 919.
+[16] Q. Gao, C. Zhao, Y. Sun, T. Xi, G. Zhang, B. Ghanem, and J. Zhang,
+“A unified continual learning framework with general parameter-efficient
+tuning,” in 2023 IEEE/CVF International Conference on Computer
+Vision (ICCV).
+IEEE, 2023, pp. 11 449–11 459.
+[17] X. Wang, T. Chen, Q. Ge, H. Xia, R. Bao, R. Zheng, Q. Zhang, T. Gui, and
+X.-J. Huang, “Orthogonal subspace learning for language model continual
+learning,” in Findings of the Association for Computational Linguistics:
+EMNLP 2023, 2023, pp. 10 658–10 671.
+[18] Y.-S. Liang and W.-J. Li, “Inflora: Interference-free low-rank adaptation
+for continual learning,” in 2024 IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR). IEEE, 2024, pp. 23 638–23 647.
+[19] T. Huai, J. Zhou, X. Wu, Q. Chen, Q. Bai, Z. Zhou, and L. He, “Cl-
+moe: Enhancing multimodal large language model with dual momentum
+mixture-of-experts for continual visual question answering,” in 2025
+IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR).
+IEEE, 2025, pp. 19 608–19 617.
+[20] S. Dohare, J. F. Hernandez-Garcia, Q. Lan, P. Rahman, A. R. Mahmood,
+and R. S. Sutton, “Loss of plasticity in deep continual learning,” Nature,
+vol. 632, no. 8026, pp. 768–774, 2024.
+[21] A. Radford, J. W. Kim, C. Hallacy, A. Ramesh, G. Goh, S. Agarwal,
+G. Sastry, A. Askell, P. Mishkin, J. Clark et al., “Learning transferable
+visual models from natural language supervision,” in International
+conference on machine learning.
+PmLR, 2021, pp. 8748–8763.
+[22] A. Grattafiori, A. Dubey, A. Jauhri, A. Pandey, A. Kadian, A. Al-Dahle,
+A. Letman, A. Mathur, A. Schelten, A. Vaughan et al., “The llama 3 herd
+of models,” arXiv preprint arXiv:2407.21783, 2024.
+[23] Z. Xu, Z. Wang, X. Jiang, D. Li, D. Cheng, and N. Wang,
+“Reasoning-driven multimodal llm for domain generalization,” in The
+Fourteenth International Conference on Learning Representations, 2026.
+[Online]. Available: https://openreview.net/forum?id=psJiUopUt7
+[24] J. Li, D. Li, S. Savarese, and S. Hoi, “Blip-2: Bootstrapping language-
+image pre-training with frozen image encoders and large language
+models,” in International conference on machine learning. PmLR, 2023,
+pp. 19 730–19 742.
+[25] D. Zhu, X. Shen, X. Li, M. Elhoseiny et al., “Minigpt-4: Enhancing
+vision-language understanding with advanced large language models,” in
+International Conference on Learning Representations, vol. 2024, 2024,
+pp. 18 378–18 394.
+[26] S. Longpre, L. Hou, T. Vu, A. Webson, H. W. Chung, Y. Tay, D. Zhou,
+Q. V. Le, B. Zoph, J. Wei et al., “The flan collection: Designing data and
+methods for effective instruction tuning,” in International conference on
+machine learning.
+PMLR, 2023, pp. 22 631–22 648.
+[27] H. Liu, C. Li, Y. Li, and Y. J. Lee, “Improved baselines with visual
+instruction tuning,” in 2024 IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR).
+IEEE, 2024, pp. 26 286–26 296.
+[28] J. Bai, S. Bai, S. Yang, S. Wang, S. Tan, P. Wang, J. Lin, C. Zhou, and
+J. Zhou, “Qwen-vl: A frontier large vision-language model with versatile
+abilities,” arXiv preprint arXiv:2308.12966, vol. 1, no. 2, p. 3, 2023.
+[29] B. Li, Y. Zhang, L. Chen, J. Wang, F. Pu, J. A. Cahyono, J. Yang, C. Li, and
+Z. Liu, “Otter: A multi-modal model with in-context instruction tuning,”
+IEEE Transactions on Pattern Analysis and Machine Intelligence, vol. 47,
+no. 9, pp. 7543–7557, 2025.
+[30] D. Cheng, K. Gu, L. He, H. Wang, D. Xu, N. Wang, and X. Gao,
+“Adaptive quantization for stable knowledge acquisition in quantization-
+aware continual learning,” IEEE Transactions on Circuits and Systems
+for Video Technology, 2026.
+[31] Y. Li, Y. Shi, K. Zhou, S. Zhang, D. He, D. Zhang, and J. Han, “Few-
+shot hybrid incremental learning: Continually learning under data scarcity
+and task uncertainty,” in Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2026, pp. 32 334–32 344.
+[32] S.-A. Rebuffi, A. Kolesnikov, G. Sperl, and C. H. Lampert, “icarl: Incre-
+mental classifier and representation learning,” in 2017 IEEE conference
+on computer vision and pattern recognition (CVPR).
+IEEE, 2017, pp.
+5533–5542.
+[33] D. Rolnick, A. Ahuja, J. Schwarz, T. Lillicrap, and G. Wayne, “Experience
+replay for continual learning,” Advances in neural information processing
+systems, vol. 32, 2019.
+[34] P. Buzzega, M. Boschini, A. Porrello, D. Abati, and S. Calderara, “Dark
+experience for general continual learning: a strong, simple baseline,”
+Advances in neural information processing systems, vol. 33, pp. 15 920–
+15 930, 2020.
+[35] J. Kirkpatrick, R. Pascanu, N. Rabinowitz, J. Veness, G. Desjardins, A. A.
+Rusu, K. Milan, J. Quan, T. Ramalho, A. Grabska-Barwinska et al.,
+“Overcoming catastrophic forgetting in neural networks,” Proceedings
+of the national academy of sciences, vol. 114, no. 13, pp. 3521–3526,
+2017.
+[36] H. Wang, D. Cheng, L. He, Y. Li, J. Li, N. Wang, and X. Gao, “Ekpc:
+Elastic knowledge preservation and compensation for class-incremental
+learning,” International Journal of Computer Vision, vol. 134, no. 5, p.
+238, 2026.
+[37] H. Wang, D. Cheng, G. Li, Z. Xu, L. He, J. Li, N. Wang, and X. Gao,
+“Stpr: Spatiotemporal preservation and routing for exemplar-free video
+class-incremental learning,” in International Conference on Learning
+Representations, vol. 2026, 2026, pp. 112 309–112 329.
+[38] M. Zeng, D. Cheng, Z. Xu, H. Wang, N. Wang, and X. Gao, “Symbiosis-
+inspired knowledge distillation for incremental object detection,” arXiv
+preprint arXiv:2607.13452, 2026.
+[39] B. Lester, R. Al-Rfou, and N. Constant, “The power of scale for parameter-
+efficient prompt tuning,” in Proceedings of the 2021 conference on
+empirical methods in natural language processing, 2021, pp. 3045–3059.
+[40] X. L. Li and P. Liang, “Prefix-tuning: Optimizing continuous prompts for
+generation,” in Proceedings of the 59th annual meeting of the association
+for computational linguistics and the 11th international joint conference
+on natural language processing (volume 1: Long papers), 2021, pp.
+4582–4597.
+[41] M. Jia, L. Tang, B.-C. Chen, C. Cardie, S. Belongie, B. Hariharan, and
+S.-N. Lim, “Visual prompt tuning,” in European conference on computer
+vision.
+Springer, 2022, pp. 709–727.
+
+
+17
+[42] D. Cheng, Z. Xu, X. Jiang, N. Wang, D. Li, and X. Gao, “Disentangled
+prompt representation for domain generalization,” in Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition,
+2024, pp. 23 595–23 604.
+[43] D. Cheng, Z. Xu, X. Jiang, D. Li, N. Wang, and X. Gao, “Prompt
+disentanglement via language guidance and representation alignment
+for domain generalization,” IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 2026.
+[44] Z. Xu, D. Cheng, X. Jiang, N. Wang, D. Li, and X. Gao, “Adversarial
+domain prompt tuning and generation for single domain generalization,”
+in Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2025, pp. 18 584–18 595.
+[45] N. Houlsby, A. Giurgiu, S. Jastrzebski, B. Morrone, Q. De Laroussilhe,
+A. Gesmundo, M. Attariyan, and S. Gelly, “Parameter-efficient transfer
+learning for nlp,” in International conference on machine learning.
+PMLR, 2019, pp. 2790–2799.
+[46] S. Chen, C. Ge, Z. Tong, J. Wang, Y. Song, J. Wang, and P. Luo, “Adapt-
+former: Adapting vision transformers for scalable visual recognition,”
+Advances in neural information processing systems, vol. 35, pp. 16 664–
+16 678, 2022.
+[47] L. He, D. Cheng, D. Xu, H. Wang, and N. Wang, “Harnessing textual
+semantic priors for knowledge transfer and refinement in clip-driven
+continual learning,” in Proceedings of the AAAI Conference on Artificial
+Intelligence, vol. 40, no. 26, 2026, pp. 21 645–21 653.
+[48] H. Wang, H. Lu, L. Yao, and D. Gong, “Self-expansion of pre-trained
+models with mixture of adapters for continual learning,” in 2025
+IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR).
+IEEE, 2025, pp. 10 087–10 098.
+[49] R. Aljundi, P. Chakravarty, and T. Tuytelaars, “Expert gate: Lifelong
+learning with a network of experts,” in 2017 IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR).
+IEEE, 2017, pp.
+7120–7129.
+[50] L. He, D. Cheng, Z. Ma, H. Wang, D. Zhang, N. Wang, and X. Gao,
+“Ckaa: Cross-subspace knowledge alignment and aggregation for robust
+continual learning,” IEEE Transactions on Image Processing, 2026.
+[51] S.-Y. Liu, C.-Y. Wang, H. Yin, P. Molchanov, Y.-C. F. Wang, K.-T. Cheng,
+and M.-H. Chen, “Dora: Weight-decomposed low-rank adaptation,” arXiv
+preprint arXiv:2402.09353, 2024.
+[52] L. He, D. Cheng, H. Wang, X. Yang, N. Wang, and X. Gao, “Task-driven
+subspace decomposition for knowledge sharing and isolation in lora-based
+continual learning,” arXiv preprint arXiv:2603.00191, 2026.
+[53] Y. Wu, H. Piao, L.-K. Huang, R. Wang, W. Li, H. Pfister, D. Meng,
+K. Ma, and Y. Wei, “Sd-lora: Scalable decoupled low-rank adaptation
+for class incremental learning,” in International Conference on Learning
+Representations, vol. 2025, 2025, pp. 58 337–58 353.
+[54] J. He, Z. Duan, and F. Zhu, “Cl-lora: Continual low-rank adaptation for
+rehearsal-free class-incremental learning,” in 2025 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR).
+IEEE, 2025, pp.
+30 534–30 544.
+[55] M. Farajtabar, N. Azizan, A. Mott, and A. Li, “Orthogonal gradient
+descent for continual learning,” in International conference on artificial
+intelligence and statistics.
+PMLR, 2020, pp. 3762–3773.
+[56] G. Saha, I. Garg, and K. Roy, “Gradient projection memory for continual
+learning,” arXiv preprint arXiv:2103.09762, 2021.
+[57] F. Zeng, F. Zhu, H. Guo, X.-Y. Zhang, and C.-L. Liu, “Modalprompt:
+Towards efficient multimodal continual instruction tuning with dual-
+modality guided prompt,” in Proceedings of the 2025 Conference on
+Empirical Methods in Natural Language Processing, 2025, pp. 12 126—
+-12 141.
+[58] T. Hu and D.-W. Zhou, “Dynamic cross-modal prompt genera-
+tion for multimodal continual instruction tuning,” arXiv preprint
+arXiv:2605.10765, 2026.
+[59] H. Guo, F. Zeng, F. Zhu, W. Liu, D.-H. Wang, J. Xu, X.-Y. Zhang, and
+C.-L. Liu, “Federated continual instruction tuning,” in 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV).
+IEEE, 2025, pp.
+1325–1335.
+[60] M. Cao, Y. Liu, Y. Liu, T. Wang, J. Dong, H. Ding, X. Zhang, I. Reid, and
+X. Liang, “Continual llava: Continual instruction tuning in large vision-
+language models,” arXiv preprint arXiv:2411.02564, 2024.
+[61] J. Qiao, Z. Zhang, S. Liu, Y. Xie et al., “Pclr: Progressively compressed
+lora for multimodal continual instruction tuning,” in International Confer-
+ence on Learning Representations, vol. 2026, 2026, pp. 55 054–55 089.
+[62] P. Chen, X. Wang, Z. Li, L. Sun et al., “From experts to bases: Or-
+thogonal subspace mixture for continual multimodal instruction tuning,”
+in Proceedings of the 64th Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), 2026, pp. 10 545–
+10 561.
+[63] K. Xu, Y. Zhang, W. Qiang, and J. Zhou, “Hyper-llava: Hyperbolic
+uncertainty-aware modality-balanced routing for multimodal continual
+instruction tuning,” arXiv preprint arXiv:2609.13742, 2026.
+[64] J. Chen, R. Cong, Y. Zhao, H. Yang, G. Hu, H. H. S. Ip, and S. Kwong,
+“Sefe: Superficial and essential forgetting eliminator for multimodal
+continual instruction tuning,” arXiv preprint arXiv:2505.02486, 2025.
+[65] Y. Liu, S. Guan, W. Zhang, X. Shang, Y. Ge, W. Li, and C. Ma,
+“Octopus: History-free gradient orthogonalization for continual learning
+in multimodal large language models,” arXiv preprint arXiv:2605.14938,
+2026.
+[66] M.-L. Luo, Z.-H. Zhou, Y.-L. Zhang, Y. Wan, M.-L. Zhang, and T. Wei,
+“Keeplora: Continual learning with residual gradient adaptation,” in
+International Conference on Learning Representations, vol. 2026, 2026,
+pp. 136 017–136 040.
+[67] K. Park and G. Kim, “Sigma: Sign-guided merging and adaptation for
+multimodal continual instruction tuning,” in European Conference on
+Computer Vision.
+Springer, 2026, pp. 37–53.
+[68] T.-D. Truong, H.-T. Tran, J. Cothren, B. Raj, and K. Luu, “\𝜙-dpo: Fairness
+direct preference optimization approach to continual learning in large
+multimodal models,” arXiv preprint arXiv:2602.22601, 2026.
+[69] Z.-H. Xie, J.-T. Tang, Y.-C. Shi, H.-J. Ye, D.-C. Zhan, and D.-W. Zhou,
+“Same: Stabilized mixture-of-experts for multimodal continual instruction
+tuning,” arXiv preprint arXiv:2602.01990, 2026.
+[70] H. Guo, F. Zhu, H. Zhao, F. Zeng, W. Liu, S. Ma, D.-H. Wang, and X.-
+Y. Zhang, “Mcitlib: Multimodal continual instruction tuning library and
+benchmark,” arXiv preprint arXiv:2508.07307, 2025.
+[71] J. S. Smith, Y.-C. Hsu, L. Zhang, T. Hua, Z. Kira, Y. Shen, and H. Jin,
+“Continual diffusion: Continual customization of text-to-image diffusion
+with c-lora,” arXiv preprint arXiv:2304.06027, 2023.
+[72] J. He, H. Guo, K. Zhu, M. Tang, and J. Wang, “Continual instruction tuning
+for large multimodal models,” IEEE Transactions on Image Processing,
+2026.
+[73] C. Che, Z. Wang, P. Yang, C. Wang, H. Ma, and Z. Shi, “Lora in lora:
+Towards parameter-efficient architecture expansion for continual visual
+instruction tuning,” in Proceedings of the AAAI Conference on Artificial
+Intelligence, vol. 40, no. 24, 2026, pp. 19 978–19 986.
+[74] M. S. Matena and C. Raffel, “Merging models with fisher-weighted
+averaging,” Advances in Neural Information Processing Systems, vol. 35,
+pp. 17 703–17 716, 2022.
+[75] D. Zhang, Y. Yu, Q. Su, J. Dong, and T. Zhang, “Progressive
+multimodal alignment for continual instruction tuning,” arXiv preprint
+arXiv:2607.26947, 2026.
+[76] G. Zhang, L. Wang, G. Kang, L. Chen, and Y. Wei, “Slca: Slow learner
+with classifier alignment for continual learning on a pre-trained model,” in
+2023 IEEE/CVF International Conference on Computer Vision (ICCV).
+IEEE, 2023, pp. 19 091–19 101.
+[77] Y. Tan, Q. Zhou, X. Xiang, K. Wang, Y. Wu, and Y. Li, “Semantically-
+shifted incremental adapter-tuning is a continual vitransformer,” in 2024
+IEEE/CVF Conference on Computer Vision and Pattern Recognition
+(CVPR).
+IEEE, 2024, pp. 23 252–23 262.
+[78] H.-L. Sun, D.-W. Zhou, H. Zhao, L. Gan, D.-C. Zhan, and H.-J. Ye, “Mos:
+Model surgery for pre-trained model-based class-incremental learning,”
+in Proceedings of the AAAI conference on artificial intelligence, vol. 39,
+no. 19, 2025, pp. 20 699–20 707.
+
+
+18
+Algorithm 1 Complete Procedure of SEARS
+Require: Task stream {D𝑡}𝑇
+𝑡=1; frozen encoders and backbone; threshold Θ;
+ranks 𝑅ℓand scales 𝜍ℓ; exponent 𝛼; positive floor 𝜀
+Ensure: Task prototypes, assignment H𝑇, and root adaptation states
+1: Initialize G0 = ∅and empty H0
+2: for 𝑡= 1, . . . , 𝑇do
+3:
+Compute cscan
+𝑡
+by Eq. (3)
+4:
+Select 𝑔𝑡by Eq. (5); extend H𝑡−1 with H𝑡(𝑡) = 𝑔𝑡
+5:
+if 𝑔𝑡= 𝑡then
+6:
+Initialize the projector from the pretrained multimodal projector, A
+with Gaussian weights, and B with zeros
+7:
+else
+8:
+Save the selected root’s stored LoRA factors and effective weights
+9:
+Initialize its projector and LoRA factors from the latest stored state
+10:
+end if
+11:
+Train only root 𝑔𝑡on D𝑡by Eq. (6)
+12:
+Store the normalized mean of instruction features accumulated during
+training as cstore
+𝑡
+13:
+if 𝑔𝑡≠𝑡then
+14:
+Collect all module change statistics and form U+
+𝑡by Eqs. (11)–(12)
+15:
+if U+
+𝑡≠∅then
+16:
+Compute 𝜅𝑡by Eq. (12)
+17:
+for each mapping ℓ∈U𝑡do
+18:
+Compute the amplitude share, reference scale, and retention
+coefficient by Eqs. (10), (13), and (15)
+19:
+Form ΔW★
+𝑔𝑡,ℓby Eq. (16)
+20:
+Truncate the SVD to ¯𝑅ℓcomponents and recover the factors
+by Eq. (55)
+21:
+end for
+22:
+else
+23:
+Restore the stored LoRA factors
+24:
+end if
+25:
+end if
+26:
+Retain the acquired projector and update reachable roots G𝑡
+27: end for
+28: Compute task routing weights by Eq. (21)
+29: Aggregate routing weights by Eq. (22)
+30: Execute Eqs. (23)–(24)
+This supplement provides the complete algorithm and further
+analysis for the main paper, with references in red following the
+main paper’s numbering.
+Appendix A
+Notation and Complete Procedure
+Table XV summarizes the principal quantities in SEARS.
+Algorithm 1 follows the task stream from semantic allocation
+and current-task training to ARS and root-level inference. A
+separate prototype is stored for every arriving task, whereas
+synthesis is applied when the selected expert is reused.
+Appendix B
+Supplementary Analysis of SEARS
+We first analyze semantic allocation and root-level execu-
+tion, followed by the weight-magnitude proxy and fixed-rank
+reconstruction. We then develop a unified analysis of empirical
+calibration, update retention, and response variation. The final
+subsection examines shared-expert adaptation through paired
+LoRA and projector comparisons.
+A. Semantic Allocation and Root-Level Execution
+a) Task association and response success: At stage 𝑡, let
+S and C be the response-success and correct-root-association
+events defined in Section.III-C (Inter- and Intra-Task Perfor-
+mance). In particular,
+C = {H𝑡(b𝐽) = H𝑡(𝐽)}.
+(27)
+The disjoint events S ∩C and S ∩C𝑐give
+Pr(S) = Pr(S ∩C) + Pr(S ∩C𝑐),
+Pr(S ∩C) = Pr(C) Pr(S | C).
+(28)
+Applying the same product rule to the second joint term gives
+Eq. (2). A stratum with zero probability contributes zero. The
+contribution of responses outside the correct association is
+bounded by
+0 ≤Pr(S) −Pr(S ∩C) = Pr(S ∩C𝑐) ≤Pr(C𝑐).
+(29)
+Correct task prediction implies correct root association, so
+Pr(C) −Pr(b𝐽= 𝐽) = Pr({b𝐽≠𝐽} ∩C) ≥0.
+(30)
+Thus an identity mismatch within a shared root does not change
+which expert the two identities refer to.
+b) Exact grouped execution: For an instruction u, group
+the expert operators A𝑔by their root assignment:
+𝐸
+∑︁
+𝑗=1
+𝜋task
+𝑗
+(u)AH𝑡( 𝑗)
+=
+∑︁
+𝑔∈G𝑡
+©­
+«
+∑︁
+𝑗:H𝑡( 𝑗)=𝑔
+𝜋task
+𝑗
+(u)ª®
+¬
+A𝑔.
+(31)
+Applying this identity to effective LoRA matrices and to
+separately evaluated projector outputs yields Eqs. (23)–(24). The
+shared expert is evaluated once with its aggregated probability.
+Its contribution depends on the total mass assigned to that root,
+while task prototypes retain the instruction distinctions used to
+compute the identity scores.
+c) Instruction similarity and selective reuse: With 𝑇𝑟=
+0.05, the task routing weight in Eq. (21) is
+𝜋task
+𝑗
+(u) =
+exp(𝑠𝑗(u)/𝑇𝑟)
+Í𝐸
+𝑖=1 exp(𝑠𝑖(u)/𝑇𝑟)
+.
+(32)
+For evaluation task 𝑎, let ueval
+𝑎,𝑛be the instruction in exam-
+ple 𝑛. Its mean routing weight on identity 𝑗is ¯𝜋task
+𝑎→𝑗
+=
+(𝑁eval
+𝑎
+)−1 Í𝑁eval
+𝑎
+𝑛=1 𝜋task
+𝑗
+(ueval
+𝑎,𝑛). For two candidate identities 𝑎, 𝑏,
+define the per-instruction share
+𝜋pair
+𝑎|𝑎,𝑏(u) =
+𝜋task
+𝑎
+(u)
+𝜋task
+𝑎
+(u) + 𝜋task
+𝑏
+(u)
+=
+1
+1 + exp[−(𝑠𝑎(u) −𝑠𝑏(u))/𝑇𝑟] .
+(33)
+A score gap no greater than one temperature unit corresponds
+to
+|𝑠𝑎(u) −𝑠𝑏(u)| ≤𝑇𝑟⇐⇒𝜋pair
+𝑎|𝑎,𝑏∈Iamb,
+Iamb =
+
+1
+1 + 𝑒,
+𝑒
+1 + 𝑒
+
+.
+(34)
+For a query equal to a normalized task prototype, its self-score is
+one. In this case, the interval corresponds to a competing score
+in [1 −𝑇𝑟, 1] = [0.95, 1].
+
+
+19
+TABLE XV
+Principal notation and parameter roles in SEARS.
+Symbol
+Description
+Task stream and adaptation state
+𝑇, 𝑡; D𝑡, 𝑁𝑡
+Number of tasks, current stage, current-task training set, and its sample count.
+X𝑡,𝑛, u𝑡,𝑛, y𝑡,𝑛
+Image, instruction, and target response of example 𝑛in task 𝑡.
+𝑁ins
+𝑡,𝑛, 𝑁ans
+𝑡,𝑛
+Instruction and supervised response lengths (in tokens) of that example.
+G𝑡, 𝐾𝑡; H𝑡
+Reachable roots, their count, and the task-to-root assignment after stage 𝑡.
+𝑗★
+𝑡, 𝑔𝑡, 𝜄𝑡
+Most similar historical identity, selected root, and indicator of accepted reuse.
+𝐿; 𝐷in,ℓ, 𝐷out,ℓ
+Number of adapted mappings and the input/output widths of mapping ℓ.
+W0,ℓ, ΔW𝑔,ℓ
+Frozen backbone weight and root-𝑔effective LoRA update in mapping ℓ.
+A𝑔,ℓ, B𝑔,ℓ; 𝑅ℓ, 𝜍ℓ
+LoRA factors, prescribed rank, and fixed scale, with ΔW𝑔,ℓ= 𝜍ℓB𝑔,ℓA𝑔,ℓ.
+P𝑔, 𝚽𝑔, 𝜽𝑔
+Root-specific projector, its parameter vector, and the joint trainable vector of projector parameters and LoRA
+factors.
+Xvis; 𝑁𝑣, 𝐷𝑣, 𝐷𝑚
+Frozen visual-token features, token count, visual-feature width, and language-model width.
+Semantic allocation, soft inference, and performance analysis
+Ftxt, 𝐷𝑐; Norm
+Frozen instruction encoder, feature dimension, and unit-ℓ2 normalization.
+𝑁scan
+𝑡
+, cscan
+𝑡
+, cstore
+𝑡
+Pre-training scan size, normalized scan prototype, and stored task prototype.
+𝑠𝑡, 𝑗, Θ
+Prototype similarity and reuse threshold; reuse is accepted when 𝑠𝑡, 𝑗★
+𝑡≥Θ.
+L𝑡, Leval
+𝑎; 𝑝M
+Token-averaged training and evaluation NLLs and the model’s conditional next-token distribution.
+𝐸, 𝐾
+Identity and root counts at evaluation: 𝐸= 𝑡, 𝐾= 𝐾𝑡; at the final stage, 𝐸= 𝑇.
+f, s, 𝑠𝑗, 𝑇𝑟
+Test-instruction feature, identity-score vector, its scalar entries, and positive softmax temperature.
+G𝑡
+Binary root-membership matrix in {0, 1}𝐸×𝐾, with 𝐺𝑡, 𝑗𝑘= I[H𝑡( 𝑗) = 𝑟𝑘].
+𝝅task, 𝝅root
+Instruction-dependent routing weights over task identities and roots, with 𝝅root = G⊤
+𝑡𝝅task and scalar entries
+𝜋task
+𝑗
+and 𝜋root
+𝑘
+.
+ΔWroute
+ℓ
+, Osoft
+Root-weighted effective LoRA update and mixture of projector outputs at inference.
+𝜉, 𝐽, b𝐽; S, C
+Evaluation example, hidden and dominant predicted identities; response-success and correct-root-association
+events.
+Pr(·)
+Probability of an event over the evaluation distribution; distinct from per-instruction routing weights.
+Adaptive Retention Synthesis and empirical calibration
+ΔWold, ΔWnew
+Stored and current-task-trained effective LoRA weights of the reused root.
+D, Z
+Current-task displacement ΔWnew −ΔWold and its entry-wise square D⊙2.
+𝛼, 𝜀
+Amplitude exponent (𝛼= 2) and positive numerical-stability constant.
+Iold, Inew, 𝚲amp
+Weight-amplitude importance of the two states and the proposed new-state share.
+U𝑡, U+
+𝑡
+Participating mappings and the subset with positive squared-change median and mean.
+𝑛ℓ, 𝑚𝑡,ℓ, ¯𝑧𝑡,ℓ
+Module entry count, median squared change, and mean squared change.
+Medlo, Medmid
+Median operators using, for an even count, the lower central entry and the average of the two central values,
+respectively.
+𝜂𝑡,ℓ, b
+𝐹𝑡
+Ratio 𝑚𝑡,ℓ/¯𝑧𝑡,ℓand its equally weighted empirical CDF over U+
+𝑡.
+𝜅𝑡
+Current-synthesis calibration: the midpoint median of {𝜂𝑡,ℓ: ℓ∈U+
+𝑡}, computed before write-back.
+𝜏2
+𝑡,ℓ, 𝜒𝑡,ℓ
+Raw reference 𝑚𝑡,ℓ/𝜅𝑡and stabilized denominator scale max{𝜏2
+𝑡,ℓ, 𝜀} + 𝜀.
+𝜌𝑡,ℓ,𝑎𝑏, 𝝆𝑡,ℓ
+Entry-wise update-retention coefficient and its matrix form.
+Damp
+ℓ
+, Dret
+ℓ
+Amplitude-proposed and retained displacements, with Dret
+ℓ= 𝝆ℓ⊙Damp
+ℓ
+.
+𝚲, ΔW★
+Final mixing matrix 𝝆⊙𝚲amp and dense synthesis target ΔWold + 𝚲⊙D.
+𝜅G
+Gaussian-reference ratio used only for theoretical and sensitivity comparisons, not as the adaptive calibration
+value.
+Fixed-rank restoration, stability, and storage
+J(M), 𝐶Λ
+Weighted reconstruction objective for fixed 𝚲and its additive constant after completing the square.
+U, 𝚺, V; 𝜎𝑖
+Compact-SVD factors of the dense target and its singular values.
+𝑑min, ¯𝑅
+Compact-SVD width min(𝐷out, 𝐷in) and retained rank min(𝑅, 𝑑min).
+d
+ΔW, 𝑒𝑅
+Rank-restored update and residual norm, with 𝑒2
+𝑅= Í
+𝑖> ¯𝑅𝜎2
+𝑖.
+A★, B★
+Restored factors satisfying 𝜍B★A★= d
+ΔW.
+𝐷LoRA, 𝐷proj, Δ𝐷bank
+LoRA-factor and projector parameter counts per root; storage saving (𝐸−𝐾) (𝐷LoRA + 𝐷proj).
+𝝑, 𝐷eff
+Effective-weight/projector coordinates used for stability analysis, with 𝐷eff = Í
+ℓ𝐷out,ℓ𝐷in,ℓ; distinct from
+trainable factor coordinates 𝜽𝑔.
+ℓresp, Γℓ( 𝜉), ΓΦ( 𝜉), Γ𝜋( 𝜉)
+Per-example response loss and local gradient bounds with respect to the effective LoRA weights, projector
+parameters, and root routing weights.
+⊙, ⊘, ∥· ∥𝐹
+Entry-wise product, entry-wise division, and Frobenius norm.
+Table XVI illustrates this probability sharing. VizWiz and
+Flickr30k have allocation similarity 0.980 and receive approxi-
+mately equal identity probabilities; their shared root receives
+99.970% of the total mass. On CVIT, the GQA–VQAv2
+similarity is 0.963, and their pair-normalized mean shares lie
+within Iamb. The reported pair share is ¯𝜋task
+𝑎→𝑎/( ¯𝜋task
+𝑎→𝑎+ ¯𝜋task
+𝑎→𝑏),
+normalizing after averaging each identity’s routing weights.
+Root aggregation therefore combines competing identity proba-
+bilities when the corresponding tasks share an executable expert.
+TriGap presents a different allocation pattern. Its closest pair,
+DocVQA and InfographicVQA, has similarity 0.843 and own-
+task routing probabilities 71.825% and 69.359% after the fifth
+
+
+20
+TABLE XVI
+Instruction similarity and mean task-identity routing probabilities before root aggregation. 𝑠alloc denotes the allocation similarity of the task
+pair. Column ¯𝜋𝑗reports the mean task routing weight ¯𝜋task
+𝑎→𝑗(in percent) for evaluation task 𝑎. The order of task identities 𝑗is given for each
+benchmark. Bold entries correspond to the paired tasks.
+Benchmark
+Evaluation task
+𝑠alloc
+¯𝜋1
+¯𝜋2
+¯𝜋3
+¯𝜋4
+¯𝜋5
+¯𝜋6
+UCIT: ImageNet-R, ArXivQA, VizWiz, IconQA, CLEVR-Math, Flickr30k.
+UCIT
+VizWiz
+0.980
+0.029
+0.000
+49.985
+0.000
+0.000
+49.985
+UCIT
+Flickr30k
+0.980
+0.029
+0.000
+49.985
+0.000
+0.000
+49.985
+CVIT: ScienceQA, TextVQA, Flickr30k, ImageNet, GQA, VQAv2.
+CVIT
+GQA
+0.963
+1.712
+0.893
+0.566
+5.036
+49.541
+42.252
+CVIT
+VQAv2
+0.963
+0.722
+0.583
+1.059
+5.954
+41.889
+49.793
+TABLE XVII
+Closest-pair analysis on TriGap after the fifth task. (a) Mean routing probabilities over the five learned task experts (percentages). (b)
+Performance with separate experts and forced fusion of DocVQA and InfographicVQA. 𝐾5 is the logical-root count; Pair Avg. averages the two
+task scores, and Stream Avg. averages all five learned tasks. Best and second-best performance is boldfaced and underlined.
+(a) Allocation similarity and normalized routing probabilities
+Evaluation task
+𝑠alloc
+PMCVQA
+DocVQA
+ChartQA
+IconQA
+InfographicVQA
+DocVQA
+0.843
+0.349
+71.825
+1.285
+2.119
+24.421
+InfographicVQA
+0.843
+0.618
+22.321
+5.500
+2.204
+69.359
+(b) Separate experts and forced fusion
+Setting
+𝑠alloc
+𝐾5
+DocVQA↑
+InfographicVQA↑
+Pair Avg.↑
+Stream Avg.↑
+Separate experts
+0.843
+5
+49.99
+42.27
+46.13
+44.71
+Forced fusion
+0.843
+4
+48.13
+41.85
+44.99
+44.60
+task. Their pair-normalized own-task shares, 0.746 and 0.757,
+lie outside Iamb. In Table XVII, forcing InfographicVQA to
+initialize from DocVQA and applying synthesis reduces the pair
+average from 46.13 to 44.99. Keeping separate experts preserves
+their distinct task requirements, supporting selective rather than
+unconditional expert reuse.
+B. Weight-Magnitude Importance Proxy
+a) Effective weights and connection contribution: For an
+invertible matrix C, the two LoRA factorizations obey
+(BC)(C−1A) = BA.
+(35)
+Consequently, computing synthesis statistics from the effective
+weight makes them invariant to equivalent choices of LoRA
+factors. For one mapping and state 𝜁∈{old, new}, let 𝑤𝜁
+𝑖𝑗=
+(ΔW𝜁)𝑖𝑗be the effective weight connecting input channel 𝑗to
+output channel 𝑖, and let 𝑥𝜁
+𝑗be the activation of input channel 𝑗.
+Define
+𝜇𝜁
+𝑗= E|𝑥𝜁
+𝑗|,
+𝜈𝜁
+𝑗= E[(𝑥𝜁
+𝑗)2].
+(36)
+Dohare et al. [20] estimate connection contribution using
+|𝑤𝜁
+𝑖𝑗|𝜇𝜁
+𝑗and sum over outgoing connections for unit utility. With
+the weight fixed, the squared response satisfies
+E[(𝑤𝜁
+𝑖𝑗𝑥𝜁
+𝑗)2] = (𝑤𝜁
+𝑖𝑗)2𝜈𝜁
+𝑗.
+(37)
+When the input second moments agree, their common factor
+cancels from the relative connection energy, motivating the
+squared-weight proxy.
+b) Activation agreement: We estimate channel moments
+using deterministic preprocessing and valid tokens. For task
+𝑢and mapping ℓ, let 𝝁𝑢
+ℓcollect the mean absolute channel
+activations. The profile similarity is
+𝑐ℓ(𝑢, 𝑣) =
+⟨𝝁𝑢
+ℓ, 𝝁𝑣
+ℓ⟩
+∥𝝁𝑢
+ℓ∥2∥𝝁𝑣
+ℓ∥2
+.
+(38)
+Table XVIII summarizes the module-averaged statistics. UCIT
+acquisition-state activation magnitudes range from 0.187464 to
+0.193432. With the same acquired expert, VizWiz and Flickr30k
+have mean absolute activations 0.192823 and 0.193432, profile
+cosine 0.996136, and mean channel-magnitude agreement 1 −
+|𝜇Flickr30k
+𝑗
+−𝜇VizWiz
+𝑗
+|/(𝜇Flickr30k
+𝑗
++ 𝜇VizWiz
+𝑗
+) of 0.967768.
+For ten-task CUB, we evaluate all tasks with a fixed final
+model for each seed and average over three seeds. The 45
+task pairs have mean profile cosine 0.999573, with pair means
+between 0.999333 and 0.999750; task activation magnitudes
+range from 0.656017 to 0.658026. The agreement of activation
+directions and scales supports estimating relative connection
+contribution from weight magnitudes without retaining task-
+wise activation statistics in the expert.
+c) Approximation error: Set 𝑎= (|𝑤old
+𝑖𝑗| + 𝜀)2 > 0, 𝑏=
+(|𝑤new
+𝑖𝑗|+𝜀)2 > 0, and 𝑆= 𝑎+𝑏. The weight-only and activation-
+aware energy shares are
+𝜆0
+𝑖𝑗=
+𝑏
+𝑎+ 𝑏,
+𝜆act
+𝑖𝑗=
+𝑏𝜈new
+𝑗
+𝑎𝜈old
+𝑗
++ 𝑏𝜈new
+𝑗
+.
+(39)
+Their discrepancy is bounded by the mismatch of input RMS
+magnitudes.
+
+
+21
+TABLE XVIII
+Activation statistics supporting the weight-magnitude proxy. (a) UCIT acquisition states, averaged over valid tokens and input channels. (b)
+CUB task profiles under a fixed final model per seed, without Gaussian feature sampling; values average three seeds, and SD is the sample
+standard deviation. (c) Profile similarity and RMS mismatch. Channel means weight all input channels equally; module means weight adapted
+matrices equally. Each CUB task’s pair cosine averages its nine partners. RMS discrepancies are averaged over channels within each module
+and then over modules.
+(a) UCIT mean absolute activations
+Task
+Channel mean
+Module mean
+ImageNet-R
+0.161395
+0.189794
+ArXivQA
+0.161331
+0.189792
+VizWiz
+0.164489
+0.192971
+IconQA
+0.163729
+0.192753
+CLEVR-Math
+0.159162
+0.187464
+Flickr30k
+0.164943
+0.193432
+(b) CUB mean absolute activations
+Task
+Module mean ± SD
+Mean pair cosine
+1
+0.657097 ± 0.003144
+0.999560
+2
+0.658026 ± 0.002041
+0.999440
+3
+0.656591 ± 0.002515
+0.999606
+4
+0.656979 ± 0.000986
+0.999666
+5
+0.656422 ± 0.002608
+0.999559
+6
+0.656017 ± 0.001820
+0.999536
+7
+0.656618 ± 0.001533
+0.999580
+8
+0.657201 ± 0.002450
+0.999558
+9
+0.656163 ± 0.000682
+0.999640
+10
+0.657336 ± 0.001247
+0.999585
+(c) Mean-absolute profile cosine and channel-wise RMS mismatch
+Comparison
+Mean cosine
+Mean 𝛿rms
+UCIT: common-state VizWiz–Flickr30k
+0.996136
+0.033585
+UCIT: stored–acquired activation states
+0.985933
+0.055722
+CUB: 45 task pairs
+0.999573
+0.010263
+Proposition 2 (Weight-magnitude approximation): Suppose
+𝜈old
+𝑗, 𝜈new
+𝑗
+> 0 and define
+𝛿rms
+𝑗
+=
+|
+√︃
+𝜈new
+𝑗
+−
+√︃
+𝜈old
+𝑗|
+√︃
+𝜈new
+𝑗
++
+√︃
+𝜈old
+𝑗
+.
+(40)
+Then
+|𝜆act
+𝑖𝑗−𝜆0
+𝑖𝑗| ≤𝛿rms
+𝑗
+.
+(41)
+For an 𝑚× 𝑛mapping, this gives
+1
+𝑚𝑛
+∑︁
+𝑖, 𝑗
+|𝜆act
+𝑖𝑗−𝜆0
+𝑖𝑗| ≤1
+𝑛
+∑︁
+𝑗
+𝛿rms
+𝑗
+.
+(42)
+d) Proof: Write 𝑟𝑜=
+√︃
+𝜈old
+𝑗
+and 𝑟𝑛=
+√︃
+𝜈new
+𝑗
+. Subtracting
+the shares yields
+|𝜆act
+𝑖𝑗−𝜆0
+𝑖𝑗| =
+𝑎𝑏|𝑟2
+𝑛−𝑟2
+𝑜|
+(𝑎+ 𝑏)(𝑎𝑟2𝑜+ 𝑏𝑟2𝑛) .
+(43)
+Since
+(𝑎+ 𝑏)(𝑎𝑟2
+𝑜+ 𝑏𝑟2
+𝑛) −𝑎𝑏(𝑟𝑜+ 𝑟𝑛)2 = (𝑎𝑟𝑜−𝑏𝑟𝑛)2 ≥0, (44)
+the ratio is at most |𝑟𝑛−𝑟𝑜|/(𝑟𝑛+ 𝑟𝑜). Averaging over output
+and input indices proves the second inequality.
+□
+The mean RMS discrepancies are 0.033585 for the common-
+state UCIT pair, 0.055722 for the stored/acquired states in the
+activation-weighted control, and 0.010263 for CUB pairs. For
+these empirical moments, Eq. (42) bounds the corresponding
+share errors averaged within each mapping and then equally
+over mappings.
+The implemented amplitude share is Λamp
+𝑖𝑗
+= 𝑏/(𝑆+ 𝜀). Its
+additional numerical perturbation is
+𝜉𝜀
+𝑖𝑗= |Λamp
+𝑖𝑗
+−𝜆0
+𝑖𝑗| =
+𝜀𝑏
+𝑆(𝑆+ 𝜀) .
+(45)
+Thus
+|𝜆act
+𝑖𝑗−Λamp
+𝑖𝑗| ≤𝛿rms
+𝑗
++ 𝜉𝜀
+𝑖𝑗.
+(46)
+For fixed 𝝆and D, replacing amplitude shares by activation-
+aware shares changes the synthesis target by at most
+∥ΔW★
+act −ΔW★∥𝐹
+≤∥𝝆⊙D ⊙(1(𝜹rms)⊤+ 𝚵𝜀)∥𝐹,
+(47)
+where 𝜹rms
+=
+[𝛿rms
+𝑗
+], 𝚵𝜀
+=
+[𝜉𝜀
+𝑖𝑗], and 1 ∈R𝑚. With
+reconstruction residual 𝑒𝑅,
+∥d
+ΔW −ΔW★
+act∥𝐹
+≤𝑒𝑅+ ∥𝝆⊙D ⊙(1(𝜹rms)⊤+ 𝚵𝜀)∥𝐹.
+(48)
+The bound connects activation agreement to the synthesis
+perturbation, with rank restoration contributing its separate
+approximation residual.
+C. Fixed-Rank Reconstruction
+a) Dense synthesis target: Hold the synthesis coefficients
+in Eq. (16) fixed. For scalar stored/acquired weights 𝑜, 𝑛,
+coefficient 𝜆∈[0, 1], and candidate 𝑤,
+1
+2 (1 −𝜆)(𝑤−𝑜)2 + 1
+2𝜆(𝑤−𝑛)2
+= 1
+2
+ 𝑤−[(1 −𝜆)𝑜+ 𝜆𝑛]2 + 1
+2𝜆(1 −𝜆)(𝑛−𝑜)2.
+(49)
+Summing over entries yields
+J (M) = 1
+2 ∥M −ΔW★∥2
+𝐹+ 𝐶Λ,
+(50)
+where
+𝐶Λ = 1
+2
+∑︁
+𝑎,𝑏
+Λ𝑎𝑏(1 −Λ𝑎𝑏)𝐷2
+𝑎𝑏
+(51)
+is independent of M. The Hessian is the identity, so ΔW★is the
+unique dense minimizer.
+
+
+22
+b) Rank-constrained optimum: Let W★= ΔW★have
+singular values 𝜎1 ≥· · · ≥𝜎𝑑min ≥0. For any rank(M) ≤¯𝑅, let
+Qcol project onto its column space. Orthogonal decomposition
+gives
+∥W★−M∥2
+𝐹≥∥W★∥2
+𝐹−tr(QcolW★W⊤
+★)
+(52)
+≥
+∑︁
+𝑖> ¯𝑅
+𝜎2
+𝑖= 𝑒2
+𝑅.
+(53)
+The last inequality follows because the projector’s diagonal
+entries in the singular-vector basis lie in [0, 1] and sum to at
+most ¯𝑅. Truncated SVD attains equality, and hence minimizes
+the fixed-coefficient objective with
+J (d
+ΔW) −J (ΔW★) = 1
+2𝑒2
+𝑅.
+(54)
+c) Factor recovery and displacement: The recovered
+factors preserve the original execution scale:
+B★= 𝜍−1/2U ¯𝑅𝚺1/2
+¯𝑅,
+A★= 𝜍−1/2𝚺1/2
+¯𝑅V⊤
+¯𝑅,
+(55)
+so that
+𝜍B★A★= U ¯𝑅𝚺¯𝑅V⊤
+¯𝑅= d
+ΔW.
+(56)
+Unused rows or columns are zero-padded when the prescribed
+factor width exceeds the available matrix dimension.
+The triangle inequality connects the restored state to its stored
+state:
+∥d
+ΔW −ΔWold∥𝐹≤𝑒𝑅+ ∥𝚲⊙D∥𝐹.
+(57)
+Because the stored operator is feasible under the same rank
+budget, 𝑒𝑅≤∥𝚲⊙D∥𝐹, giving
+∥d
+ΔW −ΔWold∥𝐹≤2∥𝚲⊙D∥𝐹.
+(58)
+These inequalities separate the retained displacement from the
+approximation introduced by rank restoration.
+D. Calibration, Retention, and Response Analysis
+a) Empirical calibration: The module ratio 𝜂ℓ= 𝑚ℓ/¯𝑧ℓ
+compares the median and mean squared changes. Rescaling Dℓ
+by 𝑠> 0 gives
+𝑚′
+ℓ= 𝑠2𝑚ℓ,
+¯𝑧′
+ℓ= 𝑠2 ¯𝑧ℓ,
+𝜂′
+ℓ= 𝜂ℓ.
+(59)
+Thus each mapping contributes a scale-independent change-
+profile ratio to the empirical center, using Medlo within each
+mapping as defined in Eq. (11).
+For 𝑁
+=
+|U+
+𝑡|
+>
+0, the equally weighted empirical
+distribution is
+b𝐹𝑡(𝑘) = 1
+𝑁
+∑︁
+ℓ∈U+
+𝑡
+I[𝜂𝑡,ℓ≤𝑘].
+(60)
+Order these ratios as 𝜂(1) ≤· · · ≤𝜂(𝑁). For 𝐹(𝑘) = Í
+𝑖|𝜂(𝑖)−𝑘|,
+let 𝑛<, 𝑛>, 𝑛= denote the counts below, above, and equal to 𝑘.
+Then
+𝜕𝐹(𝑘) = [𝑛< −𝑛> −𝑛=, 𝑛< −𝑛> + 𝑛=].
+(61)
+The condition 0 ∈𝜕𝐹(𝑘) requires at most half the ratios
+on either side. Thus the midpoint median Medmid in Eq.
+(12) minimizes 𝐹; for even 𝑁, it selects the midpoint of the
+minimizing interval.
+Substituting 𝑚ℓ= 𝜂ℓ¯𝑧ℓgives
+𝜏2
+ℓ= 𝑚ℓ
+𝜅𝑡
+= 𝜂ℓ
+𝜅𝑡
+¯𝑧ℓ.
+(62)
+A mapping at the empirical center uses its mean squared change
+as the reference, while other mappings retain their own scale
+through 𝜂ℓ/𝜅𝑡. For all participating mappings, the retention rule
+uses the stabilized scale 𝜒ℓ= max{𝜏2
+ℓ, 𝜀} + 𝜀.
+The Gaussian reference in the sensitivity study is a population
+quantity. Let ΦN denote the cumulative distribution function of
+the standard normal distribution. For 𝑑∼N (0, 𝜎2) with 𝜎> 0,
+E[𝑑2] = 𝜎2 and Pr(𝑑2 ≤𝑧) = 2ΦN(√𝑧/𝜎)−1 for 𝑧≥0. Setting
+this probability to one half gives the ratio of the population
+median to the mean:
+𝜅G = Med(𝑑2)
+E[𝑑2]
+= [Φ−1
+N (3/4)]2 ≈0.455.
+(63)
+ARS instead estimates the center from the participating map-
+pings at each synthesis step, adapting the reference to the
+observed change profiles.
+b) Regularized update retention: Fix one mapping and
+omit its index. Let Damp = 𝚲amp ⊙D, Ω = {(𝑎, 𝑏) : 𝑍𝑎𝑏> 0},
+and 𝜒= max{𝜏2, 𝜀} + 𝜀as in the main text. For a candidate
+update Y, the fidelity and penalty terms in Eq. (14) are
+Efit(Y) = 1
+2 ∥Y −Damp∥2
+𝐹,
+Epen(Y) = 1
+2
+∑︁
+(𝑎,𝑏)∈Ω
+𝜒
+𝑍𝑎𝑏
+𝑌2
+𝑎𝑏,
+𝑌𝑎𝑏= 0 outside Ω.
+(64)
+On Ω, the objective has diagonal Hessian entries 1+ 𝜒/𝑍𝑎𝑏> 0.
+Stationarity of the unique minimizer gives
+
+1 +
+𝜒
+𝑍𝑎𝑏
+
+𝐷ret
+𝑎𝑏= 𝐷amp
+𝑎𝑏,
+𝐷ret
+𝑎𝑏=
+𝑍𝑎𝑏
+𝑍𝑎𝑏+ 𝜒𝐷amp
+𝑎𝑏.
+(65)
+Thus Dret = 𝝆⊙Damp. For 𝑧≥0 at a fixed 𝜒,
+𝜌(𝑧) =
+𝑧
+𝑧+ 𝜒, 𝜌′(𝑧) =
+𝜒
+(𝑧+ 𝜒)2 > 0, 0 ≤𝜌(𝑧) < 1.
+(66)
+Stronger relative changes retain a larger fraction of the proposal,
+while weaker ones receive stronger regularization. Entry-wise
+bounds also give
+∥𝝆⊙𝚲amp ⊙D∥2
+𝐹≤∥𝚲amp ⊙D∥2
+𝐹
+≤∥D∥2
+𝐹.
+(67)
+Combining Eq. (67) with Eq. (57) proves Eq. (19) and connects
+change-dependent retention to the final fixed-rank displacement.
+c) Response-loss variation: For a fixed module input h,
+let 𝛿W denote the perturbation of the module’s effective LoRA
+weight. Then
+∥𝛿Wh∥2 ≤∥𝛿W∥𝐹∥h∥2.
+(68)
+Writing 𝑏ℓ= ∥𝚲ℓ⊙Dℓ∥𝐹+𝑒𝑅,ℓ, the restored mapping therefore
+satisfies
+∥(d
+ΔWℓ−ΔWold
+ℓ)h∥2 ≤𝑏ℓ∥h∥2.
+(69)
+To analyze the complete response, let 𝝑collect the reused root’s
+vectorized effective LoRA matrices and projector parameters.
+Its dimension is 𝐷eff + 𝐷proj, where 𝐷eff = Í
+ℓ𝐷out,ℓ𝐷in,ℓ.
+
+
+23
+Assumption B.1 (Local response-loss regularity): With infer-
+ence probabilities fixed, the response loss is differentiable along
+𝝑(𝑠) = 𝝑𝑜+ 𝑠(𝝑𝑓−𝝑𝑜), 𝑠∈[0, 1], and its block gradients
+satisfy
+∥∇ΔWℓℓresp(𝝑(𝑠); 𝜉)∥𝐹≤Γℓ(𝜉),
+∥∇𝚽ℓresp(𝝑(𝑠); 𝜉)∥2 ≤ΓΦ(𝜉).
+(70)
+Integrating the directional derivative and applying Cauchy–
+Schwarz to each block gives
+|ℓresp(𝝑𝑓; 𝜉) −ℓresp(𝝑𝑜; 𝜉)| ≤
+∑︁
+ℓ
+Γℓ(𝜉)𝑏ℓ+ ΓΦ(𝜉)𝑑Φ,
+(71)
+where 𝑑Φ = ∥𝚽new −𝚽old∥2. Thus, response variation depends
+jointly on the retained LoRA update, its rank-restoration resid-
+ual, and projector adaptation.
+Let Eold denote expectation under a fixed mixture of earlier-
+task distributions. The historical risk is
+Rold(𝝑) = Eold
+
+ℓresp(𝝑; 𝜉)
+
+.
+(72)
+For the 𝛽-Lipschitz gradient in Proposition 1, write 𝜹= 𝝑𝑓−𝝑𝑜
+and g𝑜= ∇Rold(𝝑𝑜). Integration yields
+ΔRold =
+∫1
+0
+⟨∇Rold(𝝑𝑜+ 𝑠𝜹), 𝜹⟩𝑑𝑠
+≤⟨g𝑜, 𝜹⟩+ 𝛽
+2 ∥𝜹∥2
+2.
+(73)
+Applying the block norm bounds proves Eq. (20); at a stationary
+stored state, the first-order terms vanish. We compare ARS and
+a reference update 𝑐under the same historical risk Rold, with
+the other experts and root routing weights held fixed across
+both evaluations. Both updates start from the same stored state
+and use the same final projector. Assuming a common gradient
+Lipschitz constant 𝛽along the two update segments, the upper
+bound on the increase in historical risk is no larger for ARS
+whenever
+∥Dret
+ℓ∥𝐹+ 𝑒𝑅,ℓ≤∥Dcmp
+ℓ
+∥𝐹+ 𝑒cmp
+𝑅,ℓ
+for all ℓ,
+(74)
+where Dcmp
+ℓ
+and 𝑒cmp
+𝑅,ℓare the comparator’s retained update and
+rank-restoration residual. This follows from the monotonicity of
+𝐺ℓ𝑏+ 𝛽𝑏2/2 over 𝑏≥0.
+When a new identity reuses root 𝑟𝑘, the existing root set
+is unchanged. For a fixed instruction, let 𝜋task
+new be the new
+identity’s routing weight after insertion and write 𝝅root
+𝑜
+and 𝝅root
+𝑓
+for the root-weight vectors before and after insertion. Since
+the historical scores remain fixed, each old identity weight is
+multiplied by 1 −𝜋task
+new. Consequently,
+𝝅root
+𝑓
+= (1 −𝜋task
+new)𝝅root
+𝑜
++ 𝜋task
+newe𝑘,
+∥𝝅root
+𝑓
+−𝝅root
+𝑜
+∥1 = 2𝜋task
+new(1 −𝜋root
+𝑜,𝑘).
+(75)
+Here e𝑘is the unit vector for the reused root. The change in
+expert weights is small when the reused root already carries
+most of the mass.
+The complete response transition can be separated as
+Δℓresp = ℓresp(𝝑𝑓, 𝝅root
+𝑜; 𝜉) −ℓresp(𝝑𝑜, 𝝅root
+𝑜; 𝜉)
++ ℓresp(𝝑𝑓, 𝝅root
+𝑓
+; 𝜉) −ℓresp(𝝑𝑓, 𝝅root
+𝑜; 𝜉).
+(76)
+TABLE XIX
+Response NLL of alternative LoRA synthesis rules at UCIT expert
+reuse. All conditions use the same acquired projector and
+pre-acquisition routing. Earlier Avg. equally weights the five
+preceding tasks.
+LoRA synthesis
+Earlier Avg.↓
+VizWiz↓
+Flickr30k↓
+Stored LoRA
+0.523975
+1.814302
+1.811942
+Direct adoption
+0.561092
+1.999998
+1.757610
+Amplitude only
+0.542216
+1.905882
+1.756630
+ARS
+0.534833
+1.868450
+1.762335
+If ∥∇𝝅rootℓresp∥∞≤Γ𝜋(𝜉) along the probability segment at the
+final parameter state, integrating this second segment and using
+Eq. (71) gives
+|Δℓresp| ≤
+∑︁
+ℓ
+Γℓ(𝜉)𝑏ℓ+ ΓΦ(𝜉)𝑑Φ
++ Γ𝜋(𝜉)∥𝝅root
+𝑓
+−𝝅root
+𝑜
+∥1.
+(77)
+The two adaptation paths and their common routing distribution
+thus contribute explicitly to response variation. The following
+analysis examines how these components affect acquisition and
+retention during expert reuse.
+E. Analysis of Shared-Expert Adaptation
+a) LoRA synthesis: We examine the reuse of the VizWiz
+expert when Flickr30k arrives in UCIT. The stored LoRA
+preserves its pre-acquisition state, direct adoption uses the
+newly trained state, and amplitude-only synthesis weights their
+difference by relative amplitude. ARS additionally regulates
+this proposed update with change confidence. Each condition
+uses the same acquired projector and pre-acquisition routing
+weights. All synthesized targets are restored under the same
+LoRA rank budget. For evaluation example 𝑛of task 𝑎, let
+(Xeval
+𝑎,𝑛, ueval
+𝑎,𝑛, yeval
+𝑎,𝑛) denote the image, instruction, and target
+response, and let 𝑁ans,eval
+𝑎,𝑛
+be the target-token count. The token
+distribution 𝑝M is now evaluated under the projector, LoRA, and
+routing configuration being compared. The task-level response
+NLL is
+Leval
+𝑎
+= −
+1
+Í𝑁eval
+𝑎
+𝑛=1 𝑁ans,eval
+𝑎,𝑛
+𝑁eval
+𝑎
+∑︁
+𝑛=1
+𝑁ans,eval
+𝑎,𝑛
+∑︁
+𝑞=1
+log 𝑝M
+
+𝑦eval
+𝑎,𝑛,𝑞| Xeval
+𝑎,𝑛, ueval
+𝑎,𝑛, yeval
+𝑎,𝑛,<𝑞
+
+.
+(78)
+The earlier-task average weights the five preceding tasks equally.
+Table XIX shows that direct adoption improves the ar-
+riving task at the expense of earlier responses. Amplitude-
+only synthesis alleviates this interference, and ARS further
+reduces the VizWiz loss increase from 0.091580 to 0.054148,
+a 40.87% reduction, while retaining 89.68% of the Flickr30k
+NLL improvement. The mean loss increase over earlier tasks
+also decreases. These results support combining amplitude
+weighting with change-dependent retention to preserve most
+current-task acquisition while moderating interference with the
+shared expert’s earlier capabilities.
+
+
+24
+Old
+Old
+Old
+New
+Old
+Oracle
+New
+Old
+New
+New
+New
+Oracle
+Projector / routing (old shared task)
+Old LoRA
+Direct
+ARS
+1.81
+1.81
+1.81
+1.81
+1.81
+1.81
+1.97
+1.97
+1.97
+2.00
+2.00
+2.00
+1.85
+1.85
+1.85
+1.87
+1.87
+1.87
+Old
+Old
+Old
+New
+Old
+Oracle
+New
+Old
+New
+New
+New
+Oracle
+Projector / routing (new task)
+Old LoRA
+Direct
+ARS
+1.87
+1.87
+1.87
+1.81
+1.81
+1.81
+1.78
+1.78
+1.78
+1.76
+1.76
+1.76
+1.80
+1.80
+1.80
+1.76
+1.76
+1.76
+1.85
+1.90
+1.95
+1.76
+1.78
+1.80
+1.82
+1.84
+1.86
+(a) Trainable projector during reuse
+Old
+Old
+Old
+New
+Old
+Oracle
+New
+Old
+New
+New
+New
+Oracle
+Projector / routing (old shared task)
+Old LoRA
+Direct
+ARS
+1.81
+1.81
+1.81
+1.81
+1.81
+1.81
+1.99
+1.99
+1.99
+1.99
+1.99
+1.99
+1.86
+1.86
+1.86
+1.86
+1.86
+1.86
+Old
+Old
+Old
+New
+Old
+Oracle
+New
+Old
+New
+New
+New
+Oracle
+Projector / routing (new task)
+Old LoRA
+Direct
+ARS
+1.87
+1.87
+1.87
+1.87
+1.87
+1.87
+1.76
+1.76
+1.76
+1.76
+1.76
+1.76
+1.78
+1.78
+1.78
+1.78
+1.78
+1.78
+1.85
+1.90
+1.95
+1.78
+1.80
+1.82
+1.84
+1.86
+(b) Frozen projector during reuse
+Fig. 10. Response NLL under different LoRA, projector, and root-probability states. Rows specify old, directly acquired, or ARS LoRA weights. Columns specify
+the projector state (upper label) and root probabilities (lower label). The left and right panels evaluate VizWiz and Flickr30k, respectively. In (b), the projector is
+fixed throughout reuse. Oracle probabilities select the task’s assigned root.
+b) Continued projector adaptation: For frozen visual
+tokens, the two-layer projector is
+P𝑔(Xvis; 𝚽𝑔) = GELU(XvisW1,𝑔+ 1b⊤
+1,𝑔)W2,𝑔+ 1b⊤
+2,𝑔,
+(79)
+where W1,𝑔∈R𝐷𝑣×𝐷𝑚, W2,𝑔∈R𝐷𝑚×𝐷𝑚, and both biases
+have dimension 𝐷𝑚. Parameter interpolation generally differs
+from output interpolation. For a scalar restriction with zero
+biases and second-layer weight one, interpolating first-layer
+preactivations zero and two at coefficient 1/2 yields GELU(1);
+interpolating their outputs yields 1
+2 GELU(2). For exact GELU
+these equal ΦN(1) and ΦN(2), respectively. SEARS therefore
+treats projector adaptation separately from effective LoRA
+synthesis and combines projector outputs at inference.
+From the same five-task UCIT state, we adapt Flickr30k
+with the selected projector either trainable or frozen during
+reuse. Each branch continues LoRA training and applies ARS,
+keeping the training seed, data order, initial state, and evaluation
+examples fixed. Within each branch, we evaluate the 3 × 2 × 3
+combinations of old/direct/ARS LoRA, old/new projector, and
+old/new/oracle root probabilities. The final ARS models use
+their acquired projectors and updated root probabilities; we also
+compare stored/acquired projector outputs on the same images.
+Captioning scores average BLEU-1–4, METEOR, ROUGE-L,
+and CIDEr. Sample-level uncertainty is estimated with 2,000
+paired bootstrap replicates.
+TABLE XX
+Continued projector adaptation on the shared UCIT expert. Response
+NLL compares frozen and trainable projector branches under ARS.
+Output cosine compares the stored and acquired projector on the
+same images in the trainable branch.
+Response NLL↓
+Output
+Task
+Frozen
+Trainable
+cosine
+VizWiz
+1.855822
+1.866667
+0.967923
+Flickr30k
+1.779504
+1.762124
+0.964773
+Table XX combines response NLL with the similarity of
+the old and adapted projector outputs on the same images.
+Training the projector decreases Flickr30k NLL by 0.017380
+(paired 95% interval [−0.027809, −0.007489]) and increases
+VizWiz NLL by 0.010845 (interval [0.001183, 0.020278]).
+The corresponding caption scores change from 58.878 to
+61.183 on Flickr30k and from 56.320 to 55.245 on VizWiz,
+increasing their mean from 57.599 to 58.214. Output cosines
+of 0.967923 and 0.964773 show that the adapted mapping
+remains directionally aligned with the old mapping. Continued
+projector adaptation therefore improves current-task alignment
+while maintaining a favorable task-pair average, complementing
+the LoRA retention examined above.
+Fig. 10 distinguishes the roles of projector adaptation and
+
+
+25
+LoRA synthesis. In the trainable branch, ARS reduces the
+VizWiz loss increase from 0.192378 under direct adoption
+to 0.060967, while retaining 96.47% of Flickr30k’s NLL
+improvement relative to the complete pre-acquisition state.
+Comparing the old and acquired projector columns shows that
+visual alignment supports new-task acquisition, while ARS
+moderates changes in the shared LoRA state.
+c) Root-level inference: Within each projector condition
+in Fig. 10, the old, updated, and oracle root probabilities yield
+closely matched NLLs on the shared tasks. With ARS and the
+acquired projector fixed, replacing old by updated root proba-
+bilities changes NLL by 0.000053 on VizWiz and 0.000055 on
+Flickr30k, with paired intervals containing zero. Equation (75)
+explains this stability: both task identities contribute to the
+same expert’s aggregated probability. Root-level execution thus
+preserves stable expert weighting while the shared adaptation
+state incorporates the arriving task.
+Together, these analyses support retaining the supervised
+projector for current-task alignment and using ARS to control
+shared LoRA updates. The projector term and routing term in
+Eq. (77) correspond to distinct components of this acquisition–
+retention balance, complementing the retained-update and rank-
+restoration terms.

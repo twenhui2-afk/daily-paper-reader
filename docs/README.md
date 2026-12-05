@@ -6,64 +6,55 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-03
-- 运行时间：2026-12-04 04:44:20 UTC+8
+- 最新运行日期：2026-12-05
+- 运行时间：2026-12-05 09:56:30 UTC+8
 - 运行状态：成功
-- 本次总论文数：14
-- 精读区：3
+- 本次总论文数：11
+- 精读区：0
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 14 篇推荐（精读 3 篇，速读 11 篇）
-- 精读：《DentUnity: One Deduplicated Dataset to Train and Evaluate Dental Classification, Detection and Segmentation》（8.6/10）, 《MCSP: Incorporating multi-view coherence and shape priors in diffusion models for tooth generation》（8.5/10）
-- 速读：《A Compact Rooted-Tree ILP Formulation for the Balanced Minimum Evolution Problem》（7.9/10）, 《Orbit norms, tensor powers, and joint subnormality》（7.8/10）, 《Exponentially many protected zero modes and spectral universality in Floquet many-body systems》（7.3/10）
+- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
+- 速读：《ScaleTok: How Should Latent Token Budgets Scale for Diffusion Transformers?》（7.8/10）, 《Not All E-Graph Cycles Are Equal: Identifying Removable Cycles for Extraction》（6.8/10）, 《Finite Fourier transform of doubly singular binary quintic forms》（6.8/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/03/README](/202612/03/README)
+- 详情：[/202612/05/README](/202612/05/README)
 
 ### 精读区论文标签
-1. [DentUnity: One Deduplicated Dataset to Train and Evaluate Dental Classification, Detection and Segmentation](/202612/03/2612.03671v1-dentunity-one-deduplicated-dataset-to-train-and-evaluate-dental-classification-detection-and-segmentation)  
-   标签：评分：8.6/10
-   evidence：检索回退候选
-2. [MCSP: Incorporating multi-view coherence and shape priors in diffusion models for tooth generation](/202612/03/2612.02959v1-mcsp-incorporating-multi-view-coherence-and-shape-priors-in-diffusion-models-for-tooth-generation)  
-   标签：评分：8.5/10
-   evidence：检索回退候选
-3. [Error Sensitive Decoding of AG Codes](/202612/03/2612.03143v1-error-sensitive-decoding-of-ag-codes)  
-   标签：评分：8.0/10
-   evidence：检索回退候选
+- 本次无精读推荐。
 
 ### 速读区论文标签
-1. [A Compact Rooted-Tree ILP Formulation for the Balanced Minimum Evolution Problem](/202612/03/2612.04269v1-a-compact-rooted-tree-ilp-formulation-for-the-balanced-minimum-evolution-problem)  
-   标签：评分：7.9/10
-   evidence：检索回退候选
-2. [Orbit norms, tensor powers, and joint subnormality](/202612/03/2612.00488v1-orbit-norms-tensor-powers-and-joint-subnormality)  
+1. [ScaleTok: How Should Latent Token Budgets Scale for Diffusion Transformers?](/202612/05/2612.06314v1-scaletok-how-should-latent-token-budgets-scale-for-diffusion-transformers)  
    标签：评分：7.8/10
    evidence：检索回退候选
-3. [Exponentially many protected zero modes and spectral universality in Floquet many-body systems](/202612/03/2611.37172v1-exponentially-many-protected-zero-modes-and-spectral-universality-in-floquet-many-body-systems)  
-   标签：评分：7.3/10
-   evidence：检索回退候选
-4. [Quantitative Hajós Theory and Sharp Stability of Lattice Cube Tilings](/202612/03/2611.38251v1-quantitative-hajs-theory-and-sharp-stability-of-lattice-cube-tilings)  
-   标签：评分：7.2/10
-   evidence：检索回退候选
-5. [Structure-Aware Merkle Trees for Tamper-Localizable Dataset and Model Integrity on Blockchain and Distributed Storage](/202612/03/2611.38890v1-structure-aware-merkle-trees-for-tamper-localizable-dataset-and-model-integrity-on-blockchain-and-distributed-storage)  
-   标签：评分：7.2/10
-   evidence：检索回退候选
-6. [A probable-prime test with a proven per-input error bound from anchored roots of unity](/202612/03/2612.00059v1-a-probable-prime-test-with-a-proven-per-input-error-bound-from-anchored-roots-of-unity)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-7. [Provenance Laundering in AI-to-AI Information Circulation](/202612/03/2612.00061v1-provenance-laundering-in-ai-to-ai-information-circulation)  
+2. [Not All E-Graph Cycles Are Equal: Identifying Removable Cycles for Extraction](/202612/05/2612.04180v1-not-all-e-graph-cycles-are-equal-identifying-removable-cycles-for-extraction)  
    标签：评分：6.8/10
    evidence：检索回退候选
-8. [Volatility of volatility and leverage under infinite-variation jumps: a square-root law](/202612/03/2612.00542v1-volatility-of-volatility-and-leverage-under-infinite-variation-jumps-a-square-root-law)  
+3. [Finite Fourier transform of doubly singular binary quintic forms](/202612/05/2612.04934v1-finite-fourier-transform-of-doubly-singular-binary-quintic-forms)  
    标签：评分：6.8/10
    evidence：检索回退候选
-9. [Dimers and $n$-Valued Groups](/202612/03/2612.02364v1-dimers-and-n-valued-groups)  
+4. [Uniform operator formulas for bases of extended Catalan and Shi arrangements](/202612/05/2612.05676v1-uniform-operator-formulas-for-bases-of-extended-catalan-and-shi-arrangements)  
    标签：评分：6.8/10
    evidence：检索回退候选
-10. [Optimistic Predicate Logic: Rethinking Multi-Objective Bayesian Optimization](/202612/03/2612.02926v1-optimistic-predicate-logic-rethinking-multi-objective-bayesian-optimization)  
+5. [SEARS: Semantic Expert Allocation with Retention-guided Synthesis for Multimodal Continual Instruction Tuning](/202612/05/2611.36074v1-sears-semantic-expert-allocation-with-retention-guided-synthesis-for-multimodal-continual-instruction-tuning)  
    标签：评分：6.7/10
    evidence：检索回退候选
-11. [On Common Zeros of Real-Rooted Exponential Sums via Lee-Yang Polynomials](/202612/03/2612.03026v1-on-common-zeros-of-real-rooted-exponential-sums-via-lee-yang-polynomials)  
+6. [Non-compact continuum limit of a $\mathbb{Z}_2$-staggered integrable spin-1 chain: $\ceff=3$ and a black-hole spectrum at frozen level](/202612/05/2611.36439v1-non-compact-continuum-limit-of-a-mathbbz2-staggered-integrable-spin-1-chain-ceff3-and-a-black-hole-spectrum-at-frozen-level)  
    标签：评分：6.6/10
+   evidence：检索回退候选
+7. [Feature Space Novelty Detection for Open-Set Recognition of Root-Pathogen Volatiles with an Electronic Nose](/202612/05/2611.36512v1-feature-space-novelty-detection-for-open-set-recognition-of-root-pathogen-volatiles-with-an-electronic-nose)  
+   标签：评分：6.6/10
+   evidence：检索回退候选
+8. [What Survives Composition? A Survey of Hyperbolic Neural Networks, Dynamics, and Evidence](/202612/05/2611.36639v1-what-survives-composition-a-survey-of-hyperbolic-neural-networks-dynamics-and-evidence)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+9. [Classical free Brownian motion from the finite free heat flow](/202612/05/2611.36844v1-classical-free-brownian-motion-from-the-finite-free-heat-flow)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+10. [Events as Roots: Error-Controlled Continuous-Time Event Simulation in Gaussian Driving Scenes](/202612/05/2611.37103v1-events-as-roots-error-controlled-continuous-time-event-simulation-in-gaussian-driving-scenes)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+11. [Non-PORC ideal counting in two-generator free nilpotent Lie rings](/202612/05/2611.37339v1-non-porc-ideal-counting-in-two-generator-free-nilpotent-lie-rings)  
+   标签：评分：6.4/10
    evidence：检索回退候选
 
 
