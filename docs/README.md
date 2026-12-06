@@ -6,8 +6,8 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-05
-- 运行时间：2026-12-05 09:56:30 UTC+8
+- 最新运行日期：2026-12-06
+- 运行时间：2026-12-06 09:23:05 UTC+8
 - 运行状态：成功
 - 本次总论文数：11
 - 精读区：0
@@ -15,46 +15,46 @@
 
 ### 今日简报（AI）
 - 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《ScaleTok: How Should Latent Token Budgets Scale for Diffusion Transformers?》（7.8/10）, 《Not All E-Graph Cycles Are Equal: Identifying Removable Cycles for Extraction》（6.8/10）, 《Finite Fourier transform of doubly singular binary quintic forms》（6.8/10）
+- 速读：《Cyclotomic Resonances and Generic Non-D-finiteness of the Three-Dimensional Ising Model》（6.8/10）, 《Rudin's Conjecture on Squares in Arithmetic Progressions from the abc Conjecture》（6.8/10）, 《Semantic Network Management: What Standardized APIs Leave Unsaid, and What It Costs AI Agents》（6.8/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/05/README](/202612/05/README)
+- 详情：[/202612/06/README](/202612/06/README)
 
 ### 精读区论文标签
 - 本次无精读推荐。
 
 ### 速读区论文标签
-1. [ScaleTok: How Should Latent Token Budgets Scale for Diffusion Transformers?](/202612/05/2612.06314v1-scaletok-how-should-latent-token-budgets-scale-for-diffusion-transformers)  
-   标签：评分：7.8/10
-   evidence：检索回退候选
-2. [Not All E-Graph Cycles Are Equal: Identifying Removable Cycles for Extraction](/202612/05/2612.04180v1-not-all-e-graph-cycles-are-equal-identifying-removable-cycles-for-extraction)  
+1. [Cyclotomic Resonances and Generic Non-D-finiteness of the Three-Dimensional Ising Model](/202612/06/2611.37518v1-cyclotomic-resonances-and-generic-non-d-finiteness-of-the-three-dimensional-ising-model)  
    标签：评分：6.8/10
    evidence：检索回退候选
-3. [Finite Fourier transform of doubly singular binary quintic forms](/202612/05/2612.04934v1-finite-fourier-transform-of-doubly-singular-binary-quintic-forms)  
+2. [Rudin's Conjecture on Squares in Arithmetic Progressions from the abc Conjecture](/202612/06/2611.37753v1-rudins-conjecture-on-squares-in-arithmetic-progressions-from-the-abc-conjecture)  
    标签：评分：6.8/10
    evidence：检索回退候选
-4. [Uniform operator formulas for bases of extended Catalan and Shi arrangements](/202612/05/2612.05676v1-uniform-operator-formulas-for-bases-of-extended-catalan-and-shi-arrangements)  
+3. [Semantic Network Management: What Standardized APIs Leave Unsaid, and What It Costs AI Agents](/202612/06/2611.37761v1-semantic-network-management-what-standardized-apis-leave-unsaid-and-what-it-costs-ai-agents)  
    标签：评分：6.8/10
    evidence：检索回退候选
-5. [SEARS: Semantic Expert Allocation with Retention-guided Synthesis for Multimodal Continual Instruction Tuning](/202612/05/2611.36074v1-sears-semantic-expert-allocation-with-retention-guided-synthesis-for-multimodal-continual-instruction-tuning)  
+4. [On the inverse Galois problem for domination polynomials](/202612/06/2611.37797v1-on-the-inverse-galois-problem-for-domination-polynomials)  
    标签：评分：6.7/10
    evidence：检索回退候选
-6. [Non-compact continuum limit of a $\mathbb{Z}_2$-staggered integrable spin-1 chain: $\ceff=3$ and a black-hole spectrum at frozen level](/202612/05/2611.36439v1-non-compact-continuum-limit-of-a-mathbbz2-staggered-integrable-spin-1-chain-ceff3-and-a-black-hole-spectrum-at-frozen-level)  
+5. [Localisation/delocalisation of random height functions on (random) trees](/202612/06/2611.37939v1-localisationdelocalisation-of-random-height-functions-on-random-trees)  
    标签：评分：6.6/10
    evidence：检索回退候选
-7. [Feature Space Novelty Detection for Open-Set Recognition of Root-Pathogen Volatiles with an Electronic Nose](/202612/05/2611.36512v1-feature-space-novelty-detection-for-open-set-recognition-of-root-pathogen-volatiles-with-an-electronic-nose)  
+6. [Seen but Not Connected: Recovering Vessel Trees Below the Threshold](/202612/06/2611.38115v1-seen-but-not-connected-recovering-vessel-trees-below-the-threshold)  
    标签：评分：6.6/10
    evidence：检索回退候选
-8. [What Survives Composition? A Survey of Hyperbolic Neural Networks, Dynamics, and Evidence](/202612/05/2611.36639v1-what-survives-composition-a-survey-of-hyperbolic-neural-networks-dynamics-and-evidence)  
+7. [Linear bounds and restricted moments in Waring's problem](/202612/06/2611.38306v1-linear-bounds-and-restricted-moments-in-warings-problem)  
    标签：评分：6.5/10
    evidence：检索回退候选
-9. [Classical free Brownian motion from the finite free heat flow](/202612/05/2611.36844v1-classical-free-brownian-motion-from-the-finite-free-heat-flow)  
+8. [GC-Motion: Streaming Text-to-Motion with Granularity-Aware Conditioning and Contact-Guided Decoding](/202612/06/2611.38624v1-gc-motion-streaming-text-to-motion-with-granularity-aware-conditioning-and-contact-guided-decoding)  
    标签：评分：6.5/10
    evidence：检索回退候选
-10. [Events as Roots: Error-Controlled Continuous-Time Event Simulation in Gaussian Driving Scenes](/202612/05/2611.37103v1-events-as-roots-error-controlled-continuous-time-event-simulation-in-gaussian-driving-scenes)  
+9. [ROOTS: A passive approach to Growing Neural Networks](/202612/06/2611.39137v1-roots-a-passive-approach-to-growing-neural-networks)  
    标签：评分：6.4/10
    evidence：检索回退候选
-11. [Non-PORC ideal counting in two-generator free nilpotent Lie rings](/202612/05/2611.37339v1-non-porc-ideal-counting-in-two-generator-free-nilpotent-lie-rings)  
+10. [Safety-Performance Frontiers in Data-Driven Monopoly Pricing](/202612/06/2611.39892v1-safety-performance-frontiers-in-data-driven-monopoly-pricing)  
    标签：评分：6.4/10
+   evidence：检索回退候选
+11. [Positive expansivity of weighted forward shifts on rooted directed trees](/202612/06/2611.40038v1-positive-expansivity-of-weighted-forward-shifts-on-rooted-directed-trees)  
+   标签：评分：6.3/10
    evidence：检索回退候选
 
 
