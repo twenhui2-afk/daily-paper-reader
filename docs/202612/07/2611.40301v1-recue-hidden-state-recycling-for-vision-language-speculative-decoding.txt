@@ -1,0 +1,3570 @@
+ReCue: Hidden-State Recycling for
+Vision-Language Speculative Decoding
+Ziyang Ma1,†, Zihong Zhang2,†, Lefei Zhang1,∗, Baoyuan Qi3, Zuchao Li2,∗
+1School of Computer Science, Wuhan University, Wuhan, China
+2School of Artificial Intelligence, Wuhan University, Wuhan, China
+3Xiaomi, Beijing, China
+{maziyang, zhangzihong, zhanglefei, zcli-charlie}@whu.edu.cn
+qibaoyuan@xiaomi.com
+A man is reading in the
+sunlit corridor.
+A motorbike is parked by
+the
+corner café.
+A green bus passes the
+bus stop.
+A bicycle is parked by
+the stone railing.
+A ladder leans against the
+bookshelves.
+The doormen are waiting
+atthe hotel entrance.
+Reuse
+Current shot
+𝒉𝟔
+𝒉𝟓
+𝒉𝟏
+𝒉𝟐
+ReCue
+(Hidden-state matching)
+𝒉𝟑
+𝒉𝟒
+Text to continue
+Video context
+the
+A pale green van
+is parked beside
+hotel entrance.
+(Root)
+Draft
+video
+prefix
+embed
+Z
+Cosine Sim
+match
+Case
+the hotel entrance .
+A pale green van is parked beside
+4 tokens accepted
+ in one forward !
+Visual–text history
+𝒉𝟏
+𝒉𝟐
+𝒉𝟑
+𝒉𝟒
+𝒉𝟓
+Matched history
+𝒉𝟔
+Figure 1. Hidden-state recycling in ReCue. Visual inputs sharing the root token “the” can require different successors. The current visually
+conditioned state retrieves and ranks cached candidates for parallel verification. The video and accepted continuation are both illustrative.
+Abstract
+Autoregressive decoding remains a bottleneck for vision-language
+models. Speculative decoding reduces this cost through parallel
+verification, but text-matched reuse can preserve successor rank-
+ings that are incompatible with the current visual input. We in-
+troduce ReCue, which brings the target model’s visual awareness
+into cache-based draft-tree construction by recycling visually con-
+ditioned hidden states. A residual predictor or a same-root histor-
+ical transition estimates the state after the draft root. The frozen
+target language head reranks a compact pool of current and re-
+trieved candidates in this state, guiding continuation retrieval and
+tree expansion under a fixed node budget. Across three vision-
+language models, ReCue achieves pooled decode speedups of
+2.68–3.05× on images and 2.37–2.57× on video over autoregres-
+sive decoding, with gains also demonstrated in SGLang. Code:
+https://github.com/whucs21Mzy/ReCue.
+†Equal contribution.
+*Corresponding authors.
+1
+Introduction
+Vision-language models (VLMs) have demonstrated strong
+capabilities across diverse visual understanding and gen-
+eration tasks. However, their autoregressive decoding re-
+mains a major source of inference latency, particularly when
+producing detailed descriptions and long-form responses.
+Speculative decoding (SD) [17] alleviates this bottleneck by
+verifying multiple drafted tokens in parallel. Among existing
+approaches, prediction recycling offers an attractive alter-
+native to individual draft models by reusing target-model
+predictions and text continuations from previous computa-
+tion. Methods such as Token Recycling [27], RACER [39],
+RECAP [41], and LogitSpec [23] exploit different forms of
+cached predictions, contextual retrieval, and lookahead to
+construct draft candidates with limited additional computa-
+tion.
+However, reusing predictions based on textual matches
+does not necessarily preserve their compatibility with the
+1
+arXiv:2611.40301v1  [cs.CV]  30 Nov 2026
+
+
+current visual context. Unlike text-only generation, the con-
+tinuation of a VLM depends jointly on textual context and
+visual evidence. As illustrated in Fig. 1, the same text token
+may admit substantially different successors depending on
+the visual content being described. Although cached pre-
+dictions may have been obtained from visually conditioned
+model computations, their original rankings reflect the con-
+texts in which they were generated. The prefix “The car is”
+can lead to different color descriptions across images, yet
+text-indexed caches may return identical successor orders.
+Reusing textual matches without adapting them to the cur-
+rent visual input can prioritize incompatible continuations.
+This limitation is particularly consequential for tree-based
+speculative decoding: under a fixed verification budget, se-
+lecting an incorrect early successor not only wastes a draft
+node but also prevents the acceptance of potentially correct
+continuations deeper along that branch.
+This observation motivates a central question: Can we
+reuse the visual understanding already available in the tar-
+get VLM to guide speculative draft construction? Existing
+vision-language speculative decoding methods have explored
+incorporating visual information into learned drafters, for
+example through compressed visual features or target-model
+hidden states [15, 36]. We explore a complementary direc-
+tion: rather than learning a separate autoregressive drafter,
+we leverage the target model’s existing visually conditioned
+representations to adapt reusable predictions to the current
+multimodal context. Specifically, while the target’s current
+hidden state determines the next token, predicting its suc-
+cessors requires a representation of the state after that token.
+Estimating this post-root state offers a lightweight way to
+recover visually conditioned successor preferences without
+an additional full target-model forward pass.
+To this end, we propose ReCue, which recycles visually
+conditioned hidden states to incorporate visual awareness
+into draft construction. ReCue estimates the post-root hid-
+den state using either a compatible transition recycled from
+the request history or a small residual predictor. The target
+model’s frozen language head then reranks a compact pool
+of current and cached successor candidates under this esti-
+mated state. Crucially, these visually conditioned candidate
+rankings do not merely determine the next drafted tokens:
+they also guide contextual continuation retrieval and fixed-
+budget draft-tree expansion. In this way, ReCue combines
+the efficiency of historical prediction reuse with the ability
+to adapt draft construction to the current visual input.
+Across Qwen2.5-VL-7B, Qwen3-VL-8B, and LLaVA-
+NeXT Vicuna-7B, ReCue reaches pooled decode speedups
+of 2.68–3.05× on images and 2.37–2.57× on video over
+autoregressive decoding, while also demonstrating practical
+acceleration in SGLang. Ablations validate the contributions
+of state recycling and contextual tree expansion. Further-
+more, controlled visual changes, region-level interventions,
+and image-swap analyses provide evidence that visual infor-
+mation influences successor ranking and the resulting draft
+acceptance.
+2
+Related Work
+2.1
+Speculative Decoding and Draft Reuse
+Speculative decoding reduces sequential target calls through
+parallel verification [5, 17]. Medusa [4] uses multiple predic-
+tion heads; EAGLE-2 [20] adapts draft trees, and EAGLE-
+3 [21] fuses target features across layers. DFlash [6] and
+DSpark [8] use diffusion and semi-autoregressive block draft-
+ing.
+SSSD [29] combines CPU-based n-gram retrieval with
+hardware-aware speculation. Token Recycling [27] updates
+a token-adjacency cache. RACER [39] combines contextual
+retrieval with copy-logit expansion, reusing logits following
+the latest occurrence of the same token to propose successors.
+LogitSpec [23] extends retrieval queries through next-next-
+token speculation.
+2.2
+Visual Conditioning and Video Acceleration
+For VLMs, effective draft construction can benefit from vi-
+sual conditioning. ViSpec [15] compresses visual tokens
+and conditions text on a global image feature. HiViS [36]
+passes visual information through target hidden states at text
+positions. DREAM [11] uses target-feature cross-attention;
+DREAM-S [24] searches draft architectures and target in-
+teractions. RECAP [41] fuses request-local and persistent
+prediction memories by specificity and entropy.
+Long visual sequences further increase drafting cost.
+SpecVLM [14] uses verifier-guided video-token pruning;
+ParallelVLM [16] overlaps prefill, drafting, and verifica-
+tion. HIPPO [28] preserves tokens using global, temporal,
+and spatial signals and overlaps drafting with verification.
+ReCue performs drafting by ranking current and retrieved
+candidates through the frozen language head in a visually
+conditioned post-root state. This ranking guides retrieval
+and tree expansion under a fixed node budget.
+3
+Preliminaries
+3.1
+Speculative Decoding
+Speculative decoding [5, 17] pairs inexpensive drafting with
+parallel target scoring. At round t, given visual input I
+and the text prefix Pt (the prompt and accepted output), a
+drafter samples a continuation ey1:γ. The draft distribution
+di and target distribution pi at position i share the context
+(I, Pt, ey<i). The target computes all pi in one pass, and
+verification processes the proposals in prefix order. For eyi ∼
+di, the acceptance probability and the correction distribution
+2
+
+
+0
+5
+9
+00
+10
+20
+30
+39
+0
+5
+9
+Frozen
+ReCue
+0
+50
+100
+40%
+100%
+00
+10
+20
+30
+39
+Frozen
+ReCue
+40%
+80%
+0
+50
+100
+Original
+Blur target
+Blur other
+100%
+80%
+23.5%
+38.5%
+100%
+79.75%
+a
+OCR digit edit
+b
+Digit coverage
+c
+Blur control
+Read the red-series value
+Image crop
+After prefix ‘1’
+Original
+Edited
+0
+9
+Same image
+Only the boxed digit changes
+Qwen2.5-VL
+Frozen
+ReCue
+Qwen3-VL
+Template instance (all 40)
+Top-4 coverage (%)
+400/model
+Top-4 coverage (%)
+Same blur · matched area
+Covered
+Miss
+Qwen2.5
+Qwen3
+Figure 2. An OCR test of visual grounding. (a) Editing 10000 to 19000 changes the next digit after prefix 1 from 0 to 9. (b) Top-4 digit
+coverage across all 400 cases per model: filled cells indicate hits; bars show overall coverage. Frozen reuses the first image’s ranking. (c)
+Coverage of the original digit on the same cases after blurring the target or another digit with matched area and strength. Whiskers show
+95% template-bootstrap intervals. The prefix, source, and candidate pool are fixed within each template.
+are
+Pr(accept | eyi) = min
+
+1, pi(eyi)
+di(eyi)
+
+,
+prej
+i (v) =
+[pi(v) −di(v)]+
+P
+u[pi(u) −di(u)]+
+,
+(1)
+where [z]+ = max(z, 0). At the first rejection, the verifier
+draws a correction from prej
+i
+and discards the remaining draft
+tokens. If all γ proposals pass, it draws a bonus token from
+the target after the accepted draft. The resulting sequence
+follows the target distribution.
+3.2
+Greedy Tree Verification
+For greedy generation, verification follows the target argmax
+at each position. ReCue verifies alternative continuations in
+one pass by packing them into a tree with shared prefixes [4],
+rooted at the known next token rt = arg maxv p(v | I, Pt).
+Let n0 be the root node, Kt the cached prefix positions, and
+Anc+(n) the positions of node n and its ancestors. The
+attention mask and depth-based positions are
+Mt(n, u) =
+(
+0,
+u ∈Kt ∪Anc+(n),
+−∞,
+otherwise,
+pos(n) = pos(n0) + depth(n),
+(2)
+This gives each node the context it would receive if its branch
+were decoded separately. Write B(n) for the token sequence
+from the root through n, τ(n) for its last token, and Πt for
+root-starting paths truncated at EOS. The target prediction
+after n and the longest matching path are
+gt(n) = arg max
+v
+p(v | I, Pt, B(n)),
+π⋆
+t = arg max
+π∈Πt
+|π|,
+s.t.
+τ(nj) = gt(nj−1),
+j = 1, . . . , L,
+(3)
+where π = (n0, . . . , nL). The accepted path includes the
+root and advances the prefix and KV cache. Its final node’s
+prediction supplies the next root if generation continues. The
+same pass also produces hidden states and successor logits
+at every draft node for reuse in Sec. 4.
+4
+Method
+4.1
+Overview
+Motivation. Prediction recycling accelerates speculative
+decoding by reusing cached target-model predictions and
+text continuations. However, textual matching alone cannot
+guarantee that retrieved predictions remain compatible with
+the current visual context. Given a visual input I, text prefix
+Pt, and target-selected root token rt, drafting its successors
+requires approximating p(v | I, Pt, rt). Even with identical
+text and root tokens, different visual inputs may induce differ-
+ent successor distributions. As illustrated in Fig. 2, changing
+a single visual detail can alter the preferred successor without
+changing the textual context. Such mismatches can directly
+affect drafting efficiency. Under a fixed verification budget,
+incorrectly prioritized early successors occupy tree capacity
+and prevent potentially valid deeper continuations from be-
+ing explored. Therefore, effective multimodal draft construc-
+tion requires not only retrieving reusable predictions, but
+also adapting their priorities to the current visual input. Key
+insight. The target VLM already encodes visual information
+in its hidden states. Rather than introducing a separate vision-
+aware drafter, we leverage these existing representations to
+recontextualize cached predictions. Specifically, while the
+current target state qt = h(I, Pt) predicts the root token rt,
+evaluating its successors requires estimating the post-root
+state h(I, Pt, rt). This allows the target’s frozen language
+head to reassess historical candidates under the current visual
+context without an additional full target-model forward pass.
+3
+
+
+1
+Visual-conditioned state
+Verified prefix
+… truck is carrying
+Describe the scene …
+Target VLM
+hidden q
+r = some
+MLP
+Residual · 1.2M
++
+same-root: q + Δ
+z
+or
+2
+Copy logits
+LM-head
+logits Wz
+Hidden proposal
+sugar
+Root Copy row
+1
+2
+3
+4
+5
+6
+7
+8
+Candidate pool ≤256
+Top-128(Wq) ∪Csource
+rank fusion; ≤4
++ local rank if present
+3
+Drafting
+64-node tree · illustrative partial view
+A · Hidden + Copy
+(partial)
+some
+sugar
+hay
+wood
+rice
+straw
+bags
+cane
+Query key: some + sugar
+B · Expanded tree
+(partial)
+some
+sugar
+hay
+wood
+rice
+straw
+bags
+cane
+crystals
+bundles
+bags
+on
+Draft: some →sugar →cane →bundles
+Request text index
+existing record
+… the truck held
+some sugar
+cane
+bundles
+…
+some + sugar
+lookup
+C · Verify and update
+one target forward pass
+Target VLM
+accept
+all nodes
+Accepted path
+4 tokens
+some
+sugar
+cane
+bundles
+Refresh Copy
+rows + Δ
+next round
+verify
+Append accepted text
+some sugar cane bundles
+root
+some
+hidden
+sugar
+Copy logit
+cane
+n-gram
+bundles
+Hidden proposal
+Copy logit
+n-gram
+Selected
+Inserted
+Frozen
+Learned
+query seeds
+Copy edges
+Copy row →drafting
+Figure 3. ReCue overview. A residual predictor or a recycled same-root transition constructs a proposal state from the current visually
+conditioned state. The frozen language head ranks a compact candidate pool, and selected successors seed a tree expanded by cached
+predictions and retrieved text. Target verification accepts a path and refreshes the prediction and transition memories.
+Framework. Building on this insight, ReCue propagates vi-
+sual information into draft construction through three stages
+(Fig. 3). First, hidden-state recycling estimates the post-root
+representation using either a compatible historical transition
+or a lightweight residual predictor. Second, visually condi-
+tioned candidate reranking uses the frozen language head to
+reorder current and historical successor candidates. Third,
+contextual draft-tree construction uses these candidates to
+guide continuation retrieval and prediction-cache expansion
+within a fixed verification budget. The verified target pre-
+dictions and hidden states are then recycled for subsequent
+decoding rounds.
+4.2
+Hidden-State Recycling
+ReCue estimates the post-root state by applying a historical
+state transition to the current visually conditioned state qt,
+rather than copying a historical hidden state. A request-local
+history Ht stores records of previously verified tokens uj,
+their pre-token states h−
+j , state increments ∆j = h+
+j −h−
+j ,
+and successor candidate lists Cj. A fixed prediction bank
+B(rt) provides additional sources indexed by the root token.
+We select a source jt from these memories, prioritizing exact-
+root matches and then state and token-embedding similarity.
+A local transition is reused only when its token matches
+rt; otherwise, a lightweight residual predictor estimates the
+increment from qt and the root embedding E(rt):
+xt = [ρ(qt); ρ(E(rt))],
+bzt = qt + B SiLU(Axt + a) + b,
+zt =
+(
+qt + ∆jt,
+jt ∈Ht, ujt = rt,
+bzt,
+otherwise,
+(4)
+Here ρ denotes root-mean-square normalization. For tar-
+get hidden dimension d and predictor bottleneck width k,
+A ∈Rk×2d and B ∈Rd×k are the learned down- and
+up-projection matrices, with biases a ∈Rk and b ∈Rd,
+respectively. Both branches estimate the post-root state from
+the current qt without an additional target-backbone forward
+pass.
+The transition history is updated after each verification
+pass using target-computed hidden states, including those
+from rejected branches. Each state increment is measured
+relative to its parent state, using qt for the root.
+Residual predictor training. We train the 1.2M-parameter
+predictor on target-generated trajectories from 384 images
+per target, keeping the target VLM frozen. Its objective
+equally weights next-token cross-entropy and distribution
+matching to the target’s true post-root state. Training sup-
+ports and calibration details are provided in Appendix B.
+4.3
+Visually Conditioned Candidate Reranking
+ReCue uses the estimated state zt to reassess a compact set
+of successor candidates. Let W be the frozen target language
+head. We combine candidates from the already available root
+logits Wqt with those of the selected historical source, and
+score them using zt:
+Vt = Top128(Wqt) ∪Cjt,
+ℓt(v) = (Wzt)v,
+v ∈Vt.
+(5)
+The pool contains at most 256 distinct tokens; Cjt = ∅if no
+source is available. Only the corresponding rows of W are
+needed for post-root scoring. We rank candidates by ℓt and,
+for a local historical source, fuse this ranking with its cached
+successor ranks using equal-weight reciprocal-rank fusion.
+For bank sources, we use the state-based ranking alone.
+4
+
+
+The top-ranked candidates update the root’s cached top-
+eight successor list, or Copy row, yielding Ut. Up to four
+proposals are inserted; when the row is target-generated,
+its original top-one prediction is preserved. This updated
+row guides drafting, while the original row is restored for
+verification.
+4.4
+Contextual Draft-Tree Construction
+The updated root row Ut guides two complementary sources
+of draft paths. First, a request-local text index retrieves
+continuations from the prompt and accepted output, using or-
+dinary suffix matching and one-token-shifted queries seeded
+by the proposed successors [23]. Second, cached Copy
+rows provide additional successor predictions, using parent–
+current token pairs at deeper nodes when available. Retrieved
+paths are merged by shared prefixes, and remaining nodes
+are added by best-first Copy expansion using cached ranks
+and previously verified logits. We construct a tree of at most
+N = 64 nodes, including the root, and verify it in a single
+target-model forward pass (Sec. 3.2).
+After verification, target predictions refresh the Copy rows,
+accepted tokens update the text index, and the last accepted
+node provides qt+1 and rt+1 for the next round.
+5
+Experiments
+5.1
+Experimental Setup
+We evaluate Qwen2.5-VL-7B-Instruct [3], Qwen3-VL-8B-
+Instruct [2], and LLaVA-NeXT Vicuna-7B [22]. Image
+evaluation uses 100 requests per benchmark from MM-
+Vet [37], TextVQA [32], ScienceQA [26], CharXiv [34],
+and MMMU-Pro [38]. Video evaluation uses two disjoint
+sets of 114 and 157 requests drawn from VideoDetailCap-
+tion [25], MVBench [18], Video-MME [9], MLVU [40], and
+LongVideoBench [35]. Qwen models process up to 32 video
+frames, while LLaVA-NeXT uses four-frame storyboards.
+All methods use paired inputs and target checkpoints,
+BF16 precision, batch size one, and greedy decoding on
+NVIDIA A40 GPUs. Generation stops at EOS or a maxi-
+mum of 1,024 new tokens, subject to KV-cache capacity. We
+report mean accepted tokens (MAT) as P
+i gi/ P
+i ri, where
+gi counts emitted tokens including roots and ri counts target
+verification rounds for request i. MAT measures how many
+tokens generation advances per verification round. Speedup
+uses pooled decode throughput relative to paired autoregres-
+sive (AR) decoding.
+5.2
+Baselines
+We compare ReCue against model-free prediction-recycling
+methods and learned drafters.
+Model-free baselines in-
+clude Token Recycling [27], RACER [39], and RECAP [41],
+which progressively extend cached prediction reuse with
+continuation retrieval and persistent memories. All use a
+maximum of 64 draft-tree nodes.
+Sequential-drafter baselines include EAGLE-2/3 [20, 21],
+ViSpec [15], HiViS [36], Medusa [4], DREAM/DREAM-
+S [11, 24], and Qwen3-VL-compatible DFlash, DFlash2,
+DSpark, and JetSpec variants [6, 8, 10, 13, 33]. We addi-
+tionally evaluate video-specific methods SpecVLM [14] and
+ParallelVLM [16]. We use available compatible checkpoints
+or implementations; model-specific configurations are de-
+tailed in the supplementary material. ReCue keeps the target
+frozen and trains only a 1.2M-parameter residual head.
+5.3
+Main Results
+Image decoding.
+Table 1 compares ReCue with repre-
+sentative prediction-recycling methods and learned drafters
+across three VLMs and five image benchmarks. ReCue
+achieves the highest pooled speedup on all three targets,
+reaching 3.05×, 2.68×, and 2.84× relative to autoregressive
+decoding. These results demonstrate consistent decoding
+gains across different target architectures and visual under-
+standing tasks.
+Prediction-recycling baselines. RACER combines cached
+predictions with exact text-continuation retrieval, while RE-
+CAP further exploits request-local and persistent prediction
+memories. Although their cached predictions originate from
+target-model computations, the retrieved successor rankings
+are not explicitly adapted to the current visual context. Re-
+Cue instead estimates a visually conditioned post-root state
+and uses the frozen target language head to rerank reusable
+candidates. These candidates subsequently guide contextual
+retrieval and Copy-based tree expansion. Compared with
+RECAP, ReCue improves pooled MAT by 8.6–19.4% and
+speedup by 8.9–18.8% across the three targets. The simul-
+taneous gains in acceptance length and throughput suggest
+that recontextualizing historical predictions, together with
+improved tree construction, enables more effective use of
+the fixed verification budget.
+Sequence-conditioned drafters and drafting efficiency.
+Sequence-conditioned approaches such as EAGLE-3 and
+HiViS exploit target representations to predict future to-
+kens, with HiViS additionally conveying visual information
+through target hidden states. In contrast, ReCue directly
+reuses target predictions and employs only a lightweight
+1.2M-parameter residual head, evaluated once per decod-
+ing round, to estimate the post-root state. The frozen lan-
+guage head then scores a compact candidate pool, avoiding
+a separate autoregressive drafting model. This design offers
+a favorable trade-off between draft quality and computa-
+tional overhead. For example, on Qwen3-VL-8B, EAGLE-3
+achieves higher pooled MAT than ReCue (3.43 vs. 3.29), yet
+ReCue attains greater speedup (2.68× vs. 2.35×). A similar
+pattern appears against HiViS on LLaVA-NeXT (4.23 vs.
+3.81 MAT; 2.65× vs. 2.84× speedup), and is also observed
+in our video and SGLang evaluations. These results high-
+light the practical advantage of lightweight drafting: longer
+5
+
+
+Table 1. Image-conditioned generation under natural EOS. Speedup is relative to paired AR decode throughput. Pooled combines the five
+datasets in this table. Bold marks the best reported value within each model.
+MM-Vet
+TextVQA
+ScienceQA
+CharXiv
+MMMU-Pro
+Pooled
+Method
+MAT
+Speedup
+MAT
+Speedup
+MAT
+Speedup
+MAT
+Speedup
+MAT
+Speedup
+MAT
+Speedup
+Qwen2.5-VL-7B
+Draft-model baselines
+EAGLE-2
+3.59
+1.88×
+3.39
+1.67×
+3.58
+1.91×
+3.82
+1.93×
+3.87
+2.05×
+3.73
+1.96×
+Medusa
+1.83
+1.36×
+1.77
+1.26×
+1.84
+1.33×
+1.88
+1.36×
+1.93
+1.43×
+1.89
+1.39×
+ViSpec
+3.33
+2.00×
+3.21
+1.85×
+3.48
+2.04×
+3.44
+2.00×
+3.49
+2.08×
+3.44
+2.04×
+HiViS
+3.60
+2.17×
+3.48
+2.06×
+3.83
+2.33×
+3.74
+2.24×
+3.81
+2.33×
+3.75
+2.28×
+EAGLE-3
+2.70
+1.82×
+3.17
+2.11×
+2.85
+1.98×
+2.87
+1.94×
+2.22
+1.56×
+2.48
+1.72×
+Model-free baselines
+Token Recycling
+2.45
+2.20×
+2.20
+1.94×
+2.52
+2.24×
+2.40
+2.14×
+2.78
+2.52×
+2.60
+2.34×
+RACER
+2.37
+2.10×
+1.98
+1.73×
+2.53
+2.25×
+2.65
+2.34×
+2.92
+2.62×
+2.65
+2.36×
+RECAP
+2.75
+2.36×
+2.36
+2.00×
+3.01
+2.49×
+3.14
+2.66×
+3.55
+3.08×
+3.16
+2.71×
+ReCue (1.2M head)
+3.08
+2.63×
+2.81
+2.38×
+3.20
+2.77×
+3.65
+3.13×
+3.94
+3.43×
+3.53
+3.05×
+Qwen3-VL-8B
+Draft-model baselines
+DSpark
+2.80
+2.22×
+2.79
+2.21×
+2.62
+2.14×
+3.87
+3.09×
+2.84
+2.27×
+3.03
+2.42×
+JetSpec
+2.56
+2.11×
+2.55
+2.10×
+2.53
+2.01×
+3.45
+2.85×
+2.56
+2.12×
+2.75
+2.26×
+DFlash2
+2.83
+2.12×
+2.87
+2.17×
+2.78
+2.16×
+3.88
+2.95×
+2.86
+2.20×
+3.07
+2.34×
+DFlash
+2.57
+2.13×
+2.57
+2.13×
+2.53
+2.12×
+3.46
+2.87×
+2.58
+2.14×
+2.76
+2.29×
+EAGLE-3
+3.28
+2.25×
+3.00
+2.04×
+3.49
+2.43×
+3.77
+2.58×
+3.36
+2.30×
+3.43
+2.35×
+Model-free baselines
+Token Recycling
+2.38
+1.98×
+2.29
+1.92×
+2.41
+2.02×
+2.74
+2.31×
+2.55
+2.15×
+2.54
+2.13×
+RACER
+2.38
+1.96×
+2.15
+1.79×
+2.41
+1.97×
+2.89
+2.41×
+2.68
+2.24×
+2.61
+2.17×
+RECAP
+2.68
+2.15×
+2.54
+2.06×
+2.86
+2.31×
+3.42
+2.78×
+3.10
+2.52×
+3.03
+2.46×
+ReCue (1.2M head)
+2.99
+2.41×
+2.81
+2.27×
+3.03
+2.49×
+3.76
+3.07×
+3.30
+2.70×
+3.29
+2.68×
+LLaVA-NeXT Vicuna-7B
+Draft-model baselines
+DREAM-S
+2.69
+1.48×
+2.06
+1.11×
+2.80
+1.55×
+2.44
+1.32×
+2.51
+1.36×
+2.53
+1.38×
+DREAM
+2.79
+1.49×
+2.37
+1.28×
+2.99
+1.62×
+2.73
+1.46×
+2.62
+1.40×
+2.71
+1.45×
+EAGLE-2
+3.12
+1.85×
+3.45
+2.01×
+2.88
+1.71×
+2.65
+1.55×
+2.29
+1.36×
+2.69
+1.59×
+HiViS
+4.14
+2.61×
+4.02
+2.48×
+4.21
+2.65×
+4.23
+2.64×
+4.37
+2.74×
+4.23
+2.65×
+ViSpec
+4.03
+2.51×
+4.00
+2.42×
+3.98
+2.44×
+4.13
+2.53×
+4.15
+2.55×
+4.08
+2.51×
+Model-free baselines
+Token Recycling
+2.46
+1.88×
+2.44
+1.86×
+2.54
+1.95×
+2.63
+2.01×
+2.77
+2.14×
+2.61
+2.00×
+RACER
+2.44
+1.86×
+2.39
+1.82×
+2.71
+2.07×
+2.74
+2.10×
+3.22
+2.48×
+2.77
+2.12×
+RECAP
+2.85
+2.12×
+2.28
+1.70×
+3.12
+2.32×
+3.33
+2.49×
+3.76
+2.83×
+3.19
+2.39×
+ReCue (1.2M head)
+3.18
+2.36×
+3.30
+2.45×
+3.36
+2.52×
+3.84
+2.87×
+4.80
+3.62×
+3.81
+2.84×
+accepted sequences do not necessarily translate into faster
+decoding when draft-generation costs are considered.
+Task-dependent differences. The improvements are not
+uniform across all benchmarks. On Qwen3-VL CharXiv,
+DSpark slightly outperforms ReCue (3.09× vs. 3.07×),
+while HiViS achieves higher throughput on LLaVA-NeXT
+MM-Vet, TextVQA, and ScienceQA. These cases indicate
+that learned drafters can retain advantages on particular
+model–task combinations. Conversely, ReCue performs par-
+ticularly well on LLaVA-NeXT CharXiv and MMMU-Pro,
+achieving 2.87× and 3.62× speedup, respectively, compared
+with HiViS’s 2.64× and 2.74×. Overall, ReCue does not rely
+on universally longer accepted drafts, but achieves stronger
+pooled efficiency by combining context-adaptive prediction
+reuse with low-cost draft construction. We further investi-
+gate the role of visual conditioning through controlled exper-
+iments in Sec. 5.5.
+Generalization to video.
+ReCue’s residual predictor is
+calibrated exclusively on image trajectories, without video-
+specific alignment. The same state-recycling and candidate-
+reranking mechanism applies to video-conditioned gener-
+ation, where the target’s hidden states encode information
+from multiple frames. As shown in Table 2, ReCue achieves
+pooled speedups of 2.37× and 2.57× over AR on Qwen2.5-
+6
+
+
+Table 2. Video-conditioned decoding pooled across benchmarks.
+Speedup is relative to paired AR. Bold marks the best value per
+metric and target.
+Qwen2.5-VL-7B
+Method
+MAT
+Speedup
+SpecVLM
+4.81
+1.12×
+ViSpec
+2.91
+1.74×
+HiViS
+3.68
+2.22×
+ParallelVLM
+1.65
+1.26×
+RECAP
+2.83
+2.18×
+ReCue
+3.05
+2.37×
+Qwen3-VL-8B
+Method
+MAT Speedup
+ParallelVLM
+1.99
+1.14×
+EAGLE-3
+3.32
+2.40×
+Token Recycling 2.48
+2.15×
+RACER
+2.42
+2.09×
+RECAP
+2.89
+2.46×
+ReCue
+3.02
+2.57×
+Table 3. Single-request decoding in the optimized SGLang frame-
+work on Qwen3-VL-8B using A40 GPUs. Speedup is relative to
+paired autoregressive decoding under the same backend. Best re-
+sults in each column are in bold.
+Image
+Video
+Method
+MAT
+Speedup
+MAT
+Speedup
+N-gram
+1.91
+1.57×
+2.23
+1.55×
+RACER
+2.56
+1.93×
+2.65
+1.43×
+EAGLE-3
+3.33
+1.98×
+3.50
+1.81×
+ReCue
+3.20
+2.47×
+3.27
+2.14×
+VL-7B and Qwen3-VL-8B, respectively.
+On Qwen2.5-VL, ReCue outperforms SpecVLM, ViSpec,
+HiViS, ParallelVLM, and RECAP in decode throughput.
+On Qwen3-VL, it also exceeds ParallelVLM, EAGLE-3,
+Token Recycling, and RACER, while improving over the
+strongest prediction-recycling baseline, RECAP (2.57× vs.
+2.46×). These results suggest that visual-context adaptation
+through the target’s existing representations remains effec-
+tive beyond static-image generation, without requiring an
+additional video-specific drafter.
+Optimized inference with SGLang.
+We integrate ReCue
+into SGLang and evaluate it against baselines with avail-
+able SGLang implementations for Qwen3-VL-8B: N-gram,
+RACER, and EAGLE-3. Table 3 reports image and video
+generation results under the same backend and verifica-
+tion budget. ReCue achieves 2.47× and 2.14× speedup
+over autoregressive decoding, respectively. Compared with
+the strongest reported baseline in each modality, this corre-
+sponds to approximately 25% higher image throughput and
+18% higher video throughput. These results show that Re-
+Cue combines competitive MAT with low drafting overhead
+to achieve meaningful throughput gains even in an optimized
+inference backend.
+Module ablation.
+Table 4 examines the contributions of
+ReCue’s main components on Qwen3-VL-8B. State recy-
+cling and candidate reranking. Adding state recycling to
+RACER improves pooled MAT by 9.2% on images and 9.9%
+Table 4. Module ablation on Qwen3-VL-8B using A40 GPUs. En-
+tries are pooled MAT under natural EOS with a 64-node verification
+budget.
+Configuration
+Image
+Video
+RACER
+2.61
+2.42
++ State recycling
+2.85
+2.66
++ Tree expansion
+3.07
+2.75
+ReCue w/ native Copy
+2.97
+2.75
+ReCue w/ native retrieval
+3.21
+2.99
+ReCue
+3.29
+3.02
+Table 5. Isolating historical transfer and residual prediction under
+paired image-prefix replays. Entries are paired increases in emitted
+tokens per verification with 95% request-bootstrap intervals.
+Component
+Qwen2.5
+Qwen3
+LLaVA
+Historical transfer
++0.071
+[0.053, 0.091]
++0.061
+[0.051, 0.070]
++0.065
+[0.050, 0.080]
+Predictor fallback
++0.122
+[0.099, 0.148]
++0.109
+[0.096, 0.124]
++0.111
+[0.091, 0.133]
+on videos. This variant estimates the post-root state and uses
+the frozen language head to rerank cached successor candi-
+dates, while retaining RACER’s original tree construction.
+The improvements indicate that adapting historical predic-
+tions to the current target state is beneficial even without the
+proposed contextual tree expansion. Contextual draft-tree
+construction. Independently introducing the proposed tree
+expansion to RACER improves MAT by 17.4% and 13.6%
+on images and videos, respectively. This demonstrates that
+contextual Copy expansion and continuation retrieval im-
+prove the utilization of the fixed verification budget, even
+without state-based reranking. Combining both components
+in the full ReCue framework yields the highest MAT, im-
+proving over RACER by 26.0% and 24.8% across the two
+modalities.
+We further examine the two mechanisms within tree con-
+struction. Replacing contextual Copy with its native pol-
+icy reduces MAT by 9.7% on images and 8.9% on videos,
+whereas reverting to native retrieval causes smaller reduc-
+tions of 2.5% and 1.1%. These results suggest that Copy-
+based expansion contributes more substantially to the overall
+gains, while the enhanced retrieval strategy provides comple-
+mentary improvements. In full ReCue, we use the estimated
+post-root state to rerank the root’s successor candidates, and
+the updated successor list guides both Copy expansion and
+continuation retrieval.
+Ablating hidden-state estimation.
+We isolate the contri-
+butions of historical transfer and residual prediction by com-
+paring three configurations: (1) ranking candidates directly
+with the current state qt, (2) additionally reusing historical
+transitions on matched rounds, and (3) further enabling pre-
+dictor fallback on unmatched rounds. We fix the prefix, root,
+7
+
+
+Table 6. Visual evidence from retrieval to acceptance. Arrows show
+Frozen →ReCue for OCR and Historical →ReCue for real-task
+ranking. ∆A is the mean acceptance gain per round; brackets give
+paired 98.75% cluster intervals.
+Measurement
+Qwen2.5-VL
+Qwen3-VL
+Controlled OCR (400 cases / target)
+Top-4 coverage (%)
+40 →100
+40 →80
+Real-task replay (100 images / target)
+Pool recall (%)
+91.58
+91.50
+Top-4 in pool (%)
+65.56 →77.34
+64.47 →75.26
+∆A over history
++0.121
+[0.089, 0.155]
++0.121
+[0.102, 0.141]
+∆A vs. swapped image
++0.028
+[0.012, 0.045]
++0.028
+[0.016, 0.040]
+Online decoding (100 images / target)
+MAT gain vs. RACER
++34.2%
++28.8%
+MAT gain vs. RECAP
++11.0%
++7.5%
+candidate pool, and tree policy across configurations on 100
+image requests per target. As shown in Table 5, historical
+transfer improves emitted tokens per verification by 0.061–
+0.071 over current-state ranking, while predictor fallback
+provides an additional gain of 0.109–0.122. All six 95%
+request-bootstrap intervals exclude zero. Moreover, using
+the predictor alone improves throughput by 4.3–7.7% over
+current-state ranking in complete image decoding.
+5.4
+Case Study
+Figure 4 relates drafting cost to net decoding gains on
+Qwen2.5-VL-7B using A40 GPUs. In the MMMU-Pro case,
+state matching, prediction, candidate scoring, and tree con-
+struction together occupy 4.25% of decode time. Across
+the full image suite, combining state recycling with contex-
+tual tree expansion increases MAT from 2.65 to 3.53 and
+throughput from 2.36× to 3.05× AR, yielding a 29.2% net
+improvement.
+5.5
+Visual Conditioning Analysis
+We test visual grounding with a controlled OCR task
+(Fig. 2a). We change one digit in a chart legend while keep-
+ing the prompt and prefix fixed. Across 400 cases per target,
+ReCue includes the edited digit among four proposals in
+100%/80% of cases (Qwen2.5-VL/Qwen3-VL), compared
+with 40% for the frozen ranking (Fig. 2b).
+On 100 natural images per target, reranking the same can-
+didates increases acceptance by 0.121 tokens per round over
+historical ranking on both models. With online cache up-
+dates, ReCue improves MAT over RACER by 34.2%/28.8%
+and RECAP by 11.0%/7.5%. Table 6 connects coverage
+to accepted tokens; detailed controls are provided in the
+supplement.
+Stage
+Time (ms)
+Share
+State matching
+6.8
+0.33%
+Prediction head
+17.2
+0.82%
+Candidate scoring
+10.9
+0.52%
+Retrieval + tree
+53.7
+2.58%
+Verify + update
+1991.7
+95.75%
+a
+4.25%
+Drafting
+RACER + State + Tree ReCue
+0
+1
+2
+3
+Speedup over AR
+3.05×
+2.87×
+2.55×
+2.36×
+b
+Time breakdown
+Net throughput
+191 tokens · 57 rounds · five repeats
+MAT
+2.65
+2.95
+3.27
+3.53
+Figure 4. ReCue on Qwen2.5-VL-7B: (a) decode-time breakdown;
+(b) module ablation.
+6
+Conclusion
+ReCue brings the target model’s visual awareness into cache-
+based draft-tree construction. By recycling visually condi-
+tioned hidden states, it guides successor selection, contin-
+uation retrieval, and tree expansion with the current multi-
+modal context. Across three target models, ReCue achieves
+pooled decode speedups of 2.68–3.05× on images and 2.37–
+2.57× on video over autoregressive decoding, with gains
+also demonstrated in SGLang. Controlled visual interven-
+tions and image-swap replays show how current visual evi-
+dence shapes successor priorities and accepted paths.
+LLM Usage Statement
+We used GPT models for language editing, cross-checking
+experimental records, and supplementary reproducibility
+checks, including screening the predictor’s training and cali-
+bration images for overlap with evaluation inputs, repeated
+timing and statistical analysis, and sanity checks of tree
+verification, cache behavior, and agreement with greedy au-
+toregressive decoding. The authors take full responsibility
+for the manuscript and all reported results.
+References
+[1] Huda Alamri, Vincent Cartillier, Abhishek Das, Jue Wang,
+Anoop Cherian, Irfan Essa, Dhruv Batra, Tim K. Marks,
+Chiori Hori, Peter Anderson, Stefan Lee, and Devi Parikh.
+Audio visual scene-aware dialog.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 7558–7567, 2019.
+URL https:
+//openaccess.thecvf.com/content_CVPR_
+2019/html/Alamri_Audio_Visual_Scene-
+Aware_Dialog_CVPR_2019_paper.html.
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, et al. Qwen3-VL technical report. arXiv
+preprint arXiv:2511.21631, 2025. URL https://arxiv.
+org/abs/2511.21631.
+[3] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, et al. Qwen2.5-VL technical report. arXiv
+preprint arXiv:2502.13923, 2025. URL https://arxiv.
+org/abs/2502.13923.
+[4] Tianle Cai, Yuhong Li, Zhengyang Geng, Hongwu Peng, Ja-
+son D. Lee, Deming Chen, and Tri Dao. Medusa: Simple
+LLM inference acceleration framework with multiple decod-
+ing heads. In Proceedings of the 41st International Con-
+ference on Machine Learning, volume 235 of Proceedings
+8
+
+
+of Machine Learning Research, pages 5209–5235. PMLR,
+2024.
+URL https://proceedings.mlr.press/
+v235/cai24b.html.
+[5] Charlie Chen, Sebastian Borgeaud, Geoffrey Irving, Jean-
+Baptiste Lespiau, Laurent Sifre, and John Jumper.
+Ac-
+celerating large language model decoding with speculative
+sampling. arXiv preprint arXiv:2302.01318, 2023. URL
+https://arxiv.org/abs/2302.01318.
+[6] Jian Chen, Yesheng Liang, and Zhijian Liu.
+DFlash:
+Block diffusion for flash speculative decoding.
+In
+Proceedings of the 43rd International Conference on
+Machine Learning,
+volume 306,
+pages 15343–15355,
+2026.
+URL https://proceedings.mlr.press/
+v306/chen26bv.html.
+[7] Xinlei Chen, Hao Fang, Tsung-Yi Lin, Ramakrishna Vedan-
+tam, Saurabh Gupta, Piotr Dollár, and C. Lawrence Zit-
+nick. Microsoft COCO captions: Data collection and evalu-
+ation server. arXiv preprint arXiv:1504.00325, 2015. URL
+https://arxiv.org/abs/1504.00325.
+[8] Xin Cheng, Xingkai Yu, Chenze Shao, Jiashi Li, Yunfan
+Xiong, et al.
+DSpark: Confidence-scheduled speculative
+decoding with semi-autoregressive generation. arXiv preprint
+arXiv:2607.05147, 2026. URL https://arxiv.org/
+abs/2607.05147.
+[9] Chaoyou Fu, Yuhan Dai, Yongdong Luo, Lei Li, Shuhuai
+Ren, Renrui Zhang, Zihan Wang, Chenyu Zhou, Yunhang
+Shen, Mengdan Zhang, Peixian Chen, Yanwei Li, Shaohui
+Lin, Sirui Zhao, Ke Li, Tong Xu, Xiawu Zheng, Enhong
+Chen, Caifeng Shan, Ran He, and Xing Sun. Video-MME:
+The first-ever comprehensive evaluation benchmark of
+multi-modal LLMs in video analysis.
+In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 24108–24118, 2025.
+URL
+https://openaccess.thecvf.com/content/
+CVPR2025/html/Fu_Video-MME_The_First-
+Ever_Comprehensive_Evaluation_Benchmark_
+of_Multi-modal_LLMs_in_CVPR_2025_paper.
+html.
+[10] Lanxiang Hu, Zhaoxiang Feng, Yulun Wu, Haoran Yuan,
+Yujie Zhao, Yu-Yang Qian, Bojun Wang, Peng Zhao, Daxin
+Jiang, Yibo Zhu, Tajana Rosing, and Hao Zhang. Jetspec:
+Breaking the scaling ceiling of speculative decoding with
+parallel tree drafting. arXiv preprint arXiv:2606.18394, 2026.
+URL https://arxiv.org/abs/2606.18394.
+[11] Yunhai Hu, Tianhua Xia, Zining Liu, Rahul Raman, Xingyu
+Liu, Bo Bao, Eric Sather, Vithursan Thangarasa, and
+Sai Qian Zhang.
+DREAM: Drafting with refined target
+features and entropy-adaptive cross-attention fusion for
+multimodal speculative decoding. In Advances in Neural
+Information Processing Systems, volume 38, 2025.
+doi:
+10.52202/085713-5586. URL https://proceedings.
+neurips.cc/paper_files/paper/2025/
+hash/f4fa321568853648f6bac184320a5f84-
+Abstract-Conference.html.
+[12] Drew A. Hudson and Christopher D. Manning.
+GQA:
+A new dataset for real-world visual reasoning and
+compositional question answering.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 6700–6709, 2019.
+URL
+https://openaccess.thecvf.com/content_
+CVPR_2019/html/Hudson_GQA_A_New_Dataset_
+for_Real-World_Visual_Reasoning_and_
+Compositional_CVPR_2019_paper.html.
+[13] Inco AI. Dflash 2: Keep drafting parallel, August 2026. URL
+https://inco.ai/blog/dflash2/.
+[14] Yicheng Ji, Jun Zhang, Heming Xia, Jinpeng Chen, Lidan
+Shou, Gang Chen, and Huan Li.
+SpecVLM: Enhancing
+speculative decoding of video LLMs via verifier-guided to-
+ken pruning.
+In Proceedings of the 2025 Conference on
+Empirical Methods in Natural Language Processing, pages
+7205–7219. Association for Computational Linguistics, 2025.
+doi: 10.18653/v1/2025.emnlp-main.366. URL https://
+aclanthology.org/2025.emnlp-main.366/.
+[15] Jialiang Kang, Han Shu, Wenshuo Li, Yingjie Zhai,
+and Xinghao Chen.
+ViSpec:
+Accelerating vision-
+language models with vision-aware speculative decoding.
+In
+Advances
+in
+Neural
+Information
+Processing
+Sys-
+tems, volume 38, 2025.
+URL https://papers.
+neurips.cc/paper_files/paper/2025/
+hash/a7bfdee9544cea324cf183ac03c7d5c0-
+Abstract-Conference.html.
+[16] Quan Kong, Yuhao Shen, Yicheng Ji, Huan Li, and
+Cong Wang.
+ParallelVLM: Lossless video-llm ac-
+celeration with visual alignment aware parallel spec-
+ulative decoding.
+In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recog-
+nition,
+pages
+11392–11402,
+June
+2026.
+URL
+https://openaccess.thecvf.com/content/
+CVPR2026/html/Kong_ParallelVLM_Lossless_
+Video-LLM_Acceleration_with_Visual_
+Alignment_Aware_Parallel_Speculative_
+CVPR_2026_paper.html.
+[17] Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast
+inference from transformers via speculative decoding. In
+Proceedings of the 40th International Conference on
+Machine Learning, volume 202 of Proceedings of Ma-
+chine Learning Research, pages 19274–19286. PMLR,
+2023.
+URL https://proceedings.mlr.press/
+v202/leviathan23a.html.
+[18] Kunchang Li, Yali Wang, Yinan He, Yizhuo Li, Yi Wang,
+Yi Liu, Zun Wang, Jilan Xu, Guo Chen, Ping Luo, Limin
+Wang, and Yu Qiao. MVBench: A comprehensive multi-
+modal video understanding benchmark. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 22195–22206, 2024. URL https://
+openaccess.thecvf.com/content/CVPR2024/
+html/Li_MVBench_A_Comprehensive_Multi-
+modal_Video_Understanding_Benchmark_
+CVPR_2024_paper.html.
+[19] Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang.
+EAGLE: Speculative sampling requires rethinking feature
+uncertainty. In Proceedings of the 41st International Confer-
+ence on Machine Learning, volume 235 of Proceedings of
+9
+
+
+Machine Learning Research, pages 28935–28948. PMLR,
+2024.
+URL https://proceedings.mlr.press/
+v235/li24bt.html.
+[20] Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang Zhang.
+EAGLE-2: Faster inference of language models with dy-
+namic draft trees. In Proceedings of the 2024 Conference
+on Empirical Methods in Natural Language Processing,
+pages 7421–7432, 2024.
+doi: 10.18653/v1/2024.emnlp-
+main.422. URL https://aclanthology.org/2024.
+emnlp-main.422/.
+[21] Yuhui Li, Fangyun Wei, Chao Zhang, and Hongyang
+Zhang. EAGLE-3: Scaling up inference acceleration of large
+language models via training-time test. In Advances in Neural
+Information Processing Systems, volume 38, 2025.
+doi:
+10.52202/085713-4562. URL https://proceedings.
+neurips.cc/paper_files/paper/2025/
+hash/c7b5a35ea98b62512a869c19ea7b03cb-
+Abstract-Conference.html.
+[22] Haotian Liu, Chunyuan Li, Yuheng Li, Bo Li, Yuan-
+han Zhang, Sheng Shen, and Yong Jae Lee.
+LLaVA-
+NeXT: Improved reasoning, OCR, and world knowledge,
+2024. URL https://llava-vl.github.io/blog/
+2024-01-30-llava-next/.
+[23] Tianyu Liu, Qitan Lv, Hao Li, Xing Gao, Xiao Sun, and
+Xiaoyan Sun. LogitSpec: Accelerating retrieval-based spec-
+ulative decoding via next next token speculation. In Find-
+ings of the Association for Computational Linguistics: ACL
+2026, pages 33070–33092. Association for Computational
+Linguistics, July 2026.
+doi: 10.18653/v1/2026.findings-
+acl.1655. URL https://aclanthology.org/2026.
+findings-acl.1655/.
+[24] Zining Liu, Yunhai Hu, Tianhua Xia, Bo Bao, Eric Sather,
+Vithursan Thangarasa, and Sai Qian Zhang. DREAM-S: Spec-
+ulative decoding with searchable drafting and target-aware
+refinement for multimodal generation. In Proceedings of the
+64th Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 47031–47045,
+2026. doi: 10.18653/v1/2026.acl-long.2177. URL https:
+//aclanthology.org/2026.acl-long.2177/.
+[25] LMMs-Lab. VideoDetailCaption. Hugging Face dataset,
+2024. URL https://huggingface.co/datasets/
+lmms-lab/VideoDetailCaption.
+[26] Pan Lu, Swaroop Mishra, Tanglin Xia, Liang Qiu, Kai-Wei
+Chang, Song-Chun Zhu, Oyvind Tafjord, Peter Clark, and
+Ashwin Kalyan. Learn to explain: Multimodal reasoning via
+thought chains for science question answering. In Advances
+in Neural Information Processing Systems, volume 35, 2022.
+doi: 10.52202/068431-0182.
+[27] Xianzhen Luo, Yixuan Wang, Qingfu Zhu, Zhiming Zhang,
+Xuanyu Zhang, Qing Yang, and Dongliang Xu. Turning trash
+into treasure: Accelerating inference of large language models
+with token recycling. In Proceedings of the 63rd Annual
+Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers), pages 6816–6831. Association for
+Computational Linguistics, 2025. doi: 10.18653/v1/2025.acl-
+long.338. URL https://aclanthology.org/2025.
+acl-long.338/.
+[28] Qitan Lv, Tianyu Liu, Wen Wu, Xuenan Xu, Bowen Zhou,
+Feng Wu, and Chao Zhang.
+HIPPO: Accelerating video
+large language models inference via holistic-aware parallel
+speculative decoding. arXiv preprint arXiv:2601.08273, 2026.
+URL https://arxiv.org/abs/2601.08273.
+[29] Michele Marzollo, Jiawei Zhuang, Niklas Roemer, Niklas
+Zwingenberger, Lorenz K Muller, and Lukas Cavigelli. SSSD:
+Simply-scalable speculative decoding. In Proceedings of the
+64th Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 33123–33139,
+2026. doi: 10.18653/v1/2026.acl-long.1530. URL https:
+//aclanthology.org/2026.acl-long.1530/.
+[30] Rayzl. Qwen2.5-VL-7B EAGLE-3 draft checkpoint. Hugging
+Face model card, 2025. URL https://huggingface.
+co/Rayzl/qwen2.5-vl-7b-eagle3-sgl.
+[31] Hui Shen, Xin Wang, Ping Zhang, Yunta Hsieh, Qi Han,
+Zhongwei Wan, Ziheng Zhang, Jingxuan Zhang, Jing Xiong,
+Ziyuan Liu, Yifan Zhang, Hangrui Cao, Chenyang Zhao, and
+Mi Zhang. MMSpec: Benchmarking speculative decoding for
+vision-language models. arXiv preprint arXiv:2603.14989,
+2026. URL https://arxiv.org/abs/2603.14989.
+[32] Amanpreet Singh, Vivek Natarajan, Meet Shah, Yu Jiang, Xin-
+lei Chen, Dhruv Batra, Devi Parikh, and Marcus Rohrbach.
+Towards VQA models that can read.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2019. URL https://arxiv.org/abs/
+1904.08920.
+[33] VelaDraft Contributors.
+VelaDraft, 2026.
+URL https:
+//github.com/LUOseu/VelaDraft.
+[34] Zirui Wang, Mengzhou Xia, Luxi He, Howard Chen,
+Yitao Liu, Richard Zhu, Kaiqu Liang, Xindi Wu, Hao-
+tian Liu, Sadhika Malladi, Alexis Chevalier, Sanjeev
+Arora, and Danqi Chen.
+CharXiv:
+Charting gaps in
+realistic chart understanding in multimodal LLMs.
+In
+Advances in Neural Information Processing Systems,
+volume 37, 2024.
+URL https://proceedings.
+neurips.cc/paper_files/paper/2024/
+hash/cdf6f8e9fd9aeaf79b6024caec24f15b-
+Abstract-Datasets_and_Benchmarks_Track.
+html.
+[35] Haoning Wu, Dongxu Li, Bei Chen, and Junnan Li.
+LongVideoBench:
+A
+benchmark
+for
+long-context
+interleaved
+video-language
+understanding.
+In
+Ad-
+vances
+in
+Neural
+Information
+Processing
+Systems,
+volume 37, 2024.
+URL https://proceedings.
+neurips.cc/paper_files/paper/2024/
+hash/329ad516cf7a6ac306f29882e9c77558-
+Abstract-Datasets_and_Benchmarks_Track.
+html.
+[36] Zhinan Xie, Peisong Wang, Shuang Qiu, and Jian Cheng.
+HiViS: Hiding visual tokens from the drafter for speculative
+decoding in vision-language models. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR) Findings, pages 8952–8961, 2026. URL
+10
+
+
+https://openaccess.thecvf.com/content/
+CVPR2026F/html/Xie_HiViS_Hiding_Visual_
+Tokens_from_the_Drafter_for_Speculative_
+Decoding_CVPRF_2026_paper.html.
+[37] Weihao Yu, Zhengyuan Yang, Linjie Li, Jianfeng Wang,
+Kevin Lin, Zicheng Liu, Xinchao Wang, and Lijuan Wang.
+MM-Vet:
+Evaluating large multimodal models for inte-
+grated capabilities.
+In International Conference on Ma-
+chine Learning, pages 57730–57754, 2024. URL https:
+//proceedings.mlr.press/v235/yu24o.html.
+[38] Xiang Yue, Tianyu Zheng, Yuansheng Ni, Yubo Wang, Kai
+Zhang, Shengbang Tong, Yuxuan Sun, Botao Yu, Ge Zhang,
+Huan Sun, Yu Su, Wenhu Chen, and Graham Neubig.
+MMMU-Pro: A more robust multi-discipline multimodal
+understanding benchmark. In Proceedings of the 63rd An-
+nual Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), 2025.
+URL https:
+//aclanthology.org/2025.acl-long.736/.
+[39] Zihong Zhang, Zuchao Li, Lefei Zhang, Ping Wang, and Hai
+Zhao. RACER: Retrieval-augmented contextual rapid specu-
+lative decoding. In Findings of the Association for Computa-
+tional Linguistics: ACL 2026, pages 19962–19988. Associa-
+tion for Computational Linguistics, 2026. doi: 10.18653/v1/
+2026.findings-acl.998. URL https://aclanthology.
+org/2026.findings-acl.998/.
+[40] Junjie Zhou, Yan Shu, Bo Zhao, Boya Wu, Zhengyang
+Liang, Shitao Xiao, Minghao Qin, Xi Yang, Yongping Xiong,
+Bo Zhang, Tiejun Huang, and Zheng Liu. MLVU: Bench-
+marking multi-task long video understanding. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2025. URL https://openaccess.
+thecvf.com/content/CVPR2025/html/Zhou_
+MLVU_Benchmarking_Multi-task_Long_Video_
+Understanding_CVPR_2025_paper.html.
+[41] Hengjie Zhu, Dayan Wu, Xinze Liu, Peng Fu, Zheng Lin, and
+Weiping Wang. RECAP: Context-aware prediction recycling
+with request-local and persistent memories for multimodal
+speculative decoding. arXiv preprint arXiv:2611.05894, 2026.
+URL https://arxiv.org/abs/2611.05894.
+11
+
+
+Appendix
+A
+Experimental Details
+A.1
+Models and Evaluation Benchmarks
+Target models.
+We evaluate Qwen2.5-VL-7B-Instruct,
+Qwen3-VL-8B-Instruct, and LLaVA-NeXT Vicuna-7B with
+frozen target weights. ReCue trains an approximately 1.2M-
+parameter residual predictor on target-generated image tra-
+jectories (Sec. B).
+Image benchmarks.
+Each target uses 100 requests from
+each of five image benchmarks: MM-Vet, TextVQA, Sci-
+enceQA, CharXiv, and MMMU-Pro. MM-Vet retains its
+original questions. ScienceQA uses image-based natural-
+science questions and asks for an option letter with a brief
+explanation.
+Video benchmarks.
+Video evaluation uses two disjoint
+sets of 114 and 157 requests from VideoDetailCaption,
+MVBench, Video-MME, MLVU, and LongVideoBench.
+VideoDetailCaption retains its prompts; the other bench-
+marks share a detailed-description instruction. Qwen2.5-VL
+and Qwen3-VL use native video inputs with up to 32 frames;
+LLaVA-NeXT receives four-frame, temporally ordered sto-
+ryboards.
+Additional evaluation sets.
+Our SGLang image eval-
+uation uses GQA [12], TextVQA, COCO Captions [7],
+CharXiv, and MMMU-Pro.
+A.2
+Decoding Settings and Metrics
+Generation protocol.
+Single-request comparisons match
+inputs and target checkpoints, with BF16 target weights,
+batch size one, and greedy decoding. Generation stops at
+natural EOS or 1,024 new tokens unless a lower cap is speci-
+fied in Table 7 or required by the KV capacity. Sections E
+and F describe the visual and system measurements.
+Evaluation metrics.
+We report mean accepted tokens
+(MAT) and decoding speedup. MAT measures the aver-
+age number of emitted tokens per target verification round,
+including the target-selected root:
+MAT =
+P
+i gi
+P
+i ri
+,
+(6)
+where gi and ri denote the number of emitted tokens and
+target verification rounds for request i, respectively.
+Decoding speedup is the ratio of pooled decoded-token
+throughput to that of paired autoregressive decoding (AR).
+Throughput is total generated tokens divided by total decode
+time. We measure candidate recall and acceptance in fixed-
+prefix and visual-intervention experiments, and throughput
+during complete online generation.
+Table 7. Evaluation workloads and generation caps.
+Experiment
+Requests per target
+Cap
+A40
+Native main tables
+500 images; 271 videos
+1,024
+Fixed-prefix state probes
+100 images; 50 videos
+1,024
+Root updates and readouts
+88 images
+1,024
+Online root updates
+88 images × 3 repeats
+1,024
+Video estimation policies
+100 videos × 3 repeats
+1,024
+Official conversations
+100 sessions; 223 turns
+1,024
+AVSD dialogues
+32 videos; 320 turns
+1,024
+Multi-turn reranking
+24 videos × 3 turns
+1,024
+Single-request SGLang
+500 images; 271 videos
+1,024
+COCO query intervention
+100 images
+1,024
+Repeated native timing
+400 images × 3 repeats
+256
+RECAP controls
+100 images × 3 repeats
+256
+A.3
+Baseline Implementations
+Model-free baselines.
+We evaluate Token Recycling,
+RACER, and RECAP with at most 64 draft-tree nodes.
+RACER uses its native drafting policy [39] on the shared
+target backend.
+Qwen2.5-VL and LLaVA-NeXT baselines.
+For Qwen2.5-
+VL-7B and LLaVA-NeXT Vicuna-7B, we evaluate ViSpec,
+HiViS, and visual EAGLE-2 checkpoints [31, 36].
+Qwen2.5-VL comparisons also include Medusa with
+MMSpec weights [31] and EAGLE-3 with the Rayzl vi-
+sual checkpoint [30]. LLaVA-NeXT comparisons include
+DREAM and DREAM-S. HiViS, DREAM, and DREAM-
+S [11, 24, 36] train on subsets of LLaVA-Mix665K, which
+includes GQA, TextVQA, and COCO.
+Qwen3-VL baselines.
+For Qwen3-VL-8B, we use the
+MNN EAGLE-3 checkpoint.
+We additionally evaluate
+DFlash, DSpark, DFlash2, and JetSpec using the indepen-
+dently trained multimodal checkpoints released through Ve-
+laDraft [33].
+VelaDraft reconstructs the DFlash2 training objective.
+With eight-position drafting blocks, DSpark verifies nine
+positions including the anchor; DFlash, DFlash2, and Jet-
+Spec verify eight. JetSpec uses causal attention within the
+block.
+Video-specific baselines.
+SpecVLM uses a Qwen2.5-VL-
+3B-Instruct drafter with the Qwen2.5-VL-7B target and a 64-
+node tree. Our ParallelVLM reimplementation [16] places
+target and drafter on separate NVIDIA A40 GPUs. Qwen2.5-
+VL-7B uses a second 7B instance as the drafter; Qwen3-VL-
+8B uses Qwen3-VL-2B-Instruct. Both use a pruning ratio
+of 0.9 and early layer 2, with draft windows of 2 and 4,
+respectively.
+12
+
+
+A.4
+Timing Protocol
+Native decode timing excludes visual encoding and prompt
+prefill. Qwen2.5-VL EAGLE-2 starts after target prefill and
+includes draft initialization.
+Single-request SGLang disables CUDA Graphs and
+scheduling overlap and uses a request-local SSSD cache. We
+time from the first streamed output to completion, excluding
+the first output’s tokens from the throughput numerator, with
+the same procedure for AR. Qwen video uses 16 frames;
+LLaVA-NeXT uses four-frame storyboards. The latency
+evaluation in Table 18 uses one pass per target–modality pair.
+Section F.2 specifies concurrent serving.
+ParallelVLM reuses paired AR measurements for Qwen3-
+VL; Qwen2.5-VL times AR in the target process.
+A.5
+Hardware and Software
+We use a server with eight NVIDIA A40 GPUs (48 GB
+each), dual Intel Xeon Platinum 8383C CPUs (80 physical
+cores in total), and Ubuntu 20.04. Single-request ReCue
+decoding uses one GPU. Our implementations use Python
+3.10. ReCue’s native backend uses PyTorch 2.5.1 (CUDA
+12.1), Transformers 4.57.0, and Triton 3.1.0. The SGLang
+backend uses PyTorch 2.13.0 (CUDA 12.6), Transformers
+5.12.1, and FlashInfer 0.6.17.
+B
+Residual-Head Calibration
+Data and trajectories.
+All targets share 384 training im-
+ages (96 each from TextVQA, DocVQA, ChartQA, and
+AI2D) and 32 development images. Target-generated tra-
+jectories, capped at 128 tokens, provide pre-root and post-
+root final-layer states and target successors. Qwen2.5-VL,
+Qwen3-VL, and LLaVA-NeXT yield 25,169, 42,579, and
+28,585 training transitions, respectively.
+Predictor dimensions.
+For hidden width d and bottleneck
+width k, the predictor uses A ∈Rk×2d, B ∈Rd×k, a ∈
+Rk, and b ∈Rd, totaling 3dk + k + d parameters (Tab. 8).
+Retrieval uses top-128 successor lists and an at-most-256-
+token scoring pool.
+Table 8. Residual-predictor dimensions and parameter counts.
+Target
+d
+k
+Parameters
+Qwen2.5-VL-7B
+3,584
+107
+1,154,155
+Qwen3-VL-8B
+4,096
+94
+1,159,262
+LLaVA-NeXT-7B
+4,096
+94
+1,159,262
+Alignment objective.
+The residual predictor aligns the
+current visually conditioned target state with the state after
+the known root token. Cached target transitions provide
+current state q, root r, true post-root state h+, and successor
+y. From normalized inputs, the predictor estimates bz =
+q + fθ(q, E(r)). The same frozen language head W reads bz
+and h+ on support Ω:
+pΩ
+θ = softmaxΩ(W bz),
+pΩ
+∗= softmaxΩ(Wh+). (7)
+We minimize
+L = 1
+2 CE(y, pΩ
+θ ) + 1
+2 CE(pΩ
+∗, pΩ
+θ ).
+(8)
+The first term promotes the target successor; the second
+aligns predicted and target continuation distributions through
+the frozen language head. For Qwen2.5-VL, Ωis the dedu-
+plicated recorded candidate pool, padded to 256 entries with
+padding masked from the softmax. We optimize on the
+25,169 transitions whose successor labels occur in these
+pools. Qwen3-VL and LLaVA-NeXT use the full vocabulary
+for Ω; all three targets use compact candidate readout at
+inference.
+Optimization.
+We train the residual head on cached states
+with the target and language head frozen. AdamW uses
+learning rate 10−3, weight decay 0.01, cosine decay, and
+gradient clipping at 5. Batch size is 64 for Qwen2.5-VL and
+32 otherwise. Image-balanced transition weights give each
+training image equal weight; checkpoint selection minimizes
+image-averaged development cross-entropy. Runs finish
+after 37, 8, and 11 epochs, selecting epochs 27, 3, and 6 for
+Qwen2.5-VL, Qwen3-VL, and LLaVA-NeXT, respectively.
+Cached-state optimization and per-epoch development
+evaluation take 47.7, 65.3, and 31.3 seconds on one GPU
+in target order. These fitting times exclude trajectory col-
+lection, bank construction, and initial teacher-distribution
+preparation.
+Calibration and evaluation separation.
+Source banks,
+Copy priors, and rank profiles use target-generated calibra-
+tion trajectories. Rank profiles use 384 calibration images
+for Qwen2.5-VL and LLaVA-NeXT, and 64 of the 384 train-
+ing images for Qwen3-VL. Qwen2.5’s bank also uses eight
+calibration images; its exclusion list therefore includes 384
+training, 32 development, and eight bank-calibration im-
+ages. Screening against main-table and SGLang inputs finds
+no matches by file hash, decoded-RGB hash, normalized
+256 × 256 RGB hash, or 64-bit difference-hash distance
+at most two. The COCO captioning cohort uses the same
+exclusion list.
+C
+Implementation Details
+ReCue uses the target’s existing multimodal computation
+to guide a cache-built draft tree. The current state qt en-
+codes the visual input and verified text and predicts root
+rt; selecting its successors requires an estimate of the state
+after rt. A compatible historical transition or the aligned
+residual predictor supplies this proposal state. The frozen
+13
+
+
+target language head then reranks current and retrieved can-
+didates. Selected successors guide root edges and queries
+for longer continuations, while cached target predictions fill
+the remaining tree budget. Verification refreshes the states
+and predictions available for the next round.
+C.1
+Post-Root State Estimation
+Retrieved candidates come from request-local history Ht and
+a frozen bank B(rt). Up to 256 local records store tokens uj,
+normalized pre-token keys from h−
+j , raw increments ∆j =
+h+
+j −h−
+j , and ordered top-128 successors Cj from Wh+
+j .
+Here h+
+j is the post-token state and W the frozen target
+language head. Each bank holds 980 calibration records
+with matching keys and 128 successor IDs, indexed by root
+with at most 16 records per token. Qwen3 samples these
+records across training images.
+At request start, the history is cleared and seeded from
+eligible text after the prompt’s final visual marker, keeping
+the most recent positions that fit. A circular cursor overwrites
+the oldest inserted records. The history, contextual Copy
+rows, and accepted-text index reset per request; the bank and
+offline Copy priors persist.
+With token embedding E, we score each available source
+as
+st(j) = cos(qt, h−
+j ) + cos(E(rt), E(uj)) −κj,
+jt =
+lex
+arg max
+j∈Ht∪B(rt)
+ 1[uj = rt], st(j)
+
+.
+(9)
+Exact-root matches take precedence. The penalty κj =
+10−7aj uses insertion age for local records and 256 + s for
+bank slot s ∈{0, . . . , 15}, favoring recent local entries and
+fixing bank tie order. We set jt = ⊥when no source exists.
+A selected same-root local source gives zt = qt + ∆jt; re-
+maining rounds use zt = qt+fθ(qt, E(rt)), with the residual
+map aligned as in Sec. B. Both estimates retain the current
+qt and share candidate retrieval and readout. EAGLE [19]
+uses an advanced token sequence for future-feature predic-
+tion, and HiViS [36] supplies fused target representations
+to an autoregressive drafter. ReCue uses its post-root esti-
+mate for one root-level candidate readout, then expands the
+tree through cached predictions and text. Target KV and
+verification use target-computed states.
+C.2
+Visually Conditioned Candidate Reranking
+The frozen language head rescores the union of the current
+top-128 candidates and the selected source’s successor list
+in the estimated post-root state. Let πz(v) be the rank of
+candidate v according to ℓt(v), and πC(v) its rank in the
+selected historical successor list, with πC(v) = ∞for absent
+candidates. The final ranking uses
+St(v) =
+1
+πz(v) + 1[jt ∈Ht]
+πC(v)
+.
+(10)
+Ties follow πz(v). Local sources contribute historical ranks
+even when their tokens differ from rt; bank sources use
+state-based ranks.
+Root Copy-row update.
+Up to four ranked candidates re-
+fresh the root’s eight-entry Copy row Ut. A target-generated
+row preserves its original top-one prediction, inserts distinct
+proposals, then fills remaining slots from the original row. If
+every proposal is already present, the order stays unchanged.
+Copy rows start with up to two offline prior tokens and are
+refreshed by target predictions during prefill and verification.
+The updated root row guides drafting. Section D.4 evaluates
+this readout with RECAP’s contextual prediction memory
+and best-first tree policy [41].
+C.3
+Contextual Draft-Tree Construction
+Text continuation retrieval.
+The refreshed root row Ut
+carries the state-based proposals into both root edges and
+continuation retrieval. Successor-guided queries follow Log-
+itSpec [23]; here the reranked successors determine which
+shifted keys are queried. The request-local text index stores
+token spans from the prompt and accepted output. Let ⊕
+denote token concatenation and sufm the final m tokens.
+The ordinary and shifted retrieval keys are
+k(0)
+t,m = sufm(Pt ⊕rt),
+k(1)
+t,m(v) = sufm(Pt ⊕(rt, v)),
+v ∈Ut.
+(11)
+Ordinary retrieval pools matching continuations over avail-
+able suffix lengths m ∈M = {2, . . . , 10}. Shifted retrieval
+extends the matching endpoint by one proposed successor.
+For each eligible v, it takes the first matching shifted key
+reached from the trie cursor and follows the most frequent
+child at each subsequent step.
+Let Rt(k) denote continuations retrieved after key k, and
+let ct(v) be the shifted continuation following v, or ϵ when
+unavailable. The resulting root-aligned paths are
+C(0)
+t
+=
+[
+m∈M
+{rt ⊕c : c ∈Rt(k(0)
+t,m)},
+C(1)
+t
+= {(rt, v) ⊕ct(v) : v ∈Ut, ct(v)̸ = ϵ}.
+(12)
+We retain ordinary continuations by frequency, then insert
+shifted paths in root-row order. Shared prefixes occupy one
+node; Copy expansion fills the remaining budget.
+Copy-based tree expansion.
+At deeper nodes, ReCue
+reuses cached target predictions indexed by the parent–
+current token pair (a, b). A missing pair-specific row falls
+back to the row indexed by b alone.
+Let αi and βi be calibrated rank weights for root and
+deeper edges, respectively, with βΣ = P8
+j=1 βj. An un-
+known row receives weight η. For a token pair (a, b) previ-
+ously scored during target verification, the cached logits ξa,b
+14
+
+
+define
+pa,b,i = softmax(ξa,b)i.
+These probabilities redistribute the calibrated mass of the
+corresponding deeper Copy row. The edge weight and path
+priority are
+ωi(n) =
+
+
+
+
+
+
+
+
+
+αi,
+n is the root,
+βΣpa,b,i,
+scored pair, b̸ = rt,
+βi,
+populated row,
+η,
+otherwise,
+F(π) =
+X
+(n,i)∈π
+log ωi(n).
+(13)
+Here (n, i) identifies the edge from node n to its ith cached
+successor along a Copy path π. ReCue expands the highest-
+priority frontier edge until reaching the verification budget
+of N = 64 nodes, including the root. If the scored frontier
+is exhausted before the budget is filled, rank-based Copy
+expansion supplies the remaining nodes.
+We fit rank weights once per target on verified output
+prefixes from the calibration trajectories. Root and populated
+Copy rows are counted separately over eight ranks and an
+outside-list outcome. Each rank receives ci+1
+nc+9, where ci is
+its count and nc includes all nine outcomes. Unknown rows
+use η = cu+1
+nu+2, with cu fallback-token matches among nu
+observations. These profiles stay fixed during evaluation.
+Before verification, the original root row is restored. The
+resulting tree is verified in parallel using the greedy tree-
+verification procedure described in the main paper.
+Online memory update.
+Verification jointly refreshes
+Copy rows and inserts eligible text nodes, including rejected
+branches, into the transition history in tree-node order. Each
+increment is measured from its parent state, using qt for the
+root. Accepted text updates the retrieval index, and the final
+accepted node supplies qt+1 and rt+1 for the next decoding
+round.
+D
+State-Estimation Controls
+Fixed-prefix replay holds the prefix, root, candidate source
+and pool, rank fusion, tree, and verifier fixed. Both routes
+share the frozen language head and drafting rules. Com-
+plete requests provide primary online MAT and throughput;
+length-sensitivity controls use a common output cap set to
+each request’s shortest completed generation across policies.
+D.1
+Post-Root Estimate Quality
+On 88 independent requests per target from CharXiv,
+TextVQA, and MMMU-Pro, we compare ReCue’s root up-
+dates with cached Copy rows under the native history and
+residual routes. Comparisons share target observations and a
+64-node budget, with EOS or a 1,024-token cap. The Qwen3
+cohort also supplies the readout controls in Sec. D.2. Inter-
+vals use 100,000 benchmark-stratified source-image boot-
+strap draws that retain all three targets, with simultaneous
+95% coverage across the six route/target comparisons.
+Table 9. Accepted tokens per round after root updates.
+Route
+Share (%)
+Cached
+ReCue
+Gain [CI]
+Qwen2.5-VL-7B
+History
+65.7
+4.02
+4.22
++0.20 [0.14, 0.24]
+Residual
+34.3
+2.34
+2.90
++0.56 [0.44, 0.68]
+Qwen3-VL-8B
+History
+61.0
+3.74
+3.94
++0.20 [0.17, 0.23]
+Residual
+39.0
+2.32
+2.78
++0.46 [0.40, 0.53]
+LLaVA-NeXT Vicuna-7B
+History
+69.9
+4.43
+4.60
++0.17 [0.12, 0.23]
+Residual
+30.1
+2.22
+2.71
++0.49 [0.37, 0.61]
+Both routes improve accepted length across all three tar-
+gets (Tab. 9).
+The online comparison uses 88 Qwen3-VL-8B requests
+in three interleaved repeats with an 8,192-token KV capac-
+ity. Controls retain cached root rows on history rounds or
+all rounds; the former keeps residual proposals active. All
+variants execute source selection and scoring. Intervals use
+30,000 benchmark-stratified whole-request bootstrap draws
+retaining all repeats, with Bonferroni-corrected simultane-
+ous 95% coverage. Historical root updates raise complete-
+request MAT from 3.27 to 3.49 and throughput from 73.2
+to 77.9 token/s; 61.0% of rounds have compatible history
+(Tab. 10).
+State probes for the three targets use 100 image requests
+each (20 per main benchmark) and 50 video requests along
+residual-predictor trajectories. Main-paper Table 5 uses
+5,000 benchmark-stratified whole-request bootstrap draws.
+We measure transfer error as
+ej =
+∥∆j −(h+
+t −qt)∥2
+max(∥h+
+t −qt∥2, 10−12),
+(14)
+where h+
+t is the true post-root state. Predictor error replaces
+∆j with bzt −qt. Relative to residual estimates, historical
+Table 10. Online gains from root updates. The historical-round
+control retains residual proposals. Brackets give simultaneous 95%
+intervals.
+Root updates off
+∆MAT Decode gain (%)
+Qwen3-VL-8B
+Complete requests
+Historical rounds +0.22 [0.07, 0.46] +6.5 [2.3, 13.8]
+All rounds
++0.29 [0.15, 0.52] +8.9 [4.5, 16.3]
+Length-sensitivity control
+Historical rounds +0.16 [0.07, 0.28]
++4.9 [2.0, 8.3]
+All rounds
++0.22 [0.13, 0.29]
++6.8 [3.8, 9.1]
+15
+
+
+0
+1
+2
+3
+4
+Top-4 recall gain (pp)
+a
+Qwen2.5-VL
+7B
+Qwen3-VL
+8B
+LLaVA-NeXT
+7B
+0.00
+0.02
+0.04
+0.06
+Acceptance gain
+b
+Image
+Video
+Figure 5. Increment transfer versus direct state reuse at fixed pre-
+fixes. Top: Top-4 recall gain. Bottom: accepted-token gain per
+round. Intervals are simultaneous 95% bounds.
+increments reduce mean relative error by 45–54% on images
+and 44–50% on video. Top-1 successor recall improves
+by 4.9/5.4/6.3 percentage points on images and 4.8/5.5/4.3
+on video, in target order, with positive simultaneous 95%
+request-bootstrap intervals for all six gains. Top-1 recall
+measures whether the first proposal matches the target’s post-
+root prediction on nonterminal rounds. Source similarity
+correlates with lower transfer error: Spearman ρ ranges from
+−0.86 to −0.71 on images and −0.88 to −0.79 on video.
+Applying the historical increment to qt raises Top-4
+successor recall by 1.9–3.5 percentage points over di-
+rectly reusing h+
+jt across the three targets and both modal-
+ities (Fig. 5).
+Other rounds share the residual esti-
+mate. On Qwen3-VL, the paired accepted-length gain is
++0.03 [+0.02, +0.04] tokens per round for both images and
+video. Intervals use 100,000 benchmark-stratified whole-
+request bootstrap draws with simultaneous 95% coverage
+across the six target/modality contrasts.
+Source selection.
+The comparison uses 100 independent
+requests per target from CharXiv, TextVQA, and MMMU-
+Pro, a 64-node budget, and shared residual estimates on
+unmatched rounds.
+Benchmark-stratified whole-request
+bootstraps provide simultaneous 95% intervals across both
+targets. ReCue’s source-selection rule reduces transition
+error by 4.0% and 2.6% relative to averaging same-root
+increments, and by 10.0% and 6.7% relative to using
+the latest increment, for Qwen2.5-VL and Qwen3-VL, re-
+spectively. Top-1 recall gains over mean increments are
+Table 11. Qwen3-VL-8B readouts at fixed prefixes: accepted length
+A and Top-4 recall (%).
+Readout
+A
+Top-4
+Historical state
+3.45
+67.3
+Cached successor order
+3.45
+67.3
+Logit fusion (α = 0.50)
+3.46
+67.8
+ReCue
+3.49
+70.7
++0.88 [+0.06, +1.74] and +0.83 [+0.28, +1.35] percent-
+age points, versus 4.7 and 5.3 points over residual estimates.
+D.2
+Candidate-Ranking Controls
+We compare four readouts on 88 independent Qwen3-VL
+requests from CharXiv, TextVQA, and MMMU-Pro along
+native ReCue prefixes, sharing cache observations and a 64-
+node budget. For compatible local records, ReCue applies
+the historical increment to the current state; alternatives
+use the historical post-root state, cached successor order, or
+linear logit fusion. Other rounds share the residual estimate.
+Recall uses nonterminal roots. Simultaneous 95% intervals
+across the three controls use 100,000 benchmark-stratified
+whole-request bootstrap draws. Logit fusion uses
+ℓα(v) = (1 −α)(Wqt)v + α(Wh+
+jt)v.
+(15)
+Here α ∈{0.25, 0.50, 0.75}; the fixed-prefix comparison
+uses α = 0.50.
+ReCue raises Top-4 successor recall from 67.3% to 70.7%
+and accepted length from 3.45 to 3.49 relative to direct
+historical-state reuse (Tab. 11). The paired accepted-length
+gain is +0.04 [+0.02, +0.05] tokens per round. ReCue also
+increases accepted length relative to cached successor order
+and equal-weight logit fusion.
+D.3
+Multi-Turn Candidate Reranking
+Recall uses fixed ReCue prefixes and natural candidate pools.
+Online runs use complete requests and the common-cap
+control defined above.
+Official conversations.
+We evaluate Qwen3-VL-8B on
+the 223 original questions in 100 MMSpec conversation ses-
+sions [31]. All variants receive the same archived LLaVA
+AR answers as earlier-turn context. The source-order con-
+trol inserts the selected source’s cached successors into the
+root row. A second control retains cached root rows on his-
+tory rounds and keeps residual proposals active. Intervals
+use 30,000 whole-conversation bootstrap draws, with simul-
+taneous 95% coverage across 84 recall and MAT compar-
+isons spanning targets, output settings, and all-turn/follow-
+up groups.
+ReCue improves Top-4 recall by 4.6 percentage points
+on history rounds and 11.3 points on residual rounds. MAT
+rises from 2.87 to 2.99 on complete requests and from 2.87
+16
+
+
+Table 12. Qwen3-VL-8B on MMSpec conversations.
+Route
+Source order
+ReCue
+∆Top-4 (pp)
+History
+74.6
+79.2
++4.6 [4.0, 5.2]
+Residual
+30.7
+42.1
++11.3 [9.7, 13.1]
+Root policy
+Control MAT ReCue
+∆MAT
+Complete requests
+Source order
+2.87
+2.99 +0.12 [0.03, 0.24]
+Cached history roots
+2.88
+2.99 +0.11 [0.01, 0.22]
+Common output cap
+Source order
+2.87
+2.96 +0.09 [0.02, 0.18]
+Cached history roots
+2.87
+2.96 +0.09 [0.04, 0.14]
+to 2.96 with a common output cap (Tab. 12). Historical root
+updates add +0.11 [0.01, 0.22] tokens per round on com-
+plete requests and +0.09 [0.04, 0.14] under the common
+cap.
+AVSD video dialogues.
+We evaluate Qwen3-VL-8B on
+32 AVSD validation videos with all ten original turns per
+dialogue (320 questions) [1]. All policies use up to 32 video
+frames, a 16,384-token KV capacity, and the same earlier-
+turn answers generated by full ReCue. Intervals use 30,000
+whole-video bootstrap draws with simultaneous 95% cov-
+erage across 32 contrasts. Relative to source order, Top-
+4 recall improves by 5.7 [4.6, 6.8] percentage points on
+history rounds and 15.2 [12.9, 17.7] on residual rounds.
+Complete-request online MAT rises from 2.65 to 2.72, a
+gain of +0.07 [0.03, 0.12] tokens per round. Historical root
+updates add +0.09 [0.05, 0.13] over cached roots on history
+rounds, with residual proposals active in both policies.
+Three-turn video questions.
+We evaluate Qwen3-VL-8B
+on 12 LongVideoBench and 12 Video-MME videos with
+three follow-up questions about the opening, subsequent
+changes, and ending. We construct these questions and share
+the earlier-turn transcript from full ReCue across policies,
+using native video inputs with up to 32 frames. The source-
+order control shares the tree and verification rules. Inter-
+vals use 30,000 benchmark-stratified whole-video bootstrap
+draws retaining all three turns. Simultaneous 95% coverage
+spans 108 contrasts across targets, root policies, recall and
+MAT, output settings, and pooled and per-benchmark results.
+ReCue improves Top-4 recall by 4.4 percentage points
+on history rounds and 12.0 points on residual rounds.
+Complete-request MAT rises from 2.89 to 3.04, a gain of
++0.15 [0.05, 0.35] tokens per round. With a common output
+cap, MAT rises from 2.65 to 2.78 on LongVideoBench and
+from 3.09 to 3.23 on Video-MME (Tab. 13).
+D.4
+Reranking on the RECAP Tree Policy
+We apply ReCue’s state-based candidate readout while re-
+taining RECAP’s compiled context-memory lookup, confi-
+Table 13. Qwen3-VL-8B on three-turn video questions.
+Route
+Source order
+ReCue
+∆Top-4 (pp)
+History
+73.8
+78.2
++4.4 [2.8, 6.1]
+Residual
+35.5
+47.4
++12.0 [9.7, 14.3]
+Online MAT: common output cap
+Workload
+Source order
+ReCue
+∆MAT
+Pooled
+2.89
+3.02
++0.13 [0.06, 0.21]
+LongVideoBench
+2.65
+2.78
++0.13 [0.05, 0.20]
+Video-MME
+3.09
+3.23
++0.13 [0.03, 0.27]
+Table 14. RECAP integration. ReCue gain is decode throughput
+relative to each control (%); ∗99.75% intervals, otherwise 95%.
+Policy
+MAT tok/s
+ReCue gain
+Qwen2.5-VL-7B
+RECAP∗
+2.66 75.2
++9.0 [7.1, 11.1]
++ cache only
+2.66 73.4 +11.7 [10.3, 13.1]
++ historical ranking
+2.94 79.8
++2.8 [1.3, 4.3]
++ ReCue reranking
+3.03 82.0
+–
+Qwen3-VL-8B
+RECAP∗
+2.61 59.0
++9.3 [7.8, 10.9]
++ cache only
+2.61 57.8 +11.7 [10.3, 13.0]
++ historical ranking
+2.88 62.9
++2.6 [1.5, 3.6]
++ ReCue reranking
+2.97 64.5
+–
+dence fusion, deeper expansion, and suffix policy. Up to four
+proposals enter the root row. Insertion renormalizes native
+rank-probability masses, geometrically decays masses for
+added slots, and initializes empty rows by reciprocal rank.
+All arms execute 64 positions, padding unused slots with
+unobserved leaves. We compare native RECAP, cache-only
+maintenance without source queries, historical ranking, and
+full reranking. Native and cache-only outputs and paths
+match on every request. Each Qwen target uses 100 re-
+quests, 20 each from GQA, TextVQA, COCO, CharXiv, and
+MMMU-Pro, with natural EOS or 256 tokens and three in-
+terleaved repeats. Persistent memory resets for each of ten
+10-request streams, two per benchmark. Paired intervals
+resample benchmark-stratified 10-request streams, retaining
+all three repeats.
+On Qwen2.5-VL, reranking raises MAT from 2.66 to 3.03
+and decode throughput from 75.2 to 82.0 token/s; on Qwen3-
+VL, MAT rises from 2.61 to 2.97 and throughput from 59.0
+to 64.5 token/s. The paired decode throughput gains over na-
+tive RECAP are +9.0[7.1, 11.1]% and +9.3[7.8, 10.9]%, re-
+spectively, on Qwen2.5-VL and Qwen3-VL (99.75% paired
+intervals). Request throughput increases by 7.2% and 8.8%,
+respectively.
+Cache
+maintenance
+adds
++2.5[2.1, 2.8]%
+and
++2.1[2.0, 2.3]% to decode time under identical gener-
+ated tokens and accepted paths (95% paired stream
+17
+
+
+0.00
+0.10
+0.20
+Gain (tokens/round)
+Pooled
+LongVideoBench
+Video-MME
+(a) MAT
+−3
+0
+3
+6
+Gain (%)
+Pooled
+LongVideoBench
+Video-MME
+(b) Decode throughput
+Complete requests
+Common output cap
+Figure 6. Estimator-policy gains on complete requests and with a
+common output cap. Intervals are simultaneous 95% bounds across
+workloads within each metric and condition.
+intervals).
+D.5
+Online State-Estimation Policies
+On Qwen2.5-VL-7B and Qwen3-VL-8B, we compare Re-
+Cue’s estimator with a variant that uses the residual predictor
+on every round. Both variants share the trained head and
+the rules for source selection, candidate-pool construction,
+rank fusion, and 64-node tree construction. Each target uses
+50 LongVideoBench and 50 Video-MME requests, three
+interleaved repeats, and natural EOS with a 1,024-token cap.
+Paired video bootstraps retain both targets and all repeats,
+with simultaneous 95% coverage across workloads within
+each metric.
+Across the two targets,
+mean MAT increases by
+0.08
+[0.01, 0.16] tokens per round, and the geomet-
+ric mean of target-level decode-throughput ratios im-
+proves by 2.6% [0.1, 5.1] overall and 3.8% [0.5, 7.5] on
+LongVideoBench (Fig. 6). Under the common output cap,
+the gains are +0.07 [+0.02, +0.13] tokens per round in
+MAT and +2.3% [+0.5, +4.3] in decode throughput.
+E
+Visual Conditioning Experiments
+E.1
+Controlled Visual Changes
+We test the residual branch by changing one legend digit
+under fixed text. The main-paper control uses 40 templates,
+each with ten digit variants (400 charts per target), spanning
+five legend placements, two fonts, and four curve/axis styles.
+Each template fixes the prompt, forced root 1, source, candi-
+date IDs, and geometry; the first variant supplies the source,
+pool, and frozen ranking. The pool contains all ten candidate
+digits. Pixel checks localize changes to the edited digit.
+Table 15. Legend intervention on 400 charts per target. Top-k
+coverage (%) uses 95% template-bootstrap intervals; the first two
+rows count cases.
+Measurement
+Qwen2.5-VL
+Qwen3-VL
+Natural root 1
+400/400
+397/400
+Teacher successor
+400/400
+400/400
+Frozen top-4 (%)
+40.00
+40.00
+ReCue top-1 (%) [CI]
+92.75
+[89.50, 95.75]
+24.75
+[20.00, 29.75]
+ReCue top-4 (%) [CI]
+100.00
+[100.00, 100.00]
+80.00
+[76.25, 83.50]
+ReCue’s top-4 coverage reaches 100% and 80% for
+Qwen2.5 and Qwen3, versus 40% for the frozen ranking
+(Tab. 15). The natural root is 1 on 400/400 and 397/400
+cases. After the forced root, the target predicts the edited
+successor in all 400 cases per target. Bootstrap draws resam-
+ple whole templates with their ten variants.
+Two-layout control.
+The two-layout control uses red-
+curve labels from 10,000 to 19,000. Within each layout,
+the second legend digit changes while curves, axes, other
+labels, question, and dimensions stay fixed. Pixel checks
+localize changes to the legend entry. Both targets naturally
+select root 1 and predict its successor correctly in all 20
+cases. Each layout’s first image supplies the source, pool,
+and frozen ranking for the other nine. The pool contains all
+ten successors, and the frozen residual predictor supplies the
+proposal state.
+Table 16. Correct-successor coverage (%) on 20 controlled charts
+per target. Top-4 counts four distinct proposals.
+Frozen ranking
+Current visual state
+Target
+Top-1
+Top-4
+Top-1
+Top-4
+Qwen2.5-VL-7B
+10
+40
+100
+100
+Qwen3-VL-8B
+10
+40
+15
+80
+E.2
+Natural-Image Query Interventions
+Main-paper Table 6 uses 100 images per Qwen target with a
+256-token cap. Replay fixes the accepted prefix, root, source,
+increment, candidate IDs, Copy observations, retrieved con-
+tinuations, and original-image KV prefix. The historical-
+ordering contrast changes ranking; the image-query contrast
+replaces the current query used for post-root scoring. Both
+keep the original visually conditioned memories and verifier.
+We further evaluate both Qwen targets on the same 100
+held-out COCO images, paired into 50 reciprocal donor pairs.
+Each request asks, “Describe what is visible in this image
+in one concise sentence.” Generation stops at EOS or 1,024
+tokens. Donor images preserve the recipient’s dimensions
+18
+
+
+0.00
+0.05
+0.10
+0.15
+0.20
+Online MAT gain
+Qwen2.5-VL
+Qwen3-VL
+a   Online decoding
+0.00
+0.05
+0.10
+0.15
+0.20
+Accepted-token gain per round
+Qwen2.5-VL
+Qwen3-VL
+b   Matched-prefix replay
+All rounds
+Visually sensitive rounds
+Figure 7. Original versus donor queries in COCO captioning. MAT
+intervals are 97.5%; replay intervals are 95%.
+and visual-token geometry. Fixed-prefix replay changes only
+the current query; source, increment, candidate pool, tree
+policy, and original-image verifier stay fixed. Online arms
+follow their own accepted text and histories, with donor
+states computed along the same text as each arm. Self-image
+controls reproduce native outputs and accepted paths.
+Original-image
+queries
+increase
+online
+MAT
+by
++0.054 [+0.004, +0.106] and +0.084 [+0.028, +0.136] on
+Qwen2.5-VL and Qwen3-VL, respectively (Fig. 7). Intervals
+use 20,000 whole-pair bootstrap draws, with 97.5% bounds
+for the two online contrasts.
+With text and root fixed, substituting the donor image
+changes the target’s successor prediction in 46.2% of verifi-
+cation rounds for Qwen2.5-VL and 50.6% for Qwen3-VL.
+On these image-sensitive rounds, the original query improves
+replay acceptance by 0.123 and 0.101 tokens per round, com-
+pared with 0.040 and 0.010 on the remaining rounds. The
+gaps between the two groups are +0.084 [+0.007, +0.165]
+and +0.091 [+0.039, +0.144] tokens per round, respec-
+tively, with simultaneous 95% donor-pair bootstrap bounds
+across the two targets (Fig. 8).
+E.3
+Successor Rankings and Accepted Paths
+Using the same COCO replay protocol on 100 requests per
+target, original queries yield longer accepted paths in 68/76
+rounds and shorter paths in 23/20 across 1,070/1,195 veri-
+fication rounds on Qwen2.5-VL/Qwen3-VL. The net gains
+are 84/67 accepted tokens (Tab. 17). Figure 10 shows each
+request’s mean accepted tokens per round.
+Figure 9 illustrates a reciprocal donor pair. The origi-
+nal query extends acceptance to has some grass (three
+tokens) for the frisbee scene and child sprinkling
+0
+25
+50
+75
+100
+Fraction of verification rounds (%)
+Qwen2.5-VL
+Qwen3-VL
+46.2%
+50.6%
+a   Image-sensitive round coverage
+−0.05
+0.00
+0.05
+0.10
+0.15
+0.20
+Original − donor acceptance
+(tokens per verification round)
+Qwen2.5-VL
+Qwen3-VL
+b   Gain within each round group
+Image-sensitive
+Other rounds
+Figure 8. Query-image effects on COCO. Sensitive rounds change
+the target successor under the donor image. Intervals are 95%
+donor-pair bootstrap bounds.
+Table 17. Fixed-prefix acceptance gains and losses on COCO.
+Target
+Original
+longer
+Donor
+longer
+Net
+tokens ∆A [95% CI]
+Qwen2.5-VL
+68
+23
++84 +0.079 [+0.052, +0.107]
+Qwen3-VL
+76
+20
++67 +0.056 [+0.029, +0.083]
+cheese onto (five tokens) for the pizza scene. Accep-
+tance stops at the fixed root for both the donor query and
+predictor-only control.
+Spatial interventions.
+For the aircraft-number probe, we
+replace one cell at a time in an 8 × 8 grid with RGB
+(128, 128, 128) or its Gaussian-blurred crop (radius 16
+original-image pixels). Image size, text, visual-token ge-
+ometry, source, increment, pool, and root stay fixed. For
+target successor v, the proposal margin is
+mt(v) = (Wzt)v −
+max
+u∈Vt\{v}(Wzt)u.
+(16)
+Maps show the intervention-induced decrease in margin,
+using unsmoothed signed responses from all 64 cells and
+a shared scale. Peaks coincide with the aircraft number
+(Fig. 11). For the first digit of aircraft number 90, rank
+changes from 1 to 6 under either regional intervention and to
+29 under the donor image. Both aircraft queries retain three
+accepted tokens.
+F
+System Measurements
+F.1
+Request Latency and Output Length
+ReCue reduces mean end-to-end latency in all six SGLang
+target–modality comparisons (Tab. 18).
+On Qwen3-VL
+19
+
+
+Original query
+Donor query
+a   Qwen2.5-VL
+Prefix: …on the grass with its tongue
+out, next to a red frisbee that
+Original query
+3 accepted tokens
+Donor query
+1 accepted token
+has
+some
+grass
+has
+Original query
+Donor query
+b   Qwen3-VL
+Prefix: …are happily making pizzas
+together in a kitchen, with one
+Original query
+5 accepted tokens
+Donor query
+1 accepted token
+child
+sprink
+ling
+cheese
+onto
+child
+Figure 9. Original and donor query examples. Gray marks the fixed root; green marks additional accepted tokens.
+1
+2
+3
+Donor acceptance
+1
+2
+3
+Original acceptance
+a   Qwen2.5-VL
+1
+2
+3
+Donor acceptance
+b   Qwen3-VL
+Original longer
+Donor longer
+Equal
+Figure 10. Per-request mean accepted tokens per round on COCO.
+Dashed line: equality.
+video, mean latency falls from 19.201 s to 11.242 s.
+Table 18. Single-request SGLang latency and decode throughput.
+E2E is mean end-to-end seconds per request.
+Decode token/s
+E2E (s)
+Target
+Input
+AR
+ReCue
+AR
+ReCue
+Qwen2.5-VL-7B
+Image
+33.77
+93.85
+4.384
+1.711
+Qwen3-VL-8B
+Image
+31.75
+78.56
+10.296
+4.246
+LLaVA-NeXT-7B
+Image
+32.15
+79.90
+4.944
+2.172
+Qwen2.5-VL-7B
+Video
+32.55
+62.03
+12.640
+7.710
+Qwen3-VL-8B
+Video
+30.72
+65.60
+19.201
+11.242
+LLaVA-NeXT-7B
+Video
+31.53
+73.36
+15.262
+7.162
+Across the three image targets, longer AR-output bins
+have higher MAT and speedup, reaching 2.81–3.47× AR
+throughput above 256 tokens (Tab. 19). We group native
+main-table requests by AR output length and keep method
+pairs in the same bin. Each bin pools emitted tokens and
+measured decode times, including capped outputs.
+Table 19. Native results grouped by paired AR output length.
+Throughput pools emitted tokens and decode times within each bin.
+Input
+AR length
+n
+MAT
+tok/s
+×AR
+Qwen2.5-VL-7B
+Image
+≤64
+233
+2.972
+83.54
+2.50×
+Image
+65–256
+197
+3.160
+89.24
+2.73×
+Image
+> 256
+70
+3.996
+110.74
+3.47×
+Video
+65–256
+46
+2.647
+58.95
+2.15×
+Video
+> 256
+225
+3.081
+54.27
+2.38×
+Qwen3-VL-8B
+Image
+≤64
+60
+2.682
+60.78
+2.16×
+Image
+65–256
+260
+2.932
+65.96
+2.37×
+Image
+> 256
+180
+3.453
+76.15
+2.81×
+Video
+65–256
+23
+2.606
+49.23
+2.12×
+Video
+> 256
+248
+3.040
+38.36
+2.58×
+LLaVA-NeXT-7B
+Image
+≤64
+217
+2.931
+63.12
+2.11×
+Image
+65–256
+211
+3.278
+72.21
+2.44×
+Image
+> 256
+72
+4.635
+98.21
+3.46×
+Video
+> 256
+271
+3.332
+66.87
+2.48×
+20
+
+
+1
+4
+8
+1
+4
+8
+1
+4
+8
+−4.6
+0
++4.6
+Zoom
+a
+Original
+b
+Gray occlusion
+c
+Local blur
+Rank: 1
+Rank: 6
+Rank: 6
+Token: 9
+Decrease in proposal margin
+Figure 11. Aircraft-number reading with Qwen2.5-VL-7B. Outlined map cells mark the largest margin decrease.
+F.2
+Concurrent Image Serving
+We compare AR, RACER, and ReCue on the same 500
+Qwen3-VL-8B requests at 2, 4, and 8 clients. All runs
+use FlashInfer, decode CUDA Graphs, a 49,152-token KV
+pool, and 16 server slots, with scheduling overlap disabled.
+Both speculative methods verify eight positions. Each pass
+pairs methods on one device; the eight-client setting has
+three passes with rotated order. Throughput and P95 latency
+include visual processing and prefill.
+Table 20. Concurrent serving on Qwen3-VL-8B.
+Load
+Method
+MAT
+Tok/s
+×AR
+P95 (s)
+2
+AR
+1.00
+64.0
+1.00×
+31.7
+RACER
+1.60
+84.8
+1.32×
+21.0
+ReCue
+1.85
+102.5
+1.60×
+18.0
+4
+AR
+1.00
+123.2
+1.00×
+32.7
+RACER
+1.59
+142.5
+1.16×
+24.5
+ReCue
+1.85
+180.1
+1.46×
+20.1
+8
+AR
+1.00
+230.2
+1.00×
+34.8
+RACER
+1.59
+218.9
+0.95×
+31.6
+ReCue
+1.83
+296.5
+1.29×
+24.0
+ReCue reaches 1.29−−1.60× AR and 1.21−−1.35×
+RACER throughput (Fig. 12). Across three eight-client
+passes, the gain over RACER is 35.2%–37.5%.
+F.3
+Repeated Native Timing
+We repeat 400 frozen requests three times per target, using
+20 independent 20-request streams across GQA, TextVQA,
+COCO, CharXiv, and MMMU-Pro. Comparisons cover AR,
+RACER, three RECAP variants (64-node budget, 64 exe-
+cuted positions with padding, or up to 68 native positions),
+and ReCue. RECAP uses the compiled C++ backend, re-
+setting persistent memory per stream and local history per
+request. Input shapes are warmed and method order rotates
+2
+4
+8
+Concurrent requests
+0.8×
+1.0×
+1.2×
+1.4×
+1.6×
+1.8×
+Serving throughput / AR
+ReCue
+RACER
+AR
+Figure 12. Qwen3-VL-8B throughput relative to AR.
+across requests and repeats. Runs use BF16 targets, greedy
+decoding, a 4,096-token KV capacity, EOS or 256 tokens,
+PyTorch 2.5.1+cu121, and Transformers 4.57.0.
+We compute native decode throughput over the decod-
+ing phase. For request throughput, we also time prepara-
+tion, visual encoding, and prefill. The 20,000 benchmark-
+stratified whole-stream bootstrap draws retain each request’s
+three repeats. The 16 baseline throughput contrasts use
+95% simultaneous intervals with Bonferroni adjustment; ab-
+solute throughput uses pointwise 95% intervals (Tab. 22).
+P50/P95 pool all requests and repeats; per-request timing
+CV is the standard deviation across repeats divided by their
+mean (Tab. 23).
+Compared with RECAP using a 64-node budget, Re-
+Cue increases decode throughput by 11.18% on Qwen2.5-
+VL and 9.20% on Qwen3-VL, with corresponding request-
+throughput gains of 8.17% and 8.27%.
+P95 request latency decreases from 3.44 to 3.19 s on
+Qwen2.5-VL and from 4.96 to 4.52 s on Qwen3-VL. Re-
+Cue has median within-request timing CVs of 1.38% and
+0.94%, respectively.
+21
+
+
+Table 21. Repeated native timing. Decode and request throughput pool tokens and corresponding times; brackets are 95% whole-stream
+intervals.
+Method
+MAT
+Decode token/s [CI]
+×AR
+Request token/s [CI]
+×AR
+Qwen2.5-VL-7B
+AR
+1.00
+32.6 [32.6, 32.6]
+1.00×
+30.2 [30.1, 30.3]
+1.00×
+RACER
+2.27
+66.2 [65.3, 66.9]
+2.03×
+56.4 [55.3, 57.2]
+1.87×
+RECAP (64)
+2.71
+76.5 [75.5, 77.4]
+2.35×
+64.2 [62.9, 65.3]
+2.13×
+RECAP (padded 64)
+2.72
+76.3 [75.4, 77.1]
+2.34×
+64.1 [63.0, 65.1]
+2.12×
+RECAP (native ≤68)
+2.73
+75.3 [74.5, 76.1]
+2.31×
+63.5 [62.3, 64.4]
+2.10×
+ReCue
+3.03
+85.0 [84.2, 85.8]
+2.61×
+69.5 [68.2, 70.5]
+2.30×
+Qwen3-VL-8B
+AR
+1.00
+27.6 [27.4, 27.7]
+1.00×
+27.0 [26.9, 27.2]
+1.00×
+RACER
+2.30
+53.2 [52.7, 53.7]
+1.93×
+51.1 [50.6, 51.5]
+1.89×
+RECAP (64)
+2.67
+60.8 [60.2, 61.3]
+2.20×
+58.2 [57.6, 58.7]
+2.15×
+RECAP (padded 64)
+2.67
+60.1 [59.3, 60.9]
+2.18×
+57.5 [56.8, 58.3]
+2.13×
+RECAP (native ≤68)
+2.69
+60.3 [59.6, 60.9]
+2.18×
+57.7 [57.1, 58.3]
+2.13×
+ReCue
+2.95
+66.4 [65.9, 66.8]
+2.41×
+63.0 [62.5, 63.4]
+2.33×
+Table 22. Paired ReCue throughput gains (%) with simultaneous
+95% intervals across 16 contrasts.
+Baseline
+Decode gain [CI]
+Request gain [CI]
+Qwen2.5-VL-7B
+RACER
++28.43
+[+26.83, +30.04]
++23.17
+[+21.86, +24.26]
+RECAP (64)
++11.18
+[+9.95, +12.29]
++8.17
+[+7.11, +9.05]
+RECAP (padded 64)
++11.48
+[+10.47, +12.49]
++8.31
+[+7.42, +9.26]
+RECAP (native ≤68)
++12.91
+[+11.49, +14.21]
++9.48
+[+8.26, +10.64]
+Qwen3-VL-8B
+RACER
++24.70
+[+23.85, +25.67]
++23.30
+[+22.44, +24.25]
+RECAP (64)
++9.20
+[+8.39, +10.14]
++8.27
+[+7.47, +9.19]
+RECAP (padded 64)
++10.46
+[+9.02, +11.81]
++9.49
+[+8.07, +10.80]
+RECAP (native ≤68)
++10.12
+[+9.15, +11.25]
++9.19
+[+8.23, +10.29]
+F.4
+Resident Resources and Cache Work
+Predictor, bank, and history tensors occupy 48.07 MiB for
+Qwen2.5-VL and 51.49 MiB for Qwen3-VL, with shared
+storage counted once (Tab. 24).
+History keys, token-
+embedding keys, and increments use FP32; counts also in-
+clude successor IDs and source indices. The table reports
+preallocated KV capacity and GPU peaks with common
+loaded assets. Copy rows, continuations, temporary buffers,
+and runtime allocations contribute additional storage.
+State storage and candidate readout.
+History stores state
+increments in the target’s hidden dimension d and state keys
+for similarity matching. The language head reads the es-
+timated state on the current candidate IDs, including IDs
+Table 23. Request-latency percentiles and within-request timing
+variability across three repeats.
+Method
+P50 (s)
+P95 (s)
+Median
+CV (%)
+P90
+CV (%)
+Qwen2.5-VL-7B
+AR
+2.36
+8.10
+0.61
+1.58
+RACER
+1.37
+3.88
+1.07
+2.50
+RECAP (64)
+1.22
+3.44
+1.46
+3.62
+RECAP (padded 64)
+1.20
+3.53
+1.35
+3.40
+RECAP (native ≤68)
+1.20
+3.56
+1.41
+3.74
+ReCue
+1.13
+3.19
+1.38
+2.81
+Qwen3-VL-8B
+AR
+9.20
+9.73
+1.67
+4.94
+RACER
+4.15
+5.46
+0.71
+1.65
+RECAP (64)
+3.60
+4.96
+1.42
+3.32
+RECAP (padded 64)
+3.53
+5.00
+1.12
+2.88
+RECAP (native ≤68)
+3.61
+4.98
+1.33
+3.21
+ReCue
+3.29
+4.52
+0.94
+2.05
+Table 24. Resident tensor storage and allocated KV capacity.
+Measurement
+Qwen2.5-VL
+Qwen3-VL
+Predictor (MiB)
+4.40
+4.42
+Source bank (MiB)
+32.92
+34.82
+History (MiB)
+10.75
+12.25
+KV capacity (MiB)
+224
+576
+Peak GPU (GiB)
+16.07
+17.27
+22
+
+
+absent from the selected source’s top-128 list. For a fixed
+historical source and a linear head,
+W(qt + ∆j) = Wqt + W(h+
+j −h−
+j )
+= Wqt + Wh+
+j −Wh−
+j .
+(17)
+This identity also permits a vocabulary-wide score rep-
+resentation.
+For 256 FP32 records, increments oc-
+cupy 3.5/4.0 MiB on Qwen2.5-VL/Qwen3-VL, versus
+148.5/148.4 MiB for vocabulary-wide score increments.
+Matching examines at most 256 local records and 16 bank
+slots; scoring projects at most 256 candidate IDs. Circular
+history bounds storage as output grows. In Fig. 4’s MMMU-
+Pro request, matching, prediction, scoring, and tree construc-
+tion account for 4.25% of decode time. History refresh is
+included in verification and update.
+G
+Sanity Checks
+G.1
+Task Quality
+ReCue and AR obtain identical task scores in all 15 compar-
+isons in Tab. 25. Each benchmark uses 100 questions, greedy
+decoding, and natural EOS or a 1,024-token cap. We use
+normalized exact match for GQA short answers, official soft
+accuracy for TextVQA short answers, and option accuracy
+for MMMU-Pro option letters.
+Table 25. Task scores (%) under greedy decoding.
+GQA
+TextVQA
+MMMU-Pro
+Backend
+AR
+ReCue
+AR
+ReCue
+AR
+ReCue
+Qwen2.5-VL-7B
+Native
+54.0
+54.0
+86.5
+86.5
+42.0
+42.0
+SGLang
+53.0
+53.0
+87.2
+87.2
+41.0
+41.0
+Qwen3-VL-8B
+Native
+57.0
+57.0
+72.8
+72.8
+41.0
+41.0
+SGLang
+57.0
+57.0
+73.4
+73.4
+41.0
+41.0
+LLaVA-NeXT Vicuna-7B
+Native
+53.0
+53.0
+69.2
+69.2
+21.0
+21.0
+G.2
+Verification and Cache Checks
+For TextVQA short answers on the native backend, ReCue
+matches greedy AR token for token through EOS on all 100
+requests for each Qwen model (Tab. 26).
+All 24,576 tests with an eight-token finite-state target
+reproduce the serially verified paths and EOS stops at tree
+budgets of 1, 8, and 64 nodes (Tab. 26). On 100 requests
+per Qwen target, source-selection replay (Sec. D.1) keeps
+prefix KV, candidate pools and their sources, and verifier
+predictions fixed over 13,684 rounds. ReCue tokens and
+accepted paths match the native implementation on every
+request.
+Table 26. Verification and output agreement.
+Check
+Passed / total
+Greedy tree verification
+24,576 / 24,576
+History transfer and fallback
+300 / 300
+History commit and wraparound
+81 / 81
+Current-state preservation
+381 / 381
+Request-history reset
+12 / 12
+Candidate top-4 readout
+36 / 36
+Prefix-verifier isolation
+13,684 / 13,684
+Native ReCue vs. replay
+200 / 200
+Greedy AR: Qwen2.5-VL (TextVQA)
+100 / 100
+Greedy AR: Qwen3-VL (TextVQA)
+100 / 100
+The cache tests confirm the expected transitions and his-
+tory resets and verify that the current query remains un-
+changed until commit. On controlled tensors, candidate
+readout returns the same top four distinct tokens as FP64
+scoring in all 36 pools, with a maximum score error of
+2.39 × 10−5.
+23
