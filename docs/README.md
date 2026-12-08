@@ -6,55 +6,58 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-07
-- 运行时间：2026-12-07 09:01:35 UTC+8
+- 最新运行日期：2026-12-08
+- 运行时间：2026-12-08 14:49:05 UTC+8
 - 运行状态：成功
-- 本次总论文数：11
-- 精读区：0
+- 本次总论文数：12
+- 精读区：1
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《Free Burnside groups of odd exponent: from 557 to 491》（7.1/10）, 《A right-quantum matrix-tree theorem》（7.1/10）, 《ReCue: Hidden-State Recycling for Vision-Language Speculative Decoding》（7.0/10）
+- 今日共生成 12 篇推荐（精读 1 篇，速读 11 篇）
+- 精读：《BioCL-MP: Biological Correspondence Learning for Missing-Modality Prediction in Wild Ginseng Assessment》（8.3/10）
+- 速读：《Demo: Intent-Driven Conversational Root Cause Analysis in Kubernetes Using LLMs and Dependency Graphs》（7.5/10）, 《Algebraic Methods for Constructing Sparse Quantum CSS Codes: Polynomial Supports, Prescribed Roots, and Covers》（7.4/10）, 《Simple weight modules of $\mathfrak{sl}_3$》（6.8/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/07/README](/202612/07/README)
+- 详情：[/202612/08/README](/202612/08/README)
 
 ### 精读区论文标签
-- 本次无精读推荐。
+1. [BioCL-MP: Biological Correspondence Learning for Missing-Modality Prediction in Wild Ginseng Assessment](/202612/08/2612.07707v1-biocl-mp-biological-correspondence-learning-for-missing-modality-prediction-in-wild-ginseng-assessment)  
+   标签：评分：8.3/10
+   evidence：检索回退候选
 
 ### 速读区论文标签
-1. [Free Burnside groups of odd exponent: from 557 to 491](/202612/07/2611.40101v1-free-burnside-groups-of-odd-exponent-from-557-to-491)  
-   标签：评分：7.1/10
+1. [Demo: Intent-Driven Conversational Root Cause Analysis in Kubernetes Using LLMs and Dependency Graphs](/202612/08/2612.07373v1-demo-intent-driven-conversational-root-cause-analysis-in-kubernetes-using-llms-and-dependency-graphs)  
+   标签：评分：7.5/10
    evidence：检索回退候选
-2. [A right-quantum matrix-tree theorem](/202612/07/2611.40123v1-a-right-quantum-matrix-tree-theorem)  
-   标签：评分：7.1/10
+2. [Algebraic Methods for Constructing Sparse Quantum CSS Codes: Polynomial Supports, Prescribed Roots, and Covers](/202612/08/2612.07655v1-algebraic-methods-for-constructing-sparse-quantum-css-codes-polynomial-supports-prescribed-roots-and-covers)  
+   标签：评分：7.4/10
    evidence：检索回退候选
-3. [ReCue: Hidden-State Recycling for Vision-Language Speculative Decoding](/202612/07/2611.40301v1-recue-hidden-state-recycling-for-vision-language-speculative-decoding)  
-   标签：评分：7.0/10
-   evidence：检索回退候选
-4. [Underlying Trees of Floor Diagrams in Genus Zero](/202612/07/2611.40578v1-underlying-trees-of-floor-diagrams-in-genus-zero)  
-   标签：评分：7.0/10
-   evidence：检索回退候选
-5. [Square-Root Error Amplification in Proper Autoregressive Learning](/202612/07/2611.40738v1-square-root-error-amplification-in-proper-autoregressive-learning)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-6. [Dynamics of damped Traub's method applied to polynomials with two distinct roots](/202612/07/2611.40910v1-dynamics-of-damped-traubs-method-applied-to-polynomials-with-two-distinct-roots)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-7. [Relative higher intertwiners and symbol calculus for quantum Borels](/202612/07/2611.40977v1-relative-higher-intertwiners-and-symbol-calculus-for-quantum-borels)  
+3. [Simple weight modules of $\mathfrak{sl}_3$](/202612/08/2612.00426v1-simple-weight-modules-of-mathfraksl3)  
    标签：评分：6.8/10
    evidence：检索回退候选
-8. [Nuclear bound state spectra of $Ω$ and $Ω_{ccc}$](/202612/07/2611.41320v1-nuclear-bound-state-spectra-of--and-ccc)  
-   标签：评分：6.8/10
-   evidence：检索回退候选
-9. [Cosmological polytopes are dual to order polytopes](/202612/07/2611.41570v1-cosmological-polytopes-are-dual-to-order-polytopes)  
-   标签：评分：6.8/10
-   evidence：检索回退候选
-10. [Maximum total distance under radius and diameter constraints: algorithms, asymptotics, and structure](/202612/07/2611.41641v1-maximum-total-distance-under-radius-and-diameter-constraints-algorithms-asymptotics-and-structure)  
+4. [Exponential Thickness Scaling of Electrical Transport Under Extreme Confinement: Implications for Ultrathin MoSi Devices](/202612/08/2612.00569v1-exponential-thickness-scaling-of-electrical-transport-under-extreme-confinement-implications-for-ultrathin-mosi-devices)  
    标签：评分：6.7/10
    evidence：检索回退候选
-11. [Exponentially Tilted SBI and Splitting Methods for Conditionally Affine Square-Root Diffusions](/202612/07/2612.00208v1-exponentially-tilted-sbi-and-splitting-methods-for-conditionally-affine-square-root-diffusions)  
+5. [Unified Time-Domain Matrix-Pencil Structure of Cell Death and Mutagenesis: One-Target (n-1)-th Root Collapse, Nonrepairable and Spontaneous Cell-Death Extensions, and Multi-Tier Dynamical Validation](/202612/08/2612.01031v1-unified-time-domain-matrix-pencil-structure-of-cell-death-and-mutagenesis-one-target-n-1-th-root-collapse-nonrepairable-and-spontaneous-cell-death-extensions-and-multi-tier-dynamical-validation)  
    标签：评分：6.6/10
+   evidence：检索回退候选
+6. [Characters of $E_6(\mathbb{C})$, $E_7(\mathbb{C})$ and $E_8(\mathbb{C})$ at involutions](/202612/08/2612.01171v1-characters-of-e6mathbbc-e7mathbbc-and-e8mathbbc-at-involutions)  
+   标签：评分：6.6/10
+   evidence：检索回退候选
+7. [Dependency-Complete Tool Discovery for Enterprise AI Agents](/202612/08/2612.01375v1-dependency-complete-tool-discovery-for-enterprise-ai-agents)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+8. [Anomaly cancellation and the existence of gauge-invariant Weyl measures on the lattice](/202612/08/2612.01398v1-anomaly-cancellation-and-the-existence-of-gauge-invariant-weyl-measures-on-the-lattice)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+9. [On some Sublattices of the Niemeier Lattice with Root System $A_1^{24}$ and their Theta Functions](/202612/08/2612.01912v1-on-some-sublattices-of-the-niemeier-lattice-with-root-system-a124-and-their-theta-functions)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+10. [Investigation of compact singly heavy $qqqq\bar{Q}$ pentaquark systems via deep-neural-network-based variational Monte Carlo approach](/202612/08/2612.02043v1-investigation-of-compact-singly-heavy-qqqqbarq-pentaquark-systems-via-deep-neural-network-based-variational-monte-carlo-approach)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+11. [Rigorous bounds on transport for hydrodynamic models](/202612/08/2612.02945v1-rigorous-bounds-on-transport-for-hydrodynamic-models)  
+   标签：评分：6.3/10
    evidence：检索回退候选
 
 
