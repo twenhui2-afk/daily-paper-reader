@@ -6,58 +6,73 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-08
-- 运行时间：2026-12-08 14:49:05 UTC+8
+- 最新运行日期：2026-12-09
+- 运行时间：2026-12-09 11:59:46 UTC+8
 - 运行状态：成功
-- 本次总论文数：12
-- 精读区：1
+- 本次总论文数：17
+- 精读区：6
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 12 篇推荐（精读 1 篇，速读 11 篇）
-- 精读：《BioCL-MP: Biological Correspondence Learning for Missing-Modality Prediction in Wild Ginseng Assessment》（8.3/10）
-- 速读：《Demo: Intent-Driven Conversational Root Cause Analysis in Kubernetes Using LLMs and Dependency Graphs》（7.5/10）, 《Algebraic Methods for Constructing Sparse Quantum CSS Codes: Polynomial Supports, Prescribed Roots, and Covers》（7.4/10）, 《Simple weight modules of $\mathfrak{sl}_3$》（6.8/10）
+- 今日共生成 17 篇推荐（精读 6 篇，速读 11 篇）
+- 精读：《Harvest-Now, Forge-Later: Classical Trust Ends at Removal, Not Adoption》（8.5/10）, 《Discovering Multiple Root Causes with Few Anomalous Samples: A Causal Graphical Approach under Mean-Shift Interventions》（8.3/10）
+- 速读：《Attainable limits for polynomial-like iterative equations with coalescing equal-modulus roots》（7.4/10）, 《Semigroup associated with a hypersurface》（7.3/10）, 《Synchrophasor Data-Driven Investigation of Real-World Unstable Controller Dynamics》（7.3/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/08/README](/202612/08/README)
+- 详情：[/202612/09/README](/202612/09/README)
 
 ### 精读区论文标签
-1. [BioCL-MP: Biological Correspondence Learning for Missing-Modality Prediction in Wild Ginseng Assessment](/202612/08/2612.07707v1-biocl-mp-biological-correspondence-learning-for-missing-modality-prediction-in-wild-ginseng-assessment)  
+1. [Harvest-Now, Forge-Later: Classical Trust Ends at Removal, Not Adoption](/202612/09/2612.11354v1-harvest-now-forge-later-classical-trust-ends-at-removal-not-adoption)  
+   标签：评分：8.5/10
+   evidence：检索回退候选
+2. [Discovering Multiple Root Causes with Few Anomalous Samples: A Causal Graphical Approach under Mean-Shift Interventions](/202612/09/2612.09795v1-discovering-multiple-root-causes-with-few-anomalous-samples-a-causal-graphical-approach-under-mean-shift-interventions)  
    标签：评分：8.3/10
+   evidence：检索回退候选
+3. [Multiple root cause discovery via iterative residual screening](/202612/09/2612.10815v1-multiple-root-cause-discovery-via-iterative-residual-screening)  
+   标签：评分：8.2/10
+   evidence：检索回退候选
+4. [TRACE: Training-Free Visual Anomaly Detection and Root-Cause Explanation for Multivariate Time Series](/202612/09/2612.10987v1-trace-training-free-visual-anomaly-detection-and-root-cause-explanation-for-multivariate-time-series)  
+   标签：评分：8.1/10
+   evidence：检索回退候选
+5. [Positive roots of fewnomial systems: unified lower and upper bounds, and a sharp bivariate five-monomial bound](/202612/09/2612.11382v1-positive-roots-of-fewnomial-systems-unified-lower-and-upper-bounds-and-a-sharp-bivariate-five-monomial-bound)  
+   标签：评分：8.0/10
+   evidence：检索回退候选
+6. [History laws, susceptible depletion, and comparison principles in Brownian SIR Epidemics](/202612/09/2612.11572v1-history-laws-susceptible-depletion-and-comparison-principles-in-brownian-sir-epidemics)  
+   标签：评分：8.0/10
    evidence：检索回退候选
 
 ### 速读区论文标签
-1. [Demo: Intent-Driven Conversational Root Cause Analysis in Kubernetes Using LLMs and Dependency Graphs](/202612/08/2612.07373v1-demo-intent-driven-conversational-root-cause-analysis-in-kubernetes-using-llms-and-dependency-graphs)  
-   标签：评分：7.5/10
-   evidence：检索回退候选
-2. [Algebraic Methods for Constructing Sparse Quantum CSS Codes: Polynomial Supports, Prescribed Roots, and Covers](/202612/08/2612.07655v1-algebraic-methods-for-constructing-sparse-quantum-css-codes-polynomial-supports-prescribed-roots-and-covers)  
+1. [Attainable limits for polynomial-like iterative equations with coalescing equal-modulus roots](/202612/09/2612.09856v1-attainable-limits-for-polynomial-like-iterative-equations-with-coalescing-equal-modulus-roots)  
    标签：评分：7.4/10
    evidence：检索回退候选
-3. [Simple weight modules of $\mathfrak{sl}_3$](/202612/08/2612.00426v1-simple-weight-modules-of-mathfraksl3)  
-   标签：评分：6.8/10
+2. [Semigroup associated with a hypersurface](/202612/09/2612.09965v1-semigroup-associated-with-a-hypersurface)  
+   标签：评分：7.3/10
    evidence：检索回退候选
-4. [Exponential Thickness Scaling of Electrical Transport Under Extreme Confinement: Implications for Ultrathin MoSi Devices](/202612/08/2612.00569v1-exponential-thickness-scaling-of-electrical-transport-under-extreme-confinement-implications-for-ultrathin-mosi-devices)  
-   标签：评分：6.7/10
+3. [Synchrophasor Data-Driven Investigation of Real-World Unstable Controller Dynamics](/202612/09/2612.10084v1-synchrophasor-data-driven-investigation-of-real-world-unstable-controller-dynamics)  
+   标签：评分：7.3/10
    evidence：检索回退候选
-5. [Unified Time-Domain Matrix-Pencil Structure of Cell Death and Mutagenesis: One-Target (n-1)-th Root Collapse, Nonrepairable and Spontaneous Cell-Death Extensions, and Multi-Tier Dynamical Validation](/202612/08/2612.01031v1-unified-time-domain-matrix-pencil-structure-of-cell-death-and-mutagenesis-one-target-n-1-th-root-collapse-nonrepairable-and-spontaneous-cell-death-extensions-and-multi-tier-dynamical-validation)  
-   标签：评分：6.6/10
+4. [TxRCA-Bench: Evaluating Agentic Root-Cause Analysis of EVM Exploits from On-Chain Evidence](/202612/09/2612.10624v1-txrca-bench-evaluating-agentic-root-cause-analysis-of-evm-exploits-from-on-chain-evidence)  
+   标签：评分：7.2/10
    evidence：检索回退候选
-6. [Characters of $E_6(\mathbb{C})$, $E_7(\mathbb{C})$ and $E_8(\mathbb{C})$ at involutions](/202612/08/2612.01171v1-characters-of-e6mathbbc-e7mathbbc-and-e8mathbbc-at-involutions)  
-   标签：评分：6.6/10
+5. [Uniform Hurwitz Stability of Polynomial Families with Unbounded Coefficients](/202612/09/2612.11199v1-uniform-hurwitz-stability-of-polynomial-families-with-unbounded-coefficients)  
+   标签：评分：7.2/10
    evidence：检索回退候选
-7. [Dependency-Complete Tool Discovery for Enterprise AI Agents](/202612/08/2612.01375v1-dependency-complete-tool-discovery-for-enterprise-ai-agents)  
-   标签：评分：6.5/10
+6. [Degenerate Lusztig Integral Forms for Basic Classical Lie Superalgebras](/202612/09/2612.11459v1-degenerate-lusztig-integral-forms-for-basic-classical-lie-superalgebras)  
+   标签：评分：7.1/10
    evidence：检索回退候选
-8. [Anomaly cancellation and the existence of gauge-invariant Weyl measures on the lattice](/202612/08/2612.01398v1-anomaly-cancellation-and-the-existence-of-gauge-invariant-weyl-measures-on-the-lattice)  
-   标签：评分：6.5/10
+7. [Path Lifting for the Schur-Horn Map](/202612/09/2612.03004v1-path-lifting-for-the-schur-horn-map)  
+   标签：评分：6.2/10
    evidence：检索回退候选
-9. [On some Sublattices of the Niemeier Lattice with Root System $A_1^{24}$ and their Theta Functions](/202612/08/2612.01912v1-on-some-sublattices-of-the-niemeier-lattice-with-root-system-a124-and-their-theta-functions)  
-   标签：评分：6.4/10
+8. [InterTrojan: Interaction-Aware Backdoor Attacks on Multi-Agent Vision-Language-Action Systems](/202612/09/2612.03110v1-intertrojan-interaction-aware-backdoor-attacks-on-multi-agent-vision-language-action-systems)  
+   标签：评分：6.2/10
    evidence：检索回退候选
-10. [Investigation of compact singly heavy $qqqq\bar{Q}$ pentaquark systems via deep-neural-network-based variational Monte Carlo approach](/202612/08/2612.02043v1-investigation-of-compact-singly-heavy-qqqqbarq-pentaquark-systems-via-deep-neural-network-based-variational-monte-carlo-approach)  
-   标签：评分：6.4/10
+9. [Exceptional points in the Schwarzschild Regge-pole spectrum](/202612/09/2612.03457v1-exceptional-points-in-the-schwarzschild-regge-pole-spectrum)  
+   标签：评分：6.1/10
    evidence：检索回退候选
-11. [Rigorous bounds on transport for hydrodynamic models](/202612/08/2612.02945v1-rigorous-bounds-on-transport-for-hydrodynamic-models)  
-   标签：评分：6.3/10
+10. [The Complexity of Connecting Polygons](/202612/09/2612.05360v1-the-complexity-of-connecting-polygons)  
+   标签：评分：6.1/10
+   evidence：检索回退候选
+11. [Physics-Informed Adaptive Weighted Reconstruction for Drift Error Correction of Magnetic-Array Current Sensors](/202612/09/2612.05514v1-physics-informed-adaptive-weighted-reconstruction-for-drift-error-correction-of-magnetic-array-current-sensors)  
+   标签：评分：6.0/10
    evidence：检索回退候选
 
 
