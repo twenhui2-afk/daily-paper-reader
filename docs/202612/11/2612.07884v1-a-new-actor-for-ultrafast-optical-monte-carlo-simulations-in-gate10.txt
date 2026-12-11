@@ -1,0 +1,658 @@
+Title: A new actor for ultrafast optical Monte Carlo simulations in GATE10
+
+URL Source: https://arxiv.org/pdf/2612.07884v1
+
+Published Time: Mon, 07 Dec 2026 03:33:56 GMT
+
+Number of Pages: 28
+
+Markdown Content:
+# A new actor for ultrafast optical Monte Carlo simulations in GATE10 
+
+Stephan Naunheim 1,† , Brandon Pardi 2 , Elizabeth Melton 1, and Emilie Roncali 1,3
+
+> 1
+
+Department of Biomedical Engineering, University of California Davis, Davis, CA, USA 
+
+> 2
+
+Department of Computer Science, University of California Davis, Davis, CA, USA 
+
+> 3
+
+Department of Radiology, University of California Davis Health, Sacramento, CA, USA 
+
+> †
+
+corresponding author E-mail: snaunheim@ucdavis.edu 
+
+Abstract. 
+
+Monte Carlo simulations of scintillation detectors either track every optical photon, which restricts them to single detectors and modest statistics, or omit optical photon transport and lose the detailed detector response. We present and characterize a novel GATE10 actor that couples arbitrary conditional generative models to the simulation as a surrogate for optical photon transport. As surrogate, we use conditional neural spline flows of a 13 × 13 LSO array. We evaluate the actor in three stages. First, we validate the actor-generated data against a full optical simulation using statistical observables. Second, we measure the speedup as a function of model size (36 models with 2 × 10 4 to 6 × 10 5 parameters), inference settings and number of simulated primaries. Third, we study how physical parameters, namely light yield and array geometry, affect the speedup. All detector observables agree with the full optical simulation within statistical fluctuations. On one CPU thread and one GPU, the event loop runs about 4000 times faster than the single-threaded reference with ROOT output, up to 26 000 times faster with NumPy output, and 680 to 1590 times faster with online center-of-gravity (COG) positioning. A simulation of a 13 × 13 LSO array with 10 6 γ-photons of 511 keV, which would take about 17 days with the reference, finishes in about 6 min (ROOT), 1.2 min (NumPy) or 26 min (online COG). As the actor’s run time depends only on the detected photons, while the reference slows down with every optical interface, the speedup increases with segmentation, from about 140 for a single crystal to 4000 for the 13 × 13 array. The actor is the first interface in GATE10 that couples generative surrogates for optical transport directly to the running simulation, independent of the model architecture. By reducing the simulation time of realistic scintillation detectors, it makes it possible to bridge detector-level and system-level modeling. 
+
+Keywords : GATE, simulation, Monte Carlo, detectors, flow models, optical photon transport arXiv:2612.07884v1 [physics.ins-det] 4 Dec 2026 Ultrafast optical simulations in GATE10 2
+
+1. Introduction 
+
+Monte Carlo simulations of scintillation-based detection and imaging systems face a dilemma. Tracking every scintillation photon models the detector response with high fidelity, but at a computational cost that limits such simulations to single detectors, often with simplified geometries and modest statistics. Omitting optical transport makes large-system and high-statistics simulations feasible, but replaces the scintillation light transport with analytical approximations that may not fully capture detector and system performance. This dilemma also hinders the development of new detection systems, since novel detector designs and readout schemes are typically simulated before they are built. If the simulation is confined to a simplified version of the detector, or lacks optical detail at the system level, it can only partially inform the prototyping. In positron emission tomography (PET) [1, 2], for instance, each annihilation photon absorbed in Bismuth Germanate (BGO) or Lutetium Oxyorthosilicate (LSO) releases about 4000 to 13 000 scintillation photons [3], of which only a fraction reaches the photosensor. Recent trends in system design lean towards scanners with very high sensitivity comprising enormous numbers of detectors [2, 4] due to increased relevance in clinical studies [5–7]. However, many detectors in combination with a large number of particles to track is not the only challenge, since simulation time also grows with the complexity of the array’s geometry (more optical interfaces and more reflections), making it hard to simulate highly segmented detectors for high-resolution applications, e.g., brain imaging [8, 9]. Omitting optical photon transport, light sharing, the depth-of-interaction (DOI) dependence of the light distribution, time-of-flight (TOF) and timestamp characteristics, and photon statistics together with their impact on energy resolution are either neglected or replaced by heavily simplified approximations. Recent developments in instrumentation research show that detector performance can improve substantially when machine-learning methods exploit a wide range of detection features [10–16]. These methods use photon-level information that system simulations omit, and training them may require many events. In the future, those models will expand to system level [17], where information from many detectors is combined, for example, to identify inter-detector scatter [18]. Such methods require high-fidelity photon-level data from a complete system, which current state-of-the-art simulation frameworks lack due to the computational bottleneck of Monte Carlo simulations. Two strategies have emerged to resolve this dilemma. The first approach accelerates the tracking itself by graphics processing unit (GPU)-based ray tracing [19–21]. Since scintillation photons propagate independently of each other, their transport is well suited to the massive parallelism capability of GPUs computing [22]. The approach requires no training and applies to any detector whose geometry and surface models are supported because the optical processes of the standard Monte Carlo simulation are re-implemented on the GPU [19]. However, as in conventional optical photon transport, every emitted photon is tracked, including those that never reach the sensor, so the simulation time grows with the number of reflections and the length of the optical paths. Moreover, in applications with few photons per event, the overhead of offloading each event to the GPU can outweigh the gain, unless many events are aggregated into a single GPU call [20]. The second strategy replaces the tracking with surrogate models that learn the distribution of detected photons for a specific detector [23–30]. These models are trained on data from full optical simulations and are therefore only valid for the detector configuration used during training. Recent work has taken a first step towards generalization across detector geometries by conditioning the generative model on a geometry-agnostic physical prior [31]. The main advantage of these surrogate models is their cost, which scales only with the number of photons reaching the sensor and is independent of the detector’s optical complexity. This makes them particularly suited to highly segmented arrays, where photon tracking is most expensive. For optical photon transport, these models are conditioned on the emission location of the scintillation photons. They are independent of the source, the energy spectrum, and the irradiation geometry. A trained model can therefore serve any simulation of the same detector. For both GPU computing and artificial intelligence (AI) surrogates, the gain in a complete simulation also depends on how the accelerated component is coupled to the remaining transport, e.g., how often Ultrafast optical simulations in GATE10 3
+
+Figure 1: Exemplary simulation of a full PET system in combination with the generative optical actor (16 rings of 48 modules, each a 13 × 13 array of 0.985 × 0.985 × 20 mm 3 LSO crystals, totaling 129,792 scintillation elements). Each dot is one optical photon at the sensor face, colored from early (purple) to late (yellow) events. it is invoked, how its input is collected, and how its output is processed and stored. In this work, we develop and characterize a novel actor coupling GATE10 [32, 33] with arbitrary conditional generative models that comply with a declared interface. The new actor supports offline and online workflows, so all individual photon data can be written out or directly processed in a digitizer chain. Model integration follows a plug-and-play approach so that users can employ their own models with custom output features and without having to change anything in GATE’s source code. By design, the actor workflow separates the simulation responsibilities between GATE/Geant4, the actor, and the surrogate model. Geant4 [34, 35] handles the non-optical particle transport including all physical processes. The actor interfaces between the simulation framework and the model, and handles communication, required data transformations and finally post-processing. The model is ultimately responsible for generating individual optical photons at the sensor surface. In this work, we characterize the actor across three consecutive stages and examine different working modes (pooled vs. event-wise pooled) and output formats (ROOT [36] vs. NumPy [37]). First, we validate whether the actor reproduces the gold-standard full optical photon transport. Second, we investigate the actor’s speedup capabilities across model size, inference settings, and the number of simulated primaries. Third, we examine how different physical settings, e.g., different light yields or detector geometries, impact the achievable speedup. The results show that the actor reproduces the full optical simulation within the Monte Carlo intrinsic statistical fluctuation for all detector observables considered. In the event loop, the actor runs about 4000 times faster than the reference simulation with GATE’s default ROOT output, and up to 26 000 times faster with uncompressed NumPy output (see Figure 4). When feeding the generated data into a subsequent digitizer that processes the photons online, the speedup is 680 to 1590. The actor’s run time depends only on the number of detected photons, while the reference’s runtime also grows with the geometric complexity of the array, so that the speedup increases with detector segmentation, from about 140 for a single crystal to about 4000 for the 13 × 13 array. Even an ideally scaling reference simulation would need more than 4000 (ROOT) or 20 000 (NumPy) CPU threads (see Figure 11) to match the actor that runs on a single CPU thread and one GPU. This new GATE 10 actor makes it possible to combine detector-level and system-level modeling (see Figure 1) in a fast and efficient way for the first time, which will benefit instrumentation research, as well as the field of image reconstruction [38]. Ultrafast optical simulations in GATE10 4Detector / System Setup 
+
+> Geant4 tracks the gamma photons through phantom and scanner, with optical physics switched off
+> HitsCollectionActor
+> Records every energy deposit in the crystals (energy, position, time)
+> OpticalGenerativeActor
+> Samples the scintillation photon count per hit, then a GPU model generates the photons directly at the sensor
+> Post-Processing
+> Photons are passed to further digitizers or written to disk
+
+Figure 2: Schematic workflow of simulations employing the new DigitizerOpticalGenerativeActor. GATE’s pre-existing DigitizerHitsCollectionActor is attached to the modules defined in the user’s detector or system simulation setup. The collected hits are forwarded to the DigitizerOpticalGenerativeActor, which generates individual optical photons detected at the sensor surface. Subsequent actors can further process the generated data, or the full information about all detected optical photons can be stored on disk. 
+
+2. Materials 
+
+2.1. Actor Workflow & Model Interface 
+
+The new actor (DigitizerOpticalGenerativeActor [39]) replaces optical photon tracking with a trained generative model that provides individual photon detection information (see Figure 2). While the trained model is responsible for the optical photons, Geant4 continues to handle all non-optical particle transport, including γ-photons and electrons, as in a classical simulation. Every energy deposition in the scintillation crystals is called a hit and stored by GATE’s DigitizerHitsCollectionActor with definable properties. The deposited energy, location, and emission time are needed to use the DigitizerOpticalGenerativeActor. For a conventional scintillator material, e.g., LSO, an absorbed γ-photon typically creates multiple hits within the detector. The hit information is passed to the generative actor, which calls the model generating the detected optical photons and skips the time-consuming tracking step. 
+
+Photon Count & Detection Efficiency The generative actor automatically decides how many optical photons per hit are generated and uses the same logic as Geant4’s G4Scintillation . Depending on the deposited energy Edep and the scintillation yield Y , the mean is μ = Edep Y , and the photon count N is drawn from a Gaussian of width R√μ for μ > 10 and from a Poisson distribution otherwise, where R
+
+is the resolution scale of the material [32, 33]. Scintillation yield and resolution are read from the same optical material database used by a full optical simulation. Only a small fraction of scintillation photons emitted by a hit reach the sensor to be detected. Therefore, the actor estimates the number of detected photons (which defines the number of photons the model needs to generate) with a binomial draw, Ndet ∼ Binomial( N, ε (r)), where ε(r) is the probability that a photon emitted at position r reaches the sensor. ε is stored as a map on a grid in the module frame and shipped with the model. For the crystal array used here, it is interpolated by the nearest neighbor in the transverse plane and linearly along the depth. An optional global factor, e.g., the sensor’s photon detection efficiency, scales the map. Finally, the model generates Ndet individual photons. 
+
+Model Interface During training, the generative models learn the underlying detection distributions given the emission location. In the proposed GATE workflow, this means that for each scintillation photon, the model receives the emission location and returns a vector of photon features that characterize a detected Ultrafast optical simulations in GATE10 5photon. The actor adds the hit time to the generated transit time. Model and actor are separated, allowing a plug-and-play approach when integrating the model into the workflow. Here, we use models trained in PyTorch [40] and exported to ONNX [41, 42], but it is also possible to have TorchScript models or plain Python objects. The interface between actor and model is defined by a manifest file, shipped alongside the model. It states the axis order, origin offset, and units the model expects. It also declares the model’s output features and maps them to known GATE digitizer attributes. The manifest also allows pre-defined operations, e.g., converting optical detection positions from the detector-local frame to the world frame, or outputting features not generated by the model but needed for post-processing. In this performance evaluation, we follow the established work [29, 30] and let the model generate the detection position on the sensor surface, the momentum components along the three spatial axes, the energy of the optical photons, and the detection timestamp. 
+
+Model Call Modes There are fixed costs when calling a model. Because a full event consists of multiple hits and only a fraction of emitted scintillation photons reach the sensor surface, calling the model once per hit would mean most inference time is spent on call overhead. In order to optimally use the GPU, the actor offers different ways to call the model: (i) Pooled: the actor collects one model input per photon to be generated in a buffer. Once it holds B
+
+inputs, the model is called once. The buffer is kept across events, so a call spans many events, and the remainder is processed at the end of the run. The output is complete, but no longer synchronous with GATE’s event loop. This mode is meant for writing the photons to disk and processing them offline. (ii) Event-wise Pooled: the buffer is emptied at the end of every event, so a call covers one event. Digitizers that group their input per event, e.g., GATE’s adder and readout, can then process the photons online. 
+
+Output & Execution The digitizer chain is a powerful tool enabling online processing. However, we think the most common use case of the new actor workflow will be storing the individual optical photon data to disk. This lets users test different post-processing steps and specific sensor readout schemes. Therefore, it is crucial to evaluate the novel actor’s performance when writing out all simulation data. The standard output of a digitizer collection in GATE is ROOT with the zlib-compression level 1. In addition, an experimental NumPy output is available that writes data without compression. 
+
+2.2. Generative Model & Computing Settings Flow Model The actor is separated from the model, and the acceleration does not depend on the model architecture (GAN, Flow, Diffusion, etc.) itself, but rather on its inference speed on the GPU. In this study, we use conditional neural spline flow models [43], developed and trained within the OptiGAN project [26, 27, 30]. The flow is a stack of coupling layers, whereas in each layer a small fully connected network predicts the parameter of a spline transformation. In this work, we vary three hyperparameters that define model size: the number of coupling layers L, the hidden width of the network H, and the number of spline bins K. To evaluate the effect of the network complexity on the speed-up, we train 36 models with unique hyperparameter combinations ( L ∈ { 4, 8, 12 }, H ∈ { 32 , 64 , 128 } and K ∈ { 8, 12 , 16 , 20 }) and use the models’ state at the 300th epoch to perform throughput measurements. The number of trainable parameters P is given as 
+
+P = L [H (H + 55) + 3 ( H + 1)(3 K + 1)] . (1) All models are trained on the same dataset based on a 13 × 13 LSO detector array. Each scintillator element encloses a volume of 0.985 mm × 0.985 mm × 20 mm and is wrapped in polished enhanced specular reflector (ESR)-foil modeled with the DavisLUT model [44]. A layer made of epoxy with a thickness of 15 μm couples the detector array to the silicon photomultiplier (SiPM), which is modeled as a 100 μm thick SiO 2 layer. Each model is exported as an ONNX graph that takes one deposition position per photon and returns the Ultrafast optical simulations in GATE10 6detection features. The interface manifest, the efficiency map, and the ONNX model together define a bundle. To separate the network cost from the rest of the simulation, we also use a null model with the same interface that returns only constants. 
+
+Computing Settings We measure all run times on one workstation (see Table 1). Geant4 runs in a single CPU thread, while the model runs on a single GPU through ONNX Runtime with the CUDA execution provider. Table 1: Hardware and software used for all run time measurements. Component Specification CPU AMD Ryzen 9 9950X, 16 cores / 32 threads, up to 5.7 GHz Main memory 64 GB GPU NVIDIA GeForce RTX 5080, 16 GB Storage (output) NVMe SSD Operating system Ubuntu 24.04 LTS GPU driver, CUDA NVIDIA 595.99, CUDA 13.0, cuDNN 9.20 GATE GATE 10.1.1-311 (g0bc96f822) with the new actor Geant4 Geant4 11.4.p02 Inference ONNX Runtime (GPU) 1.28.0 
+
+3. Methods 
+
+We evaluate the actor in three consecutive stages, explained in detail in the following sections. First, we test whether the actor workflow reproduces the results of a conventional reference simulation. Second, we assess how model size, buffer size, and post-processing steps affect the achievable speedup. Third, we estimate the speedup S to expect for different physical scenarios, e.g., a different light yield or a different array topology. We define the speedup S as the ratio of the simulation times of the reference and the actor runs, 
+
+S(Nγ ;⃗ θmodel ,⃗ θ phys ) = Tref (Nγ ;⃗ θphys )
+
+Tactor (Nγ ;⃗ θmodel ,⃗ θ phys ) , (2) where Nγ denotes the number of simulated primaries, ⃗ θmodel the model parameters, and ⃗ θphys the physical settings. We model each simulation time as a fixed startup time tstart plus a constant average time per primary tγ ,
+
+T (Nγ ;⃗ θ) = tstart (⃗ θ) + Nγ tγ (⃗θ). (3) The startup time comprises all one-time costs outside the event loop, e.g., starting the process, building the geometry and the physics tables, and, for the actor, loading the model and setting up the GPU. Since the GPU setup takes place during the first model call, tstart accounts for the excess duration of this call over the mean duration of all subsequent calls. Hence, tγ covers the event loop only. According to Equation (3), 
+
+S depends on the run length and approaches the speedup of the event loop for large Nγ , which allows us to define S∞ as: 
+
+S∞(⃗θmodel ,⃗ θ phys ) = lim   
+
+> Nγ→∞
+
+S = tref  
+
+> γ
+
+(⃗θphys )
+
+tactor  
+
+> γ
+
+(⃗ θmodel ,⃗ θ phys ) . (4) Unless stated otherwise, we report S∞, since it does not depend on the run length and isolates the acceleration of the event loop. We then evaluate the full run-length dependence S(Nγ ) in the second stage, where we also verify Equation (3) by measuring complete runs over a range of Nγ values. All stages share the same general simulation setup. A thin emission source of γ-photons is located 5 mm Ultrafast optical simulations in GATE10 7above the top surface of the array. Its base area matches that of the array to mimic flood irradiation. The 
+
+γ-photons have a constant energy of 511 keV and are emitted as a parallel beam perpendicular to the top surface of the array. 
+
+3.1. Actor Validation 
+
+Before assessing the speedup, we verify that the actor reproduces the physical response obtained with the gold-standard full optical photon transport. We therefore perform three simulation runs with full optical transport and three runs with the novel actor workflow. For the validation, we use the model with 
+
+L = 8, H = 32, K = 20 after 295 epochs, which scored best on our holistic assessment scheme with a held-out dataset (see [30]) among all 36 models, although the differences between the models were small. Since the flood simulation of this stage is part of neither the training nor the model selection, it provides an independent test of the actor. Each run comprises 10 000 γ-photons of 511 keV energy, using random seeds 1, 2 and 3. Although GATE’s seed setting is forwarded to the model, reference runs and actor runs use different random-number-drawing mechanisms, thus, runs with the same seed may differ when comparing individual optical photons. Since both simulation modes follow the same underlying probability distributions defined by the physical setting, we can statistically compare detector observables. In order to quantify this, we determine the Wasserstein distance W [45, 46], 
+
+W (P, Q ) = 
+
+Z ∞−∞ 
+
+|FP (x) − FQ(x)| dx, (5) where P and Q are the event-wise observable distributions of two runs, and FP and FQ denote the empirical cumulative distribution functions. W requires no binning and is expressed in the units of the respective observable. It corresponds to the mean shift per event that transforms one distribution into the other. Due to the stochastic nature of the Monte Carlo simulation, the Wasserstein distance of one observable between two independent simulation runs yields W > 0. Therefore, the goal is to evaluate whether the Wasserstein distance between the actor and reference runs falls within the natural statistical fluctuation of the reference simulation. To do so, for each observable, we pool the events from the three reference runs and randomly divide them 1000 times into two disjoint subsets, each the size of a single run. The 1000 resulting distances form the distribution of W -distances expected between two independent reference runs. Each of the nine combinations of reference and actor runs is then located within this distribution, as if it were a further pair of reference runs: its percentile is the share of the 1000 distances that are smaller. If the actor reproduces the reference, the percentiles of the nine pairs are similarly distributed between 0 and 100, and about 5 % of the pairs fall outside the central 95 % interval, i.e., below its 2.5 % or above its 97.5 % quantile. We use observables accessible to a real detector, which are the total deposited energy, the number of crystals with an energy deposit, the number of optical photons reaching the photodetector and their mean energy, the arrival time of the first optical photon relative to the first energy deposit, and the light centroid in x and y.In addition, we compare the crystal map, i.e., the share pi of detected photons in each of the 169 crystals, where each photon is assigned to the crystal whose cross-section contains its detection position. Since the map is not a per-event distribution, we use the share of photons in other crystals, D = 12
+
+P 
+
+> i
+
+|pi − qi|, as its distance instead of W .
+
+3.2. Model Complexity 
+
+The achievable acceleration may depend on the model complexity and the processing modes. In this part, we assess how the size of the generative model, the call mode, and the output format affect the acceleration. We also investigate the time spent on different parts of the workflow. Since the study’s scope is about the impact of the model complexity and not the actual quality of the model’s prediction, the 36 models described in Section 2.2 serve as a sample of different model complexities and are exported as ONNX graphs after training for 300 epochs. Each model is run in two different call modes, pooled and event-wise pooled. In the pooled mode, Ultrafast optical simulations in GATE10 8the buffer size is B = 50 000 optical photons, and all the generated data is written to the disk, which comprises ten features per generated optical photon (sensor detection position X, sensor detection position Y, sensor detection position Z, detected momentum X, detected momentum Y, detected momentum Z, energy, time, volume of the hit, event ID). In event-wise pooling, GATE’s adder digitizer computes the center-of-gravity (COG) of each event, and only this quantity is written to disk. In both modes, the hits digitizer collection is written out as well. As reference we perform a simulation with full optical photon transport under identical settings, which writes out the hits collection as well as the detected optical photon data with the same ten features. To identify the time spent in the different parts of the workflow, we decompose the pooled mode run time in a sequence of four runs, where we add a new component each run. Thus, the first run is a simulation without any optical photon transport, which writes out hits only. Secondly, we add to that a null generator, which essentially measures the influence of the bare actor without having attached a neural network and also does not write out optical photon data. In the third run, we add a realistic generator network from our set of trained models ( L = 8, H = 32, K = 20) but again without any optical photon output. In the fourth run, we enable the optical photon output. The buffer size B determines how many optical photons fit in one model call and, consequently, how many times a model must be called during a simulation run with a given activity or number of primaries. Since there are fixed costs with each model call, we vary the size of B ∈ { 300, 1000, 5000, 20 000, 50 000, 200 000, 1 000 000 } to investigate this effect. Besides that, another set of fixed costs comes from the simulation itself (e.g., geometry construction, loading of physics tables, etc.), so that we study the impact of these costs in both call modes with several runs having a different number of simulated primaries Nγ ∈{10 1, 10 2, 10 3, 5 × 10 3, 10 4, 5 × 10 4, 10 5, 5 × 10 5, 10 6}, while for the corresponding reference simulation runs we use a smaller primary set due to run time reasons ( Nγ ∈ { 10 , 10 2, 10 3, 5 × 10 3, 10 4}). All runs of this stage are performed twice, once with every output file (hits, photons, COG) in ROOT format and once in the uncompressed NumPy format. Each series has its own reference simulation in the same format, and speedups are only computed within a series. All configurations are run with random seeds 1, 2, and 3. For each run, we record the event-loop duration, taken from GATE’s simulation statistics actor, and the wall-clock time for the whole process. The event loop excludes initialization, i.e., geometry construction, physics tables, and model loading. In addition, timers within the actor record the time spent in the model calls and in the Python callback. The first model call of a process also initializes ONNX Runtime on the GPU. Since this setup occurs only once per process, like loading the model, we estimate it as the excess of the first call over an average call and subtract it from the event loop. The time per γ-photon is the remaining event loop divided by the number of γ-photons, and the speedup is the ratio of the reference simulation’s time per γ-photon to that of the actor configuration, in the same output format. All times are averaged over the three seeds. The decomposition assigns the time per γ-photon to five parts: the transport, given by run (1); the actor overhead, given by the difference between runs (2) and (1) without the callback time of run (2); the Python callback and the model inference, both measured by the timers within the respective run; and the output, which is the remaining time. In event-wise pooling, the output part comprises the adder and the writing of the COG. The startup time of a process is its wall-clock time minus the event loop and thus includes the GPU set-up. From the startup time and the time per γ-photon of the actor and the reference simulation, we compute the speedup of a whole process as a function of the number of γ-photons per run, which approaches the speedup of the event loop for long runs. For Nγ > 10 000, where no reference runs exist, we extrapolate the reference wall-clock time. 
+
+3.3. Scalability & Transferability to other Detectors 
+
+This section investigates how the acceleration translates across detector designs and physics scenarios. We sequentially vary two main detector properties influencing the simulation run time: the LSO scintillator light yield, which changes the number of emitted optical photons per γ-photon, and the array segmentation, Ultrafast optical simulations in GATE10 9which changes the number of optical interfaces. As in Section 3.2, the models serve only as generators of different complexity. We evaluate nine different light yield values Y per MeV ( Y ∈ { 5000, 8500, 10 000, 15 000, 20 000, 25 000, 30 000, 33 000, 35 000 }) that are used for the full optical simulations as well as the actor runs. For the actor simulations, we select three distinct models due to their different complexities (the smallest ( L = 4, 
+
+H = 32, K = 8), a medium one with an intermediate number of layers and hidden dimension ( L = 8, 
+
+H = 64, K = 12), and the largest ( L = 12, H = 128, K = 20)). Each model is used in both call modes (pooled and event-wise pooled) and we simulate 10 000 γ-photons per run. The reference simulations are conducted with all nine light yield values and 1000 γ-photons per run due to runtime reasons. To investigate the influence of the array segmentation, we keep all the physical settings the same, especially the array’s outer dimensions, except that we divide the array into N × N crystals of width 12 .805 mm /N ,with N ∈ { 1, 3, 5, 7, 9, 11 , 13 }. For each segmentation, we perform reference runs with 1000 γ-photons and runs without optical transport with 10 000 γ-photons, which write the hits only and separate the 
+
+γ-photon transport from the optical transport. In addition, we perform actor runs on these segmentations. Therefore, we use the models and the efficiency map of the 13 × 13 array for all segmentations and scale the efficiency map, such that the mean number of optical photons reaching the photodetector per γ-photon matches the reference simulation of the respective segmentation. We obtain this factor from the reference runs as the ratio of the detected photons to the photons the actor would generate with the unscaled map, i.e., the sum over all hits of the mean photon count drawn by the actor times the efficiency at the hit position. The photon distributions generated in these runs are therefore not physically meaningful, and only the run time is evaluated. As for the light yield, each of the three models is run in both call modes with 10 000 γ-photons per run. For N = 13, we use the runs of Section 3.2. All runs of this stage use random seeds 1, 2 and 3 and are performed in both output formats, ROOT and NumPy, each compared with a reference simulation in the same format (see Section 3.2). The time per γ-photon and the speedup are determined as in Section 3.2, comparing actor and reference runs with the same light yield or the same segmentation. In addition, we record the number of optical photons reaching the photodetector per 
+
+γ-photon. To describe the dependence on the light yield, we fit straight lines to the time per γ-photon of the reference simulation as a function of Y , and to the time per γ-photon of the actor as a function of the number of detected photons, for each model and call mode. The speedup is given with the measured reference time at each light yield and, as a continuous curve, with the fitted reference time. 
+
+4. Results 
+
+4.1. Actor Validation 
+
+Figure 3 shows the actor validation results for each observable. The blue histograms represent the natural variation between two reference simulation runs. The central 95 % of the distributions is indicated by a white background, while the outer 5 % ( ±2.5 %) regions are indicated by a light gray background. The colored ticks above the distributions represent the location of the Wasserstein distances, either for a reference–reference pair (blue) or reference–actor pair (orange). If the actor runs follow the same underlying distribution as the reference runs, on average 3.6 of the 72 reference–actor distances (= 8 observables × 9 pairs × 0.05) lie outside the central 95 %. Figure 3 clearly shows that only one orange tick appears in the gray area while all other orange ticks lie in regions where accumulation is expected. More ticks in the outer area would indicate that actor runs fluctuated more than the reference simulation and would not be a suitable replacement for the classical simulation. Figure 12 and Figure 13 in the appendix display the raw observable distributions, which further underlines the excellent agreement between actor and reference simulation. 
+
+4.2. Model Complexity 
+
+Figure 4 displays the measured speedup with respect to the model parameters used, pooling modes, and output types. The values are listed in a table in the appendix (see Table 2). The figure shows that the pooled mode achieves the highest acceleration. Using NumPy output, peak actor simulations run 26,000 Ultrafast optical simulations in GATE10 10 2 4 6 8 10 
+
+W-Distance (keV) 
+
+> 0100
+> Splits
+> median percentile 56, 0/9 outside
+
+(a) Deposited energy     
+
+> 0.00 0.01 0.02 0.03 0.04
+
+W-Distance (crystals) 
+
+> 050 100
+> median percentile 43, 0/9 outside
+
+(b) Crystals with energy    
+
+> 2468
+
+W-Distance (photons) 
+
+> 0100
+> Splits
+> median percentile 48, 0/9 outside
+
+(c) Optical photons at the sensor    
+
+> 0.50 0.75 1.00 1.25
+
+W-Distance (meV) 
+
+> 050 100
+> median percentile 57, 0/9 outside
+
+(d) Mean optical photon energy    
+
+> 0.025 0.050 0.075 0.100
+
+W-Distance (ns) 
+
+> 0100
+> Splits
+> median percentile 78, 1/9 outside
+
+(e) First photon after the first hit     
+
+> 0.05 0.10 0.15 0.20 0.25
+
+W-Distance (mm)  
+
+> 0100 200 median percentile 47, 0/9 outside
+
+(f) Center of gravity X     
+
+> 0.04 0.08 0.12 0.16 0.20
+
+W-Distance (mm) 
+
+> 0100
+> Splits
+> median percentile 74, 0/9 outside
+
+(g) Center of gravity Y     
+
+> 5.4 6.0 6.6 7.2 7.8
+
+Distance (% of photons) 
+
+> 050 100
+> median percentile 40, 0/9 outside
+
+(h) Crystal map 
+
+> Reference, random halves (1000) Outside the central 95 % Reference seed pairs (3) Reference × actor (9)
+
+Figure 3: Comparison of actor and reference runs with regard to the statistical fluctuation of the reference simulation. For each observable, the light blue histogram shows the Wasserstein distances W between two disjoint random subsets of the pooled events of the three reference runs. The gray areas mark the distances outside the central 95 % of this distribution, i.e., below its 2.5 % or above its 97.5 % quantile. Blue ticks show the location of the distances between the three pairs of reference runs, orange ticks the distances between the nine combinations of reference and actor runs. Each panel states the median percentile of the nine combinations and how many of them lie outside the central 95 %. Ultrafast optical simulations in GATE10 11 times faster than their counterparts. With pooled mode and ROOT output, peak acceleration values reach about 4200. Both output formats show the same trends with respect to model size (Figure 4 (b) and (c)), but to a different extent: with ROOT output, the speedup of all 36 models lies within about 10 % (3811 to 4202), whereas with NumPy output, it varies by a factor of 1.6 (16 254 to 26 063). The figure shows that more layers L and bins K reduce acceleration, while the number of hidden neurons H matters less for speedup. Figure 4 (a) and (d) also show the speedup performance when using the pooled per event mode in combination with the NumPy output. Since the ROOT output performs nearly identically and the points would overlap in the figure, we did not include them. The speedup achieved in this setting is lower than in the pooled mode and peaks at 1590. In this mode, only the number of layers determines the speedup: about 1560 to 1590 for L = 4, 955 to 976 for L = 8 and 689 to 701 for L = 12, while H and 
+
+K change it by about 2 %. Models with a similar number of parameters therefore reach very different speedups, e.g., 692 for L = 12, H = 32, K = 8 (63 108 parameters) and 1565 for L = 4, H = 64, K = 16 (68 684 parameters). Figure 5 shows the results of sequential simulation runs aimed at understanding the time breakdown within the actor workflow. For each pooling mode and output format, the event loop is partitioned into five categories. The first category is the γ-photon (and secondary particle) transport, including the hit writing. The second category is named ’Actor’ and includes the time spent on the C++ part of the new actor, such as first estimating the number of emitted scintillation photons and how many reach the sensor, as well as coordinate transformations. The third category is the Python callback, which sets up and calls the model. The model’s inference time is a new category and covers the time spent on data generation, including data copying between the host and GPU. The fifth and last category is data writing. Comparing the pooled mode with ROOT and NumPy output, we clearly see that most of the ROOT event-loop time is spent writing individual photons (76 %), resulting in 0.369 ms per γ-photon. In contrast, the same experiment with NumPy output shows an uniform distribution of the time spent on each component, with the model inference taking 37 % of the event loop time, resulting in 0.0727 ms per γ-photon. The results for the event-wise pooling show no significant differences between the two output types. In both cases, model inference takes up the vast majority of the event-loop time (about 94 % with ROOT and 95 % with NumPy output). Figure 6 shows the results of the buffer size experiment in the pooled mode. Table 3 lists the values again as a table in the appendix. The model inference time is the same for both output formats. It strongly decreases from B = 300 to B = 50 000, which equals the minimum location, and rises again, but more slowly, up to B = 10 6. In both formats, the event-loop time consists of the inference time and an almost constant remainder for all other components, which is about 0.35 ms per γ-photon with ROOT output, mostly for writing the photons, and about 0.045 ms with NumPy output (for 5000 ≤ B ≤ 200 000). With ROOT output, the event-loop time decreases from 1.70 ms at B = 300 to 0.369 ms at B = 50 000, and changes only slightly ( ≤ 4 %) above B ≈ 20 000, where the remainder dominates (Figure 5). With NumPy output, the event-loop time decreases from 1.38 ms at B = 300 to its minimum of 0.0727 ms at 
+
+B = 50 000 and rises again up to 0.0952 ms at B = 10 6.Figure 7 shows results from the experiment investigating speedup versus the number of primaries. Table 4 lists the values in table-format. The comparison of the two actor runs from the reference shown in Figure 7 (a) and (b) indicates that the actor workflow offers a speedup right from the start (e.g., for only ten primaries, we observe a speedup factor of 10). As the number of primaries increases, the fixed startup cost matters less and less, so the speedup potential increases. The speedup progression (Figure 7 (c) and (d)) shows that increase as well. Each curve approaches a plateau as the number of primaries becomes large. While the reference simulations start to already saturate around 50 γ-photons per run, the actor runs plateau much later. For the event-wise pooling, it is about 13 000 primaries regardless of the output method. The output type affects the pooled runs more: 55 000 for ROOT output and about 281 000 for the pooled NumPy output, respectively. Ultrafast optical simulations in GATE10 12 0 100k 200k 300k 400k 500k 600k 
+
+Trainable parameters 
+
+10 3
+
+10 4
+
+10 5      
+
+> Speedup S ∞
+> 32 64 128 32 64 128 32 64 128
+
+Pooled, NumPy output Pooled, ROOT output Event-wise pooled, COG* 
+
+(a)    
+
+> 0200k 400k 600k 1.6 1.8 2.0 2.2 2.4 2.6
+> Speedup S ∞
+
+×10 4   
+
+> 32 64 128 32 64 128 32 64 128
+
+(b) Pooled, NumPy output    
+
+> 0200k 400k 600k
+
+Trainable parameters 
+
+> 3.8 3.9 4.0 4.1 4.2
+
+×10 3   
+
+> 32 64 128 32 64 128 32 64 128
+
+(c) Pooled, ROOT output    
+
+> 0200k 400k 600k 0.6 0.8 1.0 1.2 1.4 1.6
+
+×10 3
+
+(d) Event-wise pooled, COG* 
+
+L = 4 K = 8 L = 8 K = 12 L = 12 K = 16 Pooled K = 20 Event-wise pooled, COG Numbers: hidden width H 
+
+Figure 4: Speedup S∞ in the event loop over the classic simulation for all models, as a function of the number of trainable parameters. (a) All three configurations on a logarithmic axis. (b) to (d) Each configuration on a linear axis. Color and marker shape give the number of layers L, marker size the number of bins K, and the annotaded numbers show the hidden width H. Each series is relative to the classic simulation with the same output format. *The COG data points come from the runs with NumPy output, since they overlap with ROOT samples (ROOT’s speedup is 1 % to 4 % lower.) Ultrafast optical simulations in GATE10 13 0 % 20 % 40 % 60 % 80 % 100 % 
+
+Share of the event loop 
+
+Event-wise pooled, COG NumPy output 1.55 ms per γ-photon Event-wise pooled, COG ROOT output 1.58 ms per γ-photon Pooled NumPy output 0.0727 ms per γ-photon Pooled ROOT output 0.369 ms per γ-photon 28 % 13 % 18 % 95 % 94 % 37 % 14 % 76 % 
+
+> Transport 1.3 %, Actor 0.9 %, Python 1.2 %, Output 1.2 % Transport 3.1 %, Actor 0.8 %, Python 1.2 %, Output 1.3 % Python 2.5 % Actor 3.4 %, Python 0.3 %, Model 7.1 %
+
+Transport and hits Actor Python callback Model inference Output 
+
+Figure 5: Normalized time distribution of the components in the event loop for the baseline model, the pooled mode and the event-wise pooled mode with COG readout, each with ROOT and with NumPy output. The time per γ-photon is given next to each bar. The transport includes writing the hits, in the same format as the output. For the event-wise pooling, the output comprises the adder and the writing of the COG. The model inference takes the majority of time during the event-wise pooling in both output formats. For the ROOT pooled mode, most of the time is spend on data writing. The time spending during the pooled NumPy event loop is quite uniformly distributed, which the largest part taken by model inference. 10 3 10 4 10 5 10 6
+
+Buffer size B [photons] 
+
+10 −2
+
+10 −1
+
+10 0
+
+> Time per  γ-photon [ms]
+
+(a) ROOT output 
+
+Event loop, t γ
+
+Model inference 10 3 10 4 10 5 10 6
+
+Buffer size B [photons] 
+
+(b) NumPy output 
+
+Figure 6: Time per γ-photon of the event loop and of the model inference in dependence on the buffer size 
+
+B in the pooled mode. (a) ROOT and (b) NumPy output. Ultrafast optical simulations in GATE10 14 10 −2
+
+10 −1
+
+10 0
+
+10 1
+
+10 2
+
+10 3
+
+10 4
+
+> Wall-clock time per  γ-photon [ms]
+
+reference pooled event-wise pooled 
+
+(a) ROOT output 
+
+reference pooled event-wise pooled 
+
+(b) NumPy output 
+
+10 1 10 2 10 3 10 4 10 5 10 6 10 7
+
+γ-photons per run (N γ)
+
+10 1
+
+10 2
+
+10 3
+
+10 4
+
+> Speedup S(N γ)
+
+S∞ = 939 S∞ = 4 010 
+
+(c) ROOT output 
+
+10 1 10 2 10 3 10 4 10 5 10 6 10 7
+
+γ-photons per run (N γ)
+
+S∞ = 958 S∞ = 20 372 
+
+(d) NumPy output 
+
+Reference simulation Actor, pooled Actor, event-wise pooled, COG Measured Actor measured, reference extrapolated tstart /N γ + t γ
+
+Figure 7: (a, b) Wall-clock time per γ-photon of the reference and actor simulations in the pooled and in the event-wise pooled mode in combination with ROOT and NumPy output. The lines follow tstart /N γ + tγ
+
+(see Equation (3)), with the startup time tstart and the event-loop time per γ-photon tγ measured at 
+
+Nγ = 10 4 for the actor and at Nγ = 10 3 for the reference simulation. The GPU set-up in the first model call counts to the startup. (c, d) Speedup S(Nγ ) for each configuration. For large Nγ , the speedup S approaches the speedup of the event loop S∞ (horizontal lines). Filled markers represents data points where we measured the actor and reference simulation times, while open markers represents points where only the actor time was measured and the reference was extrapolated. Ultrafast optical simulations in GATE10 15 
+
+4.3. Scalability & Transferability to other Detectors 
+
+Figure 8 shows results from the light-yield experiment and its effect on speedup, while Figure 9 shows results from the array-topology study. Table 5 and Table 6 list the values in the appendix. To assess how the model size affects the speedup, this study varied the model size from its smallest to its largest. To isolate the effect of the light yield, we keep the LSO 13 × 13-array setup and alter only the light yield in the GATE configuration files. All other material characteristics, e.g., refractive index and absorption length, remain set to their original values. ROOT and NumPy experiments show very similar patterns. The simulation time per γ-photon increases with increasing light yield for the conventional simulation, as well as for the pooled mode. As in previous experiments, NumPy output makes the pooled mode 3.3 to 6.9 times faster than ROOT output, whereas the reference simulation runs equally fast with both formats (within 2 %). The event-wise pooled processing shows no dependence on the light yield, runs slower than the pooled mode, and ROOT and NumPy outputs perform very similarly. Model size matters most in the event-wise pooling, where the smallest model is about 2.2 times faster than the largest (0.95 ms versus 2.13 ms per γ-photon), independent of the light yield. In the pooled mode, the difference is negligible with ROOT output, while with NumPy output, it grows with the light yield from a factor of 1.2 at 5000 to 1.7 at 35 000 photons per MeV. The results in Figure 9 show that, similar to the light yield, the conventional simulation time per γ-photon increases with increasing number of optical surfaces. Interestingly, the simulation time of the pooled mode behaves oppositely: it decreases with increasing number of optical surfaces. Again, the event-wise pooled mode shows no significant dependence on the array topology. Highest speedup factors are achieved using the pooled mode and preferably NumPy output. The smallest model leads to higher speedups compared to the biggest model. The observable variable linking the light yield and the array topology is the number of detected optical photons. For a given detector geometry and fixed γ-photon energy, an increase in the material’s light yield will result in a higher number of detected optical photons at the sensor surface. Conversely, for a given light yield and fixed outer dimensions, finer segmentation creates more optical surfaces and thus more reflections for individual optical photons traveling to the sensor. Since every reflection at a reflector-covered face carries a small probability of absorption, fewer optical photons reach the sensor. Figure 10 shows the simulation time to transport optical photons until they are detected, as a function of the number of detected optical photon. For the actor workflow (see Figure 10 (b) and (c)), simulation time purely depends on the number of optical photons that must be generated. Measurement points coming from the array topology study align very well with the linear fit established by the light yield data points. In contrast, the reference simulations of the geometry experiment lie far below the line of the light yield sweep. As soon as the detector geometry changes, the simulation time also changes. This indicates that the simulation time depends not only on the number of detected photons, but also on the complexity of the array geometry. 
+
+5. Discussion 
+
+5.1. Actor Validation 
+
+This paper presents an experimental evaluation of a new actor that allows coupling of GATE10 with arbitrary conditional generative models. This study does not intend to evaluate a particular generative model. The results demonstrate that data generated through the novel actor workflow do not statistically differ from data generated with a full optical Monte Carlo simulation, which is our desired outcome. Since the actor and the generative model are tested together, it is not trivial to prove the functionality of the new actor alone, independently from the model quality. We studied the deposited energy, the number of crystals with energy, and the number of detected photons, which are all observables with minimal model influence as shown in Figure 3 and Figure 12. Ultrafast optical simulations in GATE10 16 10 −2  
+
+> 10 −1
+> 10 0
+> 10 1
+> 10 2
+> 10 3
+> Time per  γ-photon t γ [ms]
+> pooled event-wise pooled
+> BGO LSO LYSO
+
+(a) ROOT output   
+
+> pooled event-wise pooled
+> BGO LSO LYSO
+
+(b) NumPy output        
+
+> 0510 15 20 25 30 35 10 2
+> 10 3
+> 10 4
+> Speedup S ∞
+> pooled event-wise pooled
+
+(c) ROOT output        
+
+> 0510 15 20 25 30 35
+> pooled event-wise pooled
+
+(d) NumPy output Light yield of LSO [10 3 photons/MeV]  
+
+> Reference simulation L4/HD32/K8 L8/HD64/K12 L12/HD128/K20 Pooled Event-wise pooled, COG
+
+Figure 8: (a, b) Event-loop time per γ-photon tγ of the actor (three models, pooled and event-wise pooled with COG readout) and of the reference simulation with the same output format. (c, d) The resulting speedup S∞. The vertical lines mark the light yields of BGO, LSO and LYSO. 
+
+5.2. Model Complexity 
+
+The model size’s impact on speedup reveals interesting patterns. First, Figure 4 shows that for maximal speedup, models should be used in pooled mode rather than event-wise pooling, and preferably with NumPy output instead of ROOT. The latter is because writing an optical photon sample costs about 1.24 μs with ROOT output, but only 0.054 μs with NumPy output. GATE’s ROOT output compresses the data with Geant4’s default (zlib, level 1), whereas the NumPy output is written uncompressed, however we do not separate the contribution of the compression from the rest of the ROOT output (e.g., tree filling). Figure 5 supports this, as it shows that most of the event-loop time is spent writing data for the pooled ROOT output, while it is not the case for pooled NumPy output. The same applies to the buffer size study presented in Figure 6(b), where NumPy’s event-loop time follows the curve of the model inference time closely, with a minimum at around 50 000 photon samples. Even though the model inference curve is identical, ROOT’s event-loop time saturates earlier, which is mainly due to the writing speed. There are no significant differences between the output formats in event-wise pooling mode. This mainly stems from the fact that we use the event-wise pooling to demonstrate the actor’s live-processing capability so subsequent actors could handle the generated data and calculate a per-event COG. The COG consists of two coordinates; thus, the amount of data that needs to be written to disk is greatly reduced, and Ultrafast optical simulations in GATE10 17 10 −2
+
+> 10 −1
+> 10 0
+> 10 1
+> 10 2
+> 10 3
+> Time per  γ-photon t γ [ms]
+> pooled event-wise pooled
+
+(a) ROOT output 
+
+> pooled event-wise pooled
+
+(b) NumPy output          
+
+> 40 84 144 220 312 10 2
+> 10 3
+> 10 4
+> Speedup S ∞ pooled event-wise pooled 0N = 1 3 57911 13
+
+(c) ROOT output          
+
+> 40 84 144 220 312
+> pooled event-wise pooled 0N = 1 3 57911 13
+
+(d) NumPy output Optical interfaces between crystals (N × N array, same outer size)  
+
+> Reference simulation L4/HD32/K8 L8/HD64/K12 L12/HD128/K20 Pooled Event-wise pooled, COG
+
+Figure 9: (a, b) Event-loop time per γ-photon tγ of the actor (three models, pooled and event-wise pooled with COG readout) and of the reference simulation with the same output format. (c, d) The resulting speedup S∞. On the arrays other than 13 × 13, the actor uses the model of the 13 × 13 array with its efficiency map scaled to the photons of the reference simulation. ROOT’s compressed output has little impact. Independent of the model call mode and output format, the novel actor workflow offers a speedup even for small numbers of primaries. The speedup saturation point depends on the ratio tstart /t γ of the actor, as that of the reference is negligible. Since tstart is mainly dominated by fixed costs, only tγ can be influenced by the model complexity or buffer size. However, for the fastest combination (pooled mode with NumPy output), the model inference takes 37 % of the event loop (Figure 5); thus, an infinitely fast model would increase the speedup by a factor of 1.6 at best. The largest remaining shares are the transport of the 
+
+γ-photons, including writing the hits (28 %), which the reference simulation contains as well, and the C++ part of the actor (18 %). In event-wise pooling, the model infers as soon as the buffer contains a full event, which makes the effective time per γ-photon increase. As a result, the event-wise pooling curves saturate earlier than the pooled-mode curves and achieve smaller speedups. 
+
+5.3. Scalability & Transferability to other Detectors 
+
+Figure 8 and Figure 9 give insight on how the speedup changes across detector materials or designs. As light yield increases, simulation time per γ-photon increases for the full optical simulation and for the Ultrafast optical simulations in GATE10 18 0500 1 000 1 500 2 000 
+
+> 1×1 11×11 3×3 5×5 7×7 9×9 13×13
+
+(a) Reference simulation 
+
+> 00.2 0.4 0.6 0.8 11.2
+
+(b) Actor, pooled, ROOT output         
+
+> 0100 200 300 400 500 600 700 800
+
+Optical photons detected at the sensor per γ-photon 
+
+> 00.05 0.1 0.15 0.2 0.25
+
+(c) Actor, pooled, NumPy output Simulation time for optical photons per  γ-photon [ms]  
+
+> Reference simulation L4/HD32/K8 L8/HD64/K12 L12/HD128/K20 Light yield sweep Geometry sweep Light yield, linear fit
+
+Figure 10: Simulation time for optical photons, i.e. the event-loop time minus that of a run without optical physics (transport of the γ-photons and their secondaries, writing the hits), as a function of the optical photons detected at the sensor per γ-photon, for the light yield sweep (filled) and the geometry sweep (open). (a) Reference simulation, (b) Actor in the pooled mode with ROOT output and (c) with NumPy output. The dashed lines are linear fits to the light yield sweep. Ultrafast optical simulations in GATE10 19 pooled-mode actor workflows. For a given initial γ-photon energy, a higher light yield leads to more optical photons reaching the sensor; thus, the reference simulation must track more particles and the actor must generate more samples per event. The event-wise pooling shows no such dependency, because its cost is set by the number of model calls rather than by the number of photons. The pool flushes after every event, so there is about one call per interacting γ-photon (about 8000 calls per 10 4 γ-photons), and the cost difference between a call with 60 photons and a call with 400 is negligible. In addition, only the two COG coordinates are written per event, so the output does not grow with the light yield either. Dependency on the light yield is only expected once a single event yields more than about 5000 detected photons, i.e., well over ten times as many as with LSO. For the geometry sweep, results indicate that the reference simulation time increases with the number of optical interfaces, as expected. While the simulation time for the event-wise pooling stays constant, it decreases in the pooled mode as the number of optical surfaces increases. As before, this is because the number of optical photons reaching the sensor decreases with greater segmentation (assuming the array’s outer dimensions are constant). However, in the full optical simulation every particle is tracked, whether it reaches the sensor or not. In addition, more optical interfaces lead to more Geant4 steps per optical photon, e.g., for the 13 × 13 array, the reference simulation needs about 10 times longer per emitted photon than on the single crystal. Finally, Figure 10 shows that for the actor workflow, only the number of detected optical photons affects simulation time, since all data points align on one line, whereas the slope depends on model complexity. In contrast, the reference simulation data points align only for the light yield experiment, and the segmentation study data points lie off-side. Since we do not expect model size to depend on array geometry, this observation demonstrates the major advantage of the novel actor workflow. Even complex detector designs can be simulated quickly. 
+
+6. Summary & Outlook 
+
+We have implemented a new actor that interfaces fast generative optical models with GATE10 to provide a ultrafast alternative to traditional optical Monte Carlo simulations. Data generated by the new actor workflow can be processed online or offline, offering flexibility to users. While GATE/Geant4 continues to handle non-optical particle transport (including all possible physical effects), the generative model handles the more time consuming detected light distributions and their associated features. Model integration follows a plug-and-play approach so that users can employ their own models and customize their output features. Statistical tests show that actor-generated data cannot be distinguished from full optical simulations within the limits of Monte Carlo-intrinsic statistical fluctuations. The speedup potential depends on more than just computing hardware, but also on the physical setting (e.g., detector material and geometry), the complexity of the generative model, and the desired processing mode (pooled vs. event-wise pooled) in combination with the output format. For our experimental setting, we achieve in the pooled mode a speedup factor of 4000 (ROOT) and 16 000 to 26 000 (NumPy), depending on the model. In the event-wise pooled setting, with a subsequent digitizer module calculating the COG, simulations were 680 to 1590 times faster. To put these numbers in context: A simulation of 10 6 γ-photons, which would take about 17 days on one CPU thread, finishes in about 6 min (ROOT), 1.2 min (NumPy) or 26 min (COG). When using the pooled mode in combination with GATE’s default ROOT output, the simulation spends the majority of the time (76 %) on writing the data; thus, the model complexity plays no significant role. This is different when using the pooled mode in combination with NumPy, since here the model inference takes the largest share (37 %), so model complexity plays a bigger role. No significant speedup differences have been observed when using event-wise pooling with regard to the different output formats. Independent of the mode and output format, the speedup factor increases with the number of simulated primaries until it approaches the speedup of the event loop, S∞. How many primaries this takes depends on the ratio of startup time to time per primary. The actor’s simulation time in the pooled mode scales purely with the number of detected photons; thus, the speedup potential grows with light yield and array segmentation. All reference simulations and actor simulations presented in this work were performed on a single CPU Ultrafast optical simulations in GATE10 20 thread. Future GATE versions will allow multi-threading, which might reduce the reference simulation time and consequently also the speedup achieved with the actor. Multi-threading typically introduces an overhead, so that the simulation time decreases more slowly than 1 /n with the number of threads n. To estimate how a multi-threaded reference simulation compares to the actor workflow that uses only one CPU thread and one GPU, we nevertheless assume ideal scaling of the event loop. This means all threads have the fixed startup costs tstart , but each thread simulates only max ( Nγ /n, 1) primaries. Since ideal scaling is the best case for the reference, the resulting speedup is a lower bound on the achievable speedup (see Figure 11). Especially compared to the pooled mode, a break-even point is only reached for a high number of CPU threads and primaries per run (ROOT: >4010 threads and > 23 100 primaries, NumPy: 
+
+> 20 372 threads and > 92 700 primaries). Furthermore, we are working on making the actor multi-thread compatible and expect it to improve the performance of the event-wise pooling. For the experiments conducted here, we do not discuss building and training the models, which users without a pre-trained model must do. Depending on the training time, the effective speedup may decrease. However, we have not observed a clear relationship between detector geometry and training time in our prior experiments, making us confident this new tool offers time advantages over traditional optical simulation. The actor makes it possible to bridge detector-level and system-level modeling, enabling detailed studies on light-sharing, DOI effects, energy resolution, and inter-crystal and inter-module scattering that were not possible on this scale. Since model development is completely separated from the simulation workflow, users can train their own models (e.g., with different readout characteristics) to quickly prototype which multiplexing scheme [47] works best for their scanner geometry. Beyond acceleration, the new actor workflow offers a capability unmatched in conventional Monte Carlo simulations: the ability to design specific detection sequences to study rare events that would otherwise require hours of classical simulation runs to find even a handful. We believe this could also be of interest for image reconstruction [48, 49]. Sampling the optical response of selected interaction patterns many times could provide light-based detector response models for the system matrix, or labeled data for event positioning and inter-crystal scatter recovery. 
+
+7. Acknowledgment 
+
+This work is supported by NIBIB Grant R01 EB034475. We thank Nils Krah, David Sarrut, and Mathieu Dupont for helpful discussions. Anthropic’s Claude Code (Opus 4.8 to 5.5) assisted with code development, including creating and refining data analysis scripts and generating visualization code to ensure consistent formatting and presentation. Opus 5.5 was also used for language editing. The authors carefully reviewed, tested, and validated all generated code and content. The authors take full responsibility for the accuracy, integrity, and content of this work. Ultrafast optical simulations in GATE10 21 1416 64 256 1 024 4 096 16 384 65 536 
+
+(a) Pooled, ROOT 
+
+> 110 100 1 000
+
+(b) Pooled, NumPy 
+
+> 110 100 1 000 10 000
+
+10 1 10 2 10 3 10 4 10 5 10 6 10 7 10 8
+
+1416 64 256 1 024 4 096 16 384 65 536 
+
+(c) Event-wise pooled, ROOT 
+
+> 110 100
+
+10 1 10 2 10 3 10 4 10 5 10 6 10 7 10 8
+
+(d) Event-wise pooled, NumPy  
+
+> 110 100
+
+0.01 0.1 110 100 1 000 10 000 
+
+> Speedup S(N γ)
+
+γ-photons per run (N γ)CPU threads of the reference 
+
+Figure 11: Speedup of the whole run, S(Nγ ) = Tref /T actor (Equation (2)), as a function of the number of 
+
+γ-photons per run Nγ and the number of CPU threads n of the reference simulation. Both simulation times follow Equation (3), T = tstart + Nγ tγ , with the startup times and times per γ-photon measured in stage 2. The reference on n threads scales ideally, Tref = tstart,ref + max( Nγ /n, 1) tγ, ref . The actor runs on one CPU thread and one GPU. Contours mark every decade of S, while the thick contour marks the break-even boundary ( S = 1). Ultrafast optical simulations in GATE10 22 
+
+8. Appendix 0.1 0.2 0.3 0.4 0.5 
+
+Deposited energy (MeV) 
+
+> 10 −2
+> 10 0
+> 10 2
+> Density
+
+(a)     
+
+> 12345
+
+Crystals with energy 
+
+> 0.0 0.2 0.4 0.6
+
+(b)    
+
+> Reference Actor 0200 400 600
+
+Optical photons at the sensor 
+
+> 0.000 0.002 0.004 0.006
+> Density
+
+(c)    
+
+> 2.7 2.8 2.9 3.0
+
+Mean optical photon energy (eV) 
+
+> 010 20
+
+(d)    
+
+> 0.5 1.0 1.5 2.0
+
+First photon after the first hit (ns) 
+
+> 024
+> Density
+
+(e)     
+
+> −5.0 −2.5 0.0 2.5 5.0
+
+Center of gravity X (mm) 
+
+> 0.0 0.1 0.2 0.3
+
+(f)     
+
+> −5.0 −2.5 0.0 2.5 5.0
+
+Center of gravity Y (mm) 
+
+> 0.0 0.1 0.2 0.3
+> Density
+
+(g)   
+
+> −505
+
+X (mm) 
+
+> −505
+> Y (mm)
+
+(h) Reference   
+
+> −505
+
+X (mm) Actor 
+
+> 0.4 0.5 0.6 0.7
+> Photons (%)
+
+Figure 12: Distributions of the observables per event for the reference (blue, wide line) and the actor (orange, narrow line). The events of the three runs of each simulation are pooled, only events with an energy deposit are included, and each histogram is normalized to unit area. Each horizontal axis covers the central 99.8 % of the events. (a) Deposited energy, on a logarithmic scale, (b) number of crystals with an energy deposit, (c) number of optical photons reaching the photodetector, (d) their mean energy, (e) arrival time of the first optical photon relative to the first energy deposit, shown up to 2 ns, (f, g) light centroid in x and y. (h) crystal map for the reference and the actor. Ultrafast optical simulations in GATE10 23 0.0 0.1 0.2 0.3 0.4 0.5 
+
+Deposited energy (MeV) 
+
+> 0100 200 300
+> Mean photons
+
+(a) All events   
+
+> Reference Actor 510 15
+
+Distance to sensor (mm) 
+
+> 0200 400 600
+> Mean photons
+
+(b) Photopeak 
+
+Figure 13: Mean number of optical photons reaching the photodetector for the reference (blue diamonds, dashed line) and the actor (orange circles, solid line). (a) Against the deposited energy per event, in bins of 20 keV. Within a run, bins with fewer than 20 events are omitted. (b) Against the distance of the interaction to the photodetector, in 2 mm intervals, for photopeak events ( Edep > 0.5 MeV). The distance is the energy-weighted mean hit position along the crystal axis. Points show the mean of the three runs of each simulation, error bars their standard deviation. Error bars are missing where only one run has enough events. Ultrafast optical simulations in GATE10 24 Table 2: Speedup S∞ of the event loop for all 36 models. The values are visualized in Figure 4. L is the number of layers, H the hidden dimension and K the number of bins. Parameters describe the number of model parameters. Each speedup is relative to the reference simulation with the same output format (ROOT or NumPy). Speedup S∞
+
+Pooled Event-wise Pooled 
+
+L H K Parameters ROOT NumPy ROOT NumPy 4 32 8 21 036 4195 25 964 1519 1563 4 32 12 25 788 4156 25 600 1529 1570 4 32 16 30 540 4140 24 686 1518 1561 4 32 20 35 292 4120 24 400 1514 1567 4 64 8 49 964 4202 26 063 1523 1561 4 64 12 59 324 4170 25 593 1517 1561 4 64 16 68 684 4151 24 649 1521 1565 4 64 20 78 044 4137 24 092 1522 1568 4 128 8 132 396 4143 24 781 1523 1588 4 128 12 150 972 4140 24 385 1532 1574 4 128 16 169 548 4124 23 890 1535 1576 4 128 20 188 124 4106 23 469 1533 1581 8 32 8 42 072 4098 23 092 942 956 8 32 12 51 576 4060 22 691 934 957 8 32 16 61 080 4028 21 543 939 957 8 32 20 70 584 4010 20 372 939 958 8 64 8 99 928 4073 22 782 943 958 8 64 12 118 648 4040 21 898 941 958 8 64 16 137 368 4025 21 111 940 955 8 64 20 156 088 3981 20 207 944 955 8 128 8 264 792 4044 21 363 950 976 8 128 12 301 944 4003 20 879 953 970 8 128 16 339 096 3961 19 931 950 966 8 128 20 376 248 3928 19 172 951 973 12 32 8 63 108 4027 20 310 681 692 12 32 12 77 364 3972 19 151 681 692 12 32 16 91 620 3933 18 480 682 689 12 32 20 105 876 3878 17 719 682 690 12 64 8 149 892 3983 20 422 683 692 12 64 12 177 972 3943 19 451 684 691 12 64 16 206 052 3914 18 339 683 693 12 64 20 234 132 3864 17 432 685 692 12 128 8 397 188 3926 18 589 694 701 12 128 12 452 916 3890 17 923 692 700 12 128 16 508 644 3829 16 474 692 700 12 128 20 564 372 3811 16 254 691 698 Ultrafast optical simulations in GATE10 25 Table 3: Event loop time tγ and model inference time at different buffer sizes B for the reference model (L = 8, H = 32, K = 20) in the pooled mode. The values are also visualized in Figure 6. Inference is the part of that time spent in the model calls. ROOT NumPy 
+
+B tγ [ms] Inference [ms] tγ [ms] Inference [ms] Model calls 300 1.70 1.33 1.38 1.31 7552 1000 0.755 0.403 0.449 0.398 2266 5000 0.428 0.0814 0.124 0.0797 454 20 000 0.377 0.0331 0.0780 0.0337 114 50 000 0.369 0.0261 0.0727 0.0268 46 200 000 0.382 0.0348 0.0818 0.0348 12 1 000 000 0.384 0.0383 0.0952 0.0385 3Table 4: startup time tstart and time per γ-photon tγ . Figure 7 displays the corresponding values and curves. N90 is the number of γ-photons per run at which the speedup of the whole process S(Nγ ) reaches 90 % of the speedup of the event loop S∞, computed from tstart and tγ . For the reference simulation, it is the number at which the throughput reaches 90 % of 1 /t γ . Each speedup is relative to the reference simulation with the same output format. Speedup S(Nγ )Simulation Output tstart [s] tγ [ms] N90 Nγ = 10 Nγ = 10 4 Nγ → ∞ 
+
+Reference ROOT 9.33 1481 57 – – –Actor (pooled) ROOT 2.27 0.369 55 300 10.4 2454 4010 Actor (event-wise pooled) ROOT 2.29 1.58 13 000 11.0 810 939 Reference NumPy 7.53 1482 46 – – –Actor (pooled) NumPy 2.27 0.0727 281 000 10.6 4948 20 372 Actor (event-wise pooled) NumPy 2.26 1.55 13 100 10.7 837 958 Table 5: Speedup S∞ of the event loop at different light yields. Figure 8 visualizes the values. Each speedup cell gives the range over three models: the smallest model ( L = 4, H = 32, K = 8), a middle-size model ( L = 8, H = 64, K = 12), and the largest model ( L = 12, H = 128, K = 20). The speedup is relative to the reference simulation with the same light yield and output format.                                                                          
+
+> Speedup S∞
+> Pooled Event-wise Pooled Light yield [photons/MeV] Det. photons per γtref
+> γ[s] ROOT NumPy ROOT NumPy 5000 44.2 0.285 2325 – 2484 7697 – 9435 134 – 301 137 – 313 8500 74.2 0.477 2822 – 3044 10 320 – 13 793 223 – 500 229 – 522 10 000 88.1 0.579 3064 – 3318 11 399 – 15 627 273 – 610 275 – 623 15 000 132 0.853 3344 – 3628 13 509 – 19 896 402 – 889 411 – 926 20 000 177 1.16 3576 – 3917 14 868 – 23 257 538 – 1185 544 – 1219 25 000 229 1.48 3811 – 4195 16 254 – 25 964 691 – 1519 698 – 1563 30 000 274 1.77 3860 – 4248 17 158 – 28 526 823 – 1807 850 – 1899 33 000 302 1.94 3904 – 4310 17 412 – 29 309 900 – 1951 917 – 2043 35 000 318 2.05 3898 – 4318 17 548 – 29 778 953 – 2066 971 – 2152
+
+Ultrafast optical simulations in GATE10 26 Table 6: Speedup S∞ of the event loop at different array segmentations. Figure 9 visualizes the values. Each speedup cell gives the range over three models: the smallest model ( L = 4, H = 32, K = 8), a middle-size model ( L = 8, H = 64, K = 12), and the largest model ( L = 12, H = 128, K = 20). The speedup is relative to the reference simulation with the same geometry and output format. 
+
+Speedup S∞
+
+Pooled Event-wise Pooled Array Optical interfaces Det. photons per γ tref  
+
+> γ
+
+[s] ROOT NumPy ROOT NumPy 1 × 1 0 777 0.147 129 – 146 614 – 1217 68 – 147 67 – 148 3 × 3 12 591 0.324 362 – 404 1737 – 3377 152 – 329 153 – 338 5 × 5 40 472 0.532 732 – 816 3423 – 6488 249 – 545 249 – 551 7 × 7 84 382 0.760 1266 – 1411 5703 – 10 252 358 – 782 355 – 783 9 × 9 144 320 0.975 1892 – 2102 8649 – 15 101 455 – 992 462 – 1030 11 × 11 220 262 1.22 2770 – 3055 12 124 – 19 810 574 – 1253 572 – 1278 13 × 13 312 229 1.48 3811 – 4195 16 254 – 25 964 691 – 1519 698 – 1563 REFERENCES 27 
+
+References 
+
+[1] Dale L Bailey et al., eds. Positron Emission Tomography: Basic Sciences . London: Springer, 2005. doi : 10.1007/b136169 .[2] Simon R. Cherry et al. “Total-Body Imaging: Transforming the Role of Positron Emission Tomography.” In: Science Translational Medicine 9.381 (Mar. 2017), eaaf6169. doi : 10.1126/scitranslmed.aaf6169 .[3] Carel W. E. van Eijk. “Inorganic Scintillators in Medical Imaging.” In: Physics in Medicine & Biology 47.8 (Apr. 2002), R85. 
+
+doi : 10.1088/0031-9155/47/8/201 .[4] Margaret E Daube-Witherspoon et al. “Total-Body PET: A New Paradigm for Molecular Imaging.” In: British Journal of Radiology 95.1140 (Dec. 2022), p. 20220357. doi : 10.1259/bjr.20220357 .[5] Ramsey D. Badawi et al. “First Human Imaging Studies with the EXPLORER Total-Body PET Scanner*.” In: Journal of Nuclear Medicine 60.3 (Mar. 2019), pp. 299–303. doi : 10.2967/jnumed.119.226498 .[6] Lalith Kumar Shiyam Sundar, Marcus Hacker, and Thomas Beyer. “Whole-Body PET Imaging: A Catalyst for Whole-Person Research?” In: Journal of Nuclear Medicine 64.2 (Feb. 2023), pp. 197–199. doi : 10.2967/jnumed.122.264555 .[7] Arianna Sala et al. “Brain Connectomics: Time for a Molecular Imaging Perspective?” In: Trends in Cognitive Sciences 27.4 (Apr. 2023), pp. 353–366. doi : 10.1016/j.tics.2022.11.015 .[8] Ciprian Catana. “Development of Dedicated Brain PET Imaging Devices: Recent Advances and Future Perspectives.” In: 
+
+Journal of Nuclear Medicine 60.8 (Aug. 2019), pp. 1044–1052. doi : 10.2967/jnumed.118.217901 .[9] Magdelena S. Allen, Michele Scipioni, and Ciprian Catana. “New Horizons in Brain PET Instrumentation.” In: PET Clinics .Advances in Organ-Specific PET Instrumentation and Their Clinical and Research Applications 19.1 (Jan. 2024), pp. 25–36. 
+
+doi : 10.1016/j.cpet.2023.08.001 .[10] Andy LaBella et al. “Sub-2 Mm Depth of Interaction Localization in PET Detectors with Prismatoid Light Guide Arrays and Single-Ended Readout Using Convolutional Neural Networks.” In: Medical Physics 48.3 (2021), pp. 1019–1025. doi :
+
+10.1002/mp.14654 .[11] Andrea Gonzalez-Montoro et al. “Evolution of PET Detectors and Event Positioning Algorithms Using Monolithic Scintillation Crystals.” In: IEEE Transactions on Radiation and Plasma Medical Sciences 5.3 (May 2021), pp. 282–305. doi : 10.1109/ TRPMS.2021.3059181 .[12] Milan Decuyper et al. “Artificial Neural Networks for Positioning of Gamma Interactions in Monolithic PET Detectors.” In: 
+
+Physics in Medicine & Biology 66.7 (Mar. 2021), p. 075001. doi : 10.1088/1361-6560/abebfc .[13] Stephan Naunheim et al. “Improving the Timing Resolution of Positron Emission Tomography Detectors Using Boosted Learning—A Residual Physics Approach.” In: IEEE Transactions on Neural Networks and Learning Systems 36.1 (Jan. 2025), pp. 582–594. doi : 10.1109/TNNLS.2023.3323131 .[14] Stephan Naunheim et al. “Rethinking Timing Residuals: Advancing PET Detectors with Explicit TOF Corrections.” In: 
+
+Frontiers in Physics 13 (Apr. 2025). doi : 10.3389/fphy.2025.1570925 .[15] Florian Mueller et al. “A Semi-Monolithic Detector Providing Intrinsic DOI-Encoding and Sub-200 Ps CRT TOF-Capabilities for Clinical PET Applications.” In: Medical Physics 49.12 (2022), pp. 7469–7488. doi : 10.1002/mp.16015 .[16] Francis Loignon-Houle et al. “Improving Timing Resolution of BGO for TOF-PET: A Comparative Analysis with and without Deep Learning.” In: EJNMMI Physics 12.1 (Jan. 2025), p. 2. doi : 10.1186/s40658-024-00711-6 .[17] Jean-Baptiste Michaud et al. “Sensitivity Increase Through a Neural Network Method for LOR Recovery of ICS Triple Coincidences in High-Resolution Pixelated- Detectors PET Scanners.” In: IEEE Transactions on Nuclear Science 62.1 (Feb. 2015), pp. 82–94. doi : 10.1109/TNS.2014.2372788 .[18] Seungeun Lee and Jae Sung Lee. “Inter-Crystal Scattering Recovery of Light-Sharing PET Detectors Using Convolutional Neural Networks.” In: Physics in Medicine & Biology 66.18 (Sept. 2021), p. 185004. doi : 10.1088/1361-6560/ac215d .[19] Simon Blyth. “Integration of JUNO Simulation Framework with Opticks: GPU Accelerated Optical Propagation via NVIDIA ®
+
+OptiX ™.” In: EPJ Web Conf. 251 (2021), p. 03009. doi : 10.1051/epjconf/202125103009 .[20] Gabor Galgoczi et al. “GPU Acceleration of Optical Photon Propagation in Low Photon Yield Applications: Opticks for the Electron Ion Collider.” In: The European Physical Journal C 86.8 (Aug. 2026), p. 934. doi : 10.1140/epjc/s10052-026-16180-3 .[21] Youngmoon Goh et al. “Hardware Ray-Traced Optical-Photon Monte Carlo for Radiation Detector Simulation: A TOPAS Extension on Apple Silicon.” In: Physics in Medicine & Biology 71.21 (Nov. 2026), p. 215007. doi : 10.1088/1361-6560/aeb84f .[22] Yujie Chi et al. “Review of GPU-Based Monte Carlo Simulation Platforms for Transmission and Emission Tomography in Medicine.” In: Physics in Medicine & Biology 70.17 (Aug. 2025), 17TR01. doi : 10.1088/1361-6560/adfda7 .[23] Luke de Oliveira, Michela Paganini, and Benjamin Nachman. “Learning Particle Physics by Example: Location-Aware Generative Adversarial Networks for Physics Synthesis.” In: Computing and Software for Big Science 1.1 (Sept. 2017), p. 4. 
+
+doi : 10.1007/s41781-017-0004-6 .[24] Michela Paganini, Luke de Oliveira, and Benjamin Nachman. “Accelerating Science with Generative Adversarial Networks: An Application to 3D Particle Showers in Multilayer Calorimeters.” In: Physical Review Letters 120.4 (Jan. 2018), p. 042003. doi :
+
+10.1103/PhysRevLett.120.042003 .[25] Michela Paganini, Luke de Oliveira, and Benjamin Nachman. “CaloGAN: Simulating 3D High Energy Particle Showers in Multilayer Electromagnetic Calorimeters with Generative Adversarial Networks.” In: Physical Review D 97.1 (Jan. 2018), p. 014021. doi : 10.1103/PhysRevD.97.014021 .[26] Carlotta Trigila, Anirudh Srikanth, and Emilie Roncali. “A Generative Adversarial Network to Speed up Optical Monte Carlo Simulations.” In: Machine Learning: Science and Technology 4.2 (Apr. 2023), p. 025005. doi : 10.1088/2632-2153/acc782 .[27] Carlotta Trigila et al. “Towards Large Nuclear Imaging System Optical Simulations with optiGAN, a Generative Adversarial Network.” In: Physics in Medicine & Biology 70.12 (June 2025), p. 125002. doi : 10.1088/1361-6560/adde0c .[28] Guneet Mummaneni et al. “optiGAN: A Deep Learning-Based Alternative to Optical Photon Tracking in Python-Based GATE (10+).” In: Physics in Medicine & Biology 70.13 (July 2025), p. 135009. doi : 10.1088/1361-6560/ade2b5 .REFERENCES 28 
+
+[29] Stephan Naunheim, Brandon Pardi, and Emilie Roncali. “A Novel OptiGAN Model: Conditional Generation of Optical Photons in PET Crystal Arrays with Momentum Conservation.” In: Journal of Nuclear Medicine 67.supplement 1 (May 2026), pp. 261647–261647. [30] Stephan Naunheim et al. “OptiGAN for Crystal Arrays: Physics-Informed Generative Modeling of Optical Photon Transport in PET Detector Arrays.” In: Physics in Medicine & Biology 71.16 (Aug. 2026), p. 165022. doi : 10.1088/1361-6560/ae95d7 .[31] S. Naunheim et al. “Decomposing Optical Photon Transport in PET Detectors: Geometric Priors and Generative Models of Residual Stochasticity.” In: 2026 IEEE Nuclear Science Symposium (NSS), Medical Imaging Conference (MIC) and Room Temperature Semiconductor Detector Conference (RTSD) . Granada, Spain, Nov. 2026. [32] David Sarrut et al. “GATE 10 Monte Carlo Particle Transport Simulation: I. Development and New Features.” In: Physics in Medicine & Biology 71.1 (Jan. 2026), p. 015042. doi : 10.1088/1361-6560/ae237b .[33] Nils Krah et al. “GATE 10 Monte Carlo Particle Transport Simulation: II. Architecture and Innovations.” In: Physics in Medicine & Biology 71.1 (Jan. 2026), p. 015043. doi : 10.1088/1361-6560/ae237c .[34] S. Agostinelli et al. “Geant4—a Simulation Toolkit.” In: Nuclear Instruments and Methods in Physics Research Section A: Accelerators, Spectrometers, Detectors and Associated Equipment 506.3 (July 2003), pp. 250–303. doi : 10.1016/S0168-9002(03)01368-8 .[35] J. Allison et al. “Recent Developments in Geant4.” In: Nuclear Instruments and Methods in Physics Research Section A: Accelerators, Spectrometers, Detectors and Associated Equipment 835 (Nov. 2016), pp. 186–225. doi : 10.1016/j.nima.2016. 06.125 .[36] Rene Brun and Fons Rademakers. “ROOT — An Object Oriented Data Analysis Framework.” In: Nuclear Instruments and Methods in Physics Research Section A: Accelerators, Spectrometers, Detectors and Associated Equipment . New Computing Techniques in Physics Research V 389.1 (Apr. 1997), pp. 81–86. doi : 10.1016/S0168-9002(97)00048-X .[37] Charles R. Harris et al. “Array Programming with NumPy.” In: Nature 585.7825 (Sept. 2020), pp. 357–362. doi : 10.1038/s41586-020-2649-2 .[38] Georg Schramm et al. Roadmap: Image Reconstruction in Emission Tomography for the Era of Fast Monte Carlo Simulation .https://arxiv.org/abs/2610.41583v1. Oct. 2026. [39] Stephan Naunheim. Add DigitizerOpticalGenerativeActor: Optical Photons from a Generative Model by Snaunheim · Pull Request #1308 · OpenGATE/Opengate . https://github.com/OpenGATE/opengate/pull/1308. [40] Adam Paszke et al. PyTorch: An Imperative Style, High-Performance Deep Learning Library . Dec. 2019. doi : 10.48550/ arXiv.1912.01703 . arXiv: 1912.01703 [cs.LG] .[41] ONNX | Home . https://onnx.ai/. [42] ONNX Runtime | Home . https://onnxruntime.ai/. [43] Conor Durkan et al. Neural Spline Flows . Dec. 2019. doi : 10.48550/arXiv.1906.04032 . arXiv: 1906.04032 [stat.ML] .[44] Emilie Roncali and Simon R Cherry. “Simulation of Light Transport in Scintillators Based on 3D Characterization of Crystal Surfaces.” In: Physics in Medicine & Biology 58.7 (Mar. 2013), p. 2185. doi : 10.1088/0031-9155/58/7/2185 .[45] Victor M. Panaretos and Yoav Zemel. “Statistical Aspects of Wasserstein Distances.” In: Annual Review of Statistics and Its Application 6 (2019), pp. 405–431. doi : 10.1146/annurev-statistics-030718-104938 .[46] Philip Naumann, Jacob Kauffmann, and Gr´ egoire Montavon. “Wasserstein Distances Made Explainable: Insights Into Dataset Shifts and Transport Phenomena.” In: IEEE Transactions on Pattern Analysis and Machine Intelligence 48.6 (June 2026), pp. 6393–6406. doi : 10.1109/TPAMI.2026.3656947 .[47] Francisco E Enr´ ıquez-Mier-y-Ter´ an et al. “A Deep Neural Network for Positioning and Inter-Crystal Scatter Identification in Multiplexed PET Detectors: A Simulation Study.” In: Physics in Medicine & Biology 69.16 (Aug. 2024), p. 165017. doi :
+
+10.1088/1361-6560/ad682e .[48] D. Strul et al. “An Improved Analytical Detector Response Function Model for Multilayer Small-Diameter PET Scanners.” In: 
+
+Physics in Medicine & Biology 48.8 (Apr. 2003), p. 979. doi : 10.1088/0031-9155/48/8/302 .[49] Arman Rahmim, Jinyi Qi, and Vesna Sossi. “Resolution Modeling in PET Imaging: Theory, Practice, Benefits, and Pitfalls.” In: Medical Physics 40.6Part1 (2013), p. 064301. doi : 10.1118/1.4800806 .

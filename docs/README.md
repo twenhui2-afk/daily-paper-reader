@@ -6,61 +6,55 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-10
-- 运行时间：2026-12-10 16:01:11 UTC+8
+- 最新运行日期：2026-12-11
+- 运行时间：2026-12-11 17:37:43 UTC+8
 - 运行状态：成功
-- 本次总论文数：13
-- 精读区：2
+- 本次总论文数：11
+- 精读区：0
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 13 篇推荐（精读 2 篇，速读 11 篇）
-- 精读：《Harvest-Now, Forge-Later: Classical Trust Ends at Removal, Not Adoption》（8.4/10）, 《Height one alcoved polyhedra and semiacyclic sets of roots》（8.4/10）
-- 速读：《Positive roots of fewnomial systems: unified lower and upper bounds, and a sharp bivariate five-monomial bound》（7.9/10）, 《TerraMoisture: satellite foundation-model embeddings reveal global root-zone soil moisture dynamics across space and time》（7.8/10）, 《The Minimum Order of an Overgroup Containing a Prescribed Root》（7.1/10）
+- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
+- 速读：《From subtracted Kerr to Kerr: Singular spectral flow, photon-sphere modes, and exceptional points》（6.8/10）, 《Auxiliary-Field Quantum Monte Carlo with Correlated Variational Trial Wave Functions: Symmetry Projection, Benchmarks, and Analysis》（6.8/10）, 《Stencil products of quivers and actions of $\ell$-complexes》（6.8/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/10/README](/202612/10/README)
+- 详情：[/202612/11/README](/202612/11/README)
 
 ### 精读区论文标签
-1. [Harvest-Now, Forge-Later: Classical Trust Ends at Removal, Not Adoption](/202612/10/2612.11354v2-harvest-now-forge-later-classical-trust-ends-at-removal-not-adoption)  
-   标签：评分：8.4/10
-   evidence：检索回退候选
-2. [Height one alcoved polyhedra and semiacyclic sets of roots](/202612/10/2612.11959v1-height-one-alcoved-polyhedra-and-semiacyclic-sets-of-roots)  
-   标签：评分：8.4/10
-   evidence：检索回退候选
+- 本次无精读推荐。
 
 ### 速读区论文标签
-1. [Positive roots of fewnomial systems: unified lower and upper bounds, and a sharp bivariate five-monomial bound](/202612/10/2612.11382v2-positive-roots-of-fewnomial-systems-unified-lower-and-upper-bounds-and-a-sharp-bivariate-five-monomial-bound)  
-   标签：评分：7.9/10
+1. [From subtracted Kerr to Kerr: Singular spectral flow, photon-sphere modes, and exceptional points](/202612/11/2612.06373v1-from-subtracted-kerr-to-kerr-singular-spectral-flow-photon-sphere-modes-and-exceptional-points)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-2. [TerraMoisture: satellite foundation-model embeddings reveal global root-zone soil moisture dynamics across space and time](/202612/10/2612.14734v1-terramoisture-satellite-foundation-model-embeddings-reveal-global-root-zone-soil-moisture-dynamics-across-space-and-time)  
-   标签：评分：7.8/10
+2. [Auxiliary-Field Quantum Monte Carlo with Correlated Variational Trial Wave Functions: Symmetry Projection, Benchmarks, and Analysis](/202612/11/2612.06829v1-auxiliary-field-quantum-monte-carlo-with-correlated-variational-trial-wave-functions-symmetry-projection-benchmarks-and-analysis)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-3. [The Minimum Order of an Overgroup Containing a Prescribed Root](/202612/10/2612.12724v1-the-minimum-order-of-an-overgroup-containing-a-prescribed-root)  
-   标签：评分：7.1/10
+3. [Stencil products of quivers and actions of $\ell$-complexes](/202612/11/2612.06895v1-stencil-products-of-quivers-and-actions-of-ell-complexes)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-4. [The Fundamental Matrix: Diversification, the Square-Root Formula, and Manifolds of Constant Risk](/202612/10/2612.13479v1-the-fundamental-matrix-diversification-the-square-root-formula-and-manifolds-of-constant-risk)  
-   标签：评分：7.0/10
+4. [An Efficient Python Implementation of the Truncated Davidson Method for Ground- and Excited-State CI Calculations](/202612/11/2612.07465v1-an-efficient-python-implementation-of-the-truncated-davidson-method-for-ground--and-excited-state-ci-calculations)  
+   标签：评分：6.7/10
    evidence：检索回退候选
-5. [Universality thresholds for $p$-adic roots](/202612/10/2612.14187v1-universality-thresholds-for-p-adic-roots)  
-   标签：评分：7.0/10
+5. [VoXtream3: Efficient Streaming Multilingual TTS](/202612/11/2612.07804v1-voxtream3-efficient-streaming-multilingual-tts)  
+   标签：评分：6.6/10
    evidence：检索回退候选
-6. [From Lie Superalgebra Root Lattices to Generalized Narain-Chern-Simons Theory](/202612/10/2612.05626v1-from-lie-superalgebra-root-lattices-to-generalized-narain-chern-simons-theory)  
+6. [A new actor for ultrafast optical Monte Carlo simulations in GATE10](/202612/11/2612.07884v1-a-new-actor-for-ultrafast-optical-monte-carlo-simulations-in-gate10)  
+   标签：评分：6.6/10
+   evidence：检索回退候选
+7. [Efficient Projection onto the Intersection of Structured Polyhedra and a Hyperplane](/202612/11/2612.08427v1-efficient-projection-onto-the-intersection-of-structured-polyhedra-and-a-hyperplane)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+8. [The generalized finite free rectangular convolution preserves polynomials with all nonnegative roots](/202612/11/2612.08452v1-the-generalized-finite-free-rectangular-convolution-preserves-polynomials-with-all-nonnegative-roots)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+9. [A bijection between tree-child networks and the Pons--Batle words](/202612/11/2612.08509v1-a-bijection-between-tree-child-networks-and-the-pons--batle-words)  
    标签：评分：6.4/10
    evidence：检索回退候选
-7. [Surface-Wave Dispersion and Sensitivities in Vertically Transversely Isotropic Media Using Richardson Extrapolation and Automatic Differentiation](/202612/10/2612.05744v1-surface-wave-dispersion-and-sensitivities-in-vertically-transversely-isotropic-media-using-richardson-extrapolation-and-automatic-differentiation)  
+10. [When Better Models Play Worse: Investigating Model Accuracy, Placement, and Search Effort in Competitive Pokémon Search Agents](/202612/11/2612.08749v1-when-better-models-play-worse-investigating-model-accuracy-placement-and-search-effort-in-competitive-pokmon-search-agents)  
    标签：评分：6.4/10
    evidence：检索回退候选
-8. [Enhancing global subseasonal forecasts with the multi-clock generative model Rescene-S2S](/202612/10/2612.05767v1-enhancing-global-subseasonal-forecasts-with-the-multi-clock-generative-model-rescene-s2s)  
+11. [Goldfeld's conjecture implies simultaneous non-vanishing](/202612/11/2612.09182v1-goldfelds-conjecture-implies-simultaneous-non-vanishing)  
    标签：评分：6.3/10
-   evidence：检索回退候选
-9. [E8Q: Near-Optimal Low-Bit Vector Quantization Leveraging E8 Lattice Geometry for Fast Vector Search](/202612/10/2612.06162v1-e8q-near-optimal-low-bit-vector-quantization-leveraging-e8-lattice-geometry-for-fast-vector-search)  
-   标签：评分：6.3/10
-   evidence：检索回退候选
-10. [E8Q: Near-Optimal Low-Bit Vector Quantization Leveraging E8 Lattice Geometry for Fast Vector Search](/202612/10/2612.06162v2-e8q-near-optimal-low-bit-vector-quantization-leveraging-e8-lattice-geometry-for-fast-vector-search)  
-   标签：评分：6.2/10
-   evidence：检索回退候选
-11. [Sharp version of Tephnadze's lemma on some sums of roots of unity](/202612/10/2612.06367v1-sharp-version-of-tephnadzes-lemma-on-some-sums-of-roots-of-unity)  
-   标签：评分：6.2/10
    evidence：检索回退候选
 
 
