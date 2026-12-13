@@ -1,0 +1,716 @@
+Title: cuSpQCP and Diff-cuSpQCP: A CUDA Interior-Point Solver and Differentiable Layer for Parametric Cone Programs
+
+URL Source: https://arxiv.org/pdf/2612.07035v1
+
+Published Time: Fri, 11 Dec 2026 17:18:09 GMT
+
+Number of Pages: 23
+
+Markdown Content:
+# cuSpQCP and Diff-cuSpQCP: A CUDA Interior-Point Solver and Differentiable Layer for Parametric Cone Programs 
+
+Fan Zhao *
+
+## Abstract. This paper presents cuSpQCP (CUDA-based Sparse Quadratic Conic Program solver), a GPU interior-point solver for the parametric quadratic cone programs that a portfolio process re-solves as its inputs change. cuSpQCP follows the strongly monotone central-path formulation, with a predictor–corrector iteration and a κ-explicit linearized surrogate of the Josephy–Newton scalar root; one factorization serves both steps, and the central path does not depend on the starting point. The step needs fewer iterations than Clarabel’s linearized step, most visibly on the second-order cone programs; the warm-start reduces iterations on the quadratic programs, where re-solves pass the acceptance screen and beat the cold solve. Equilibration, KKT assembly, cone kernels, and the factorization can stay on the device across a rebalance in both the QP and SOCP configurations; refinement is reserved for the iterations that decide the tolerance. Diff-cuSpQCP, a differentiable layer on cuSpQCP, returns the gradient of a decision loss with respect to the forecast through a separate adjoint factorization; where the cone projection is not differentiable it returns one element of the Clarke generalized Jacobian, and a degenerate active set is resolved by the minimum-norm multiplier. For this family, the step and factorization reuse make sequential re-solves and differentiation practical. On an NVIDIA RTX A6000 at 10 −7 or tighter, cuSpQCP is the fastest solver on the quadratic and second-order cone rows from 1 ,000 assets that reached the tolerance, and Diff-cuSpQCP is the fastest layer on both programs. Decision-focused fine-tuning indicates that the layer is usable in a live portfolio process, though not as evidence of a robust alpha. 
+
+Keywords. portfolio optimization; quadratic cone programs; interior-point methods; differentiable optimization; cuDSS; mathematical programming; parametric optimization. 
+
+## 1 Introduction 
+
+Quantitative portfolio management repeatedly solves the same cone program: at every rebalance, every back-test point, and every training step, the problem data are refreshed, while the sparsity pattern of the model could remain unchanged [1, 2]. Which data are refreshed depends on the workflow: the expected-return forecast changes at each rebalance, a daily backtest also updates the style factors, and the initial weights may change at a rebalance. In this setting the performance of the repeated solves matters more than that of the first solve. Predict-then-optimize training additionally requires the gradient of a decision loss with respect to the forecast, computed through the optimizer [3–5]. An implementa-tion of this loop must therefore meet three requirements at once: reach a tolerance of 10 −8 or even tighter, solve a stream of nearby instances at low latency cost, and return that gradient. This paper presents cuSpQCP (CUDA-based Sparse Quadratic Conic Program solver) and Diff-cuSpQCP (its differentiable layer) for these se-quential portfolio optimization workloads: cuSpQCP is    
+
+> ∗Corresponding author: Fan Zhao ( zhaofan816@gmail.com ). LinkedIn address: https://www.linkedin.com/in/ francisco-zhao-9b2b2237b
+
+a deeply optimized GPU interior-point solver for the re-peated parametric cone programs, and Diff-cuSpQCP is a differentiable layer based on that solver that returns the gradient with least overhead. Interior-point methods (IPMs) reliably meet this 10 −8
+
+(or even tighter) tolerance [6, 7]; first-order methods ac-cept a warm-start naturally but generally cannot reach it [8, 9]. Each interior-point iteration is dominated by one sparse Karush–Kuhn–Tucker (KKT) factorization, so a warm solve is inexpensive only if the factorization, and the setup work that prepares it, can be reused. Clara-bel is a widely used solver for quadratic cone programs (QCPs), that is, convex quadratic objectives over a prod-uct of cones [10]. In this paper QCP refers to a quadratic objective over that product rather than to the quadratic cone of the conic-optimization literature. Two model families are benchmarked: the quadratic program (QP), a quadratic objective with no second-order block; and the second-order cone program (SOCP), which adds one such block per period (Section 2.2). CuClarabel imple-ments Clarabel’s iteration on the GPU through NVIDIA cuDSS, but leaves equilibration and KKT assembly on the host and provides neither a warm-start nor a dif-ferentiable layer [11, 12]. CVXPYLayers differentiates cone programs on the CPU, where a backward pass at 1arXiv:2612.07035v1 [math.OC] 4 Dec 2026 portfolio scale takes seconds [4]. cuSpQCP builds on the strongly monotone central-path formulation of [13] and adds three mechanisms: a parametric path with factorization reuse, a data-driven warm-start policy, and automatic iterative refinement. The single proximal shift of that formulation is what lets one factorization serve both predictor and correc-tor; the implementation evaluates a κ-explicit linearized surrogate of the Josephy–Newton root, and Section 4.2 states that formulation and identifies the terms that the implementation evaluates. • Parametric path with factorization reuse. The interior-point loop runs either on the host or on the device; on the device path, equilibration, KKT as-sembly, and the cone kernels execute on the GPU, and only the per-iteration scalar reductions return to the host. The QP and SOCP configurations can each take either path. A value update that preserves the sparsity pattern reuses the symbolic factorization and skips the KKT rebuild (Sections 4.1 and 4.3). Within this path a single factorization serves the pre-dictor, the corrector, and a constant linear system. Cone kernels are grouped by dimension (Section 4.3): thread-per-cone for a cone of dimension at most eight, and block-per-cone sized to its own dimension above that. • Warm-start with a data-driven activation pol-icy. A cached pair is reused when the data change: the non-HSD path builds three interior candidates by flooring at fixed levels and keeps the one with the smallest proximity score, while the HSD path floors the cached point; an empirical acceptance screen decides whether the candidate is kept. The rule is stated in Section 4.4, its scores and default limits in Section A.1, and it is reported with every solve. • Automatic iterative refinement. Each refinement step is an extra triangular solve with the current factor, so refinement is skipped while the residuals are large. Refinement is enabled once the duality measure falls below a configured threshold, in the high-accuracy phase in which the solver decides whether the prescribed tolerance is met, and stays on for the rest of the solve (Section 4.5). Built on these mechanisms, Diff-cuSpQCP is a differ-entiable layer that linearizes the KKT system at the computed solution and solves a separate adjoint system, assembled in the unscaled user coordinates rather than the equilibrated coordinates of the forward iteration. The adjoint system is unsymmetric, so it requires its own fac-torization (Section 5). The remainder of the paper is organized as follows. Section 2 defines the cone program and the factor-model family used in the portfolio benchmarks. Section 3 po-sitions the design relative to Clarabel, CuClarabel, and existing differentiable layers. Sections 4 and 5 develop the mechanisms and the adjoint layer built on them. Sections 6 and 7 define and report three measurement protocols, each timing a different class of solver call: cold 
+
+solves of an unchanged instance (the only cross-solver comparison), warm updates of a perturbed cost (com-pared only with cuSpQCP’s own cold solve), and layer 
+
+steps (a forward solve plus a backward pass, against refer-ence layers); Section 6 states them in full. The benchmark family spans n=200 to n=20000 assets, and Section 2.2 relates the 5000-asset rows to the number of companies in a listed equity universe. On this family, at the 10 −8
+
+tolerance, the cold solve of cuSpQCP is faster than Clara-bel, Mosek, and Gurobi on every single-period quadratic and second-order cone program row from n=1000 up-ward and on every multi-period row; on the four smallest single-period rows ( n=200 and n=500) Clarabel leads on the quadratic program and Mosek on the second-order cone program. Every sequential QP and SOCP cell of Table 1 reached the 10 −8 tolerance on all ten re-solves. CuClarabel, which runs Clarabel’s iteration on the GPU, is slower than the cuSpQCP sequential cold solve on every row of Table 1 whose sequential solve reached the toler-ance (Section 7.1). The cuSpQCP first column includes symbolic analysis and is a separate timing; on several large rows it is slower than CuClarabel. QOCO-GPU, called through CVXPY, is slower than the cold solve of cuSpQCP on every single-period QP row where both reached the tolerance (Section 7.1). In the layer compar-ison, Diff-cuSpQCP is faster than CVXPYLayers on the quadratic and second-order cone programs. That com-parison times a layer step rather than a solver call and is not a solver ranking. Section 7.7 is included to show that the layer can be used directly in an end-to-end training loop, not only as an isolated step. On one market-data universe the fine-tuned run and the two-stage baseline differ only in whether the forecaster receives the gradi-ent through Diff-cuSpQCP. No ranking is claimed on a general benchmark corpus. 
+
+Relationship to the companion paper. The CPU/GPU implementation stack, the factor-model benchmark, the Chen–Goulart–Jones smoothing variants, and the reduced two-block vector–Jacobian product are described in the companion paper [14]. The present pa-per uses that stack under the name cuSpQCP and its layer under Diff-cuSpQCP, and focuses on the Josephy– Newton central-path step, the floor-and-select warm start, the expanded GPU-solver comparison, and the decision-focused study. Where a measurement overlaps with the companion paper, we cite it rather than present it as new. 22 Problem Setting 
+
+2.1 Conic Form 
+
+In the standard conic form, a quadratic cone program (QCP) is minimize  
+
+> x,s
+> 12
+
+x⊤P x + q⊤x
+
+subject to Ax + s = b, s ∈ K ,
+
+(1) where x ∈ Rn, s ∈ Rm, P ∈ Sn 
+
+> +
+
+(possibly zero), and K
+
+is a product of closed convex cones: zero, nonnegative, and second-order cones [10, 13]. Throughout this paper a cone is one factor of that product. The dual of (1) maximizes − 12 x⊤P x − b⊤z over ( x, z ) ∈ Rn × K ∗ subject to P x + A⊤z = −q and z ∈ K ∗; strong duality is assumed to hold for the pair. An optimal solution satisfies the KKT conditions 
+
+Ax + s = b, P x + A⊤z = −q, s⊤z = 0 , (s, z ) ∈ K × K ∗. (2) The solver operates on the homogeneous self-dual (HSD) embedding of (2) [10], which drives the residuals 
+
+rx := P x + A⊤z + qτ, rz := Ax + s − bτ, rτ := κ + q⊤x + b⊤z + x⊤P x τ
+
+(3) to zero, with ( s, κ ) ∈ K × R+, ( z, τ ) ∈ K ∗ × R+ (and 
+
+τ > 0 wherever x⊤P x/τ is evaluated), s⊤z = 0, and 
+
+τ κ = 0. The scalars are the embedding scale τ and the dual certificate scalar κ. A point with κ = 0 and τ > 0recovers a solution of (1) after dividing x, s, and z by τ ,and a point with τ = 0 and κ > 0 certifies infeasibility. The same predictor–corrector iteration carries both an ordinary solve and a warm-started solve. The adjoint is a separate factorization at the solution of that iteration (Sections 4 and 5). The solver terminates when the rela-tive primal and dual residuals and the absolute or relative duality gap—all measured on the homogeneous embed-ding after Ruiz equilibration—fall below 10 −8. These embedding residuals define a stopping criterion different from the raw gap s⊤z in the user’s original coordinates, so two solvers can both report a residual of 10 −8 yet terminate at different points (Section 7.3). Clarabel solves (1) by a predictor–corrector method on the embedding (3), whose two additional scalars detect infeasibility without a separate phase [6, 10]. The higher-order term is Mehrotra’s correction. The quadratic term 
+
+P remains inside the KKT block, so a quadratic objective is never lifted into an additional cone. Each iteration factors one sparse Newton matrix. Its ( x, z ) block is 
+
+P + εI in the primal block and −Hs − εI in the dual block, with A on the off-diagonal. The scalar ε > 0 is static regularization. Nesterov–Todd scaling supplies Hs
+
+on the cones used here. The predictor–corrector centering weight enters the right-hand side, not this matrix. The resulting factorization is applied to the predictor residual, the corrector residual, and a constant system with right-hand side [ −q; b]. The constant solution is computed once per iteration and enters both steps (Section 4.3). A large second-order cone would otherwise densify its scaling matrix; Clarabel instead writes the rank-two part of that scaling as two additional columns, so the factorization never contains a dense block as large as the cone itself. The data are pre-scaled by Ruiz equilibration [15]. The refinement policy used in the tables is stated with the experimental settings (Section 6). cuSpQCP and Diff-cuSpQCP solve the same programs as Clarabel, namely (1) over the same product of cones. Like Clarabel, cuSpQCP uses a predictor–corrector tem-plate on this embedding, but its step construction is not Clarabel’s: it follows the strongly monotone central-path equations of [13] (Section 4.2). The experiments cover two families: the factor-model quadratic program and the factor-model second-order cone program. The mech-anism ablation uses the second-order cone family; results for the remaining cone families are omitted. 
+
+2.2 The Factor-Model Family 
+
+The portfolio benchmarks use a single synthetic factor risk model, sized to match a listed equity universe, with randomly generated risk matrices. Each model is written in CVXPY using disciplined convex atoms and canoni-calized once into the standard form (1) over the cones of Section 2.1; every solver then receives the same canonical problem. The algebra is the low-rank-plus-diagonal risk decomposition of commercial fundamental factor models such as Barra [16]. The factor data are 
+
+F ∈ Rn×k, Ω ∈ Sk
+
+> +
+
+, D = diag( d) ∈ Rn×n, d ∈ Rn
+
+> +
+
+,
+
+(4) where F is the factor exposure matrix, so that row i
+
+holds the k factor loadings of asset i; yt = F ⊤xt ∈ Rk is the active factor exposure of the portfolio; Ω is the k × k
+
+common-factor covariance; D is the diagonal matrix of idiosyncratic variances; μt ∈ Rn is the expected-return forecast of period t; and xt ∈ Rn is the portfolio weight vector. F , Ω, and D define the asset covariance in the standard way, Σ = F ΩF ⊤ + D, x⊤ 
+
+> t
+
+Σxt = y⊤ 
+
+> t
+
+Ωyt + x⊤ 
+
+> t
+
+Dx t, (5) and Σ is never formed explicitly. The factor form stores the nk elements of F and the n diagonal elements of 
+
+D; the solver receives them as the equality yt = F ⊤xt
+
+together with a k×k quadratic in yt. The T -period model, at the ( n, k, T ) sizes of Tables 1 and 2, is fully invested, long-only, and subject to a single-name position cap 0 ≤
+
+xt ≤ 0.1; turnover is charged as a linear transaction cost 
+
+c∥xt − xt−1∥1 on the traded notional with c = 0 .002, the initial holding is the zero portfolio x−1 = 0 before the decision periods t = 0 , . . . , T − 1, and the risk-aversion coefficient is γ = 1. Two properties of the model matter for interpreting the timings. First, on every T =1 instance, 3x0 ≥ 0 and 1⊤x0 = 1 imply ∥x0∥1 = 1, so the one-way turnover is fixed and the transaction-cost term reduces to the constant c; hence the term influences the optimizer only when T > 1. Second, the exposure box 0 ≤ yt ≤ 0.1appears only in the QP; because F is an unnormalized standard normal matrix with a 50% zero mask, this box is expressed in units of the factor loadings and excludes negative factor exposures. Both are properties of this test family rather than of the portfolio model: x−1 = 0 is the pre-initialization of the backtest and the turnover term is kept so that one model covers T > 1, and the one-sided box is a QP factor-exposure control that the SOCP does not impose. The mean–variance model is stated in QP form. minimize 
+
+> x,y
+
+∑T −1
+
+> t=0
+
+[
+
+−μ⊤ 
+
+> t
+
+xt + γ(y⊤ 
+
+> t
+
+Ωyt + x⊤ 
+
+> t
+
+Dx t
+
+)
+
++ c∥xt − xt−1∥1
+
+]
+
+subject to 1⊤xt = 1 ,
+
+0 ≤ xt ≤ 0.1, 0 ≤ yt ≤ 0.1,yt = F ⊤xt. (6) The budget row in (6) is the full-investment form 1⊤xt =1, which is also the budget row encoded in the benchmark implementation. Let LΩ be the lower Cholesky factor of Ω, so Ω = LΩL⊤ 
+
+> Ω
+
+. The factor-model risk vector of period 
+
+t is 
+
+vt = [ L⊤ 
+
+> Ω
+
+yt; D1/2xt] ∈ Rk+n, ∥vt∥22 = y⊤ 
+
+> t
+
+Ωyt + x⊤ 
+
+> t
+
+Dx t,
+
+(7) which equals the portfolio variance x⊤ 
+
+> t
+
+Σxt. The mean– variance model carries this squared norm in the quadratic term of the QP. The second-order cone program uses the same portfolio volatility but is not the mean–variance problem (6): the SOCP charges that volatility (the Euclidean norm of the factor and idiosyncratic blocks) linearly through an epigraph variable, imposes an explicit volatility cap, and leaves yt free: minimize 
+
+> x,y,ς
+
+∑T −1
+
+> t=0
+
+[−μ⊤ 
+
+> t
+
+xt + γς t + c∥xt − xt−1∥1
+
+]
+
+subject to 1⊤xt = 1 ,
+
+0 ≤ xt ≤ 0.1, yt = F ⊤xt,
+
+∥∥[L⊤ 
+
+> Ω
+
+yt; D1/2xt]∥∥2 ≤ ςt, ςt ≤ ¯σ, (8) with risk budget ¯ σ = 0 .15. Because γ > 0, the epigraph variable equals the norm at an optimum, so the budget is a bound on that norm. The cone of (8) therefore stacks the risk vector of (7), and its norm is the portfolio volatility of the same covariance model, ∥vt∥2 = √x⊤ 
+
+> t
+
+Σxt. Although the cap and the epigraph are imposed as two separate risk-norm constraints in the benchmark implementation, this CVXPY canonicalization shares one second-order cone per period, of dimension k + n + 1 (5051 at n=5000, 
+
+k=50, T =1): the canonicalization introduces one aux-iliary scalar usoc as the head of that cone, keeps the epigraph variable ςt in the objective, and writes the cap and the epigraph as two linear rows in the nonnegative cone R2+; the 2 T scalars ςt and usoc are the +2 per period in the SOCP variable count. 
+
+Quadratic and second-order cones. Both bench-marked families use the same risk vector, and the quadratic program carries the squared norm directly in 
+
+P while the second-order cone program carries the norm through one second-order cone per period. Table 1 times (6) and (8); Table 4 compares the objective values of the three solvers on a subset of the QP and SOCP rows. The square has constant Hessian 2 I in the lifted vector v, so the quadratic program carries it directly in P (in the original variables its Hessian is 2Σ), whereas the norm 
+
+∥vt∥2 is not a quadratic function and enters the SOCP as the cone constraint ∥vt∥2 ≤ ut with ut ≥ 0. In the canonical cost vector, the leading nT compo-nents of q, stored period by period, equal −μt on the weight variables. Hence, for a decision loss L of the portfolio weights, ∂L/∂μ = −∂L/∂q on that block alone. This μ is the forecast perturbed in the warm-solve proto-col (Section 7.5) and differentiated by the layer. These CVXPY models define the benchmark instances. The structural data ( F, Ω, D ) remain fixed while μ,and therefore q, changes, so a values-only update follows the cached-pattern path of Section 4.1. Each perturba-tion of the forecast is drawn independently around the original μ, so the 10 perturbed solves explore a neighbor-hood of a single instance. The data are generated once, with Dii ∼ U [0 , √k], F standard normal with a 50% zero mask, Ω = GG ⊤/k , and μit ∼ U [0 .03 , 0.12], at the sizes n=200 ( k=50, T =1); n ∈ { 500 , 1000 , 5000 } (k=50, 
+
+T ∈ { 1, 2, 3, 4}); n=2000 ( k=50, T =1); n=10000 ( k=100, 
+
+T =1); and companion n=20000 rows ( T =1), at k=200 in Table 2. The n=10 ,000 and n=20 ,000 ( k=200) rows double the factor count together with the asset count and therefore scale two dimensions at once. At T =1 the canonical dimension of each Table 1 row includes the turnover epigraph and the bound rows; both counts scale with T .Section 6 separates the warm solve, in which a model is formed once and re-solved at every rebalance, from the cold solve and from the Diff-cuSpQCP timing. 
+
+Dimension. A single listed market comprises about five thousand companies: the New York Stock Exchange and Nasdaq together listed 5 ,421 companies at the end of 2024 [17], and China’s A-share market listed 5 ,392 [18]. The 5000-asset rows therefore match the breadth of one listed universe, while the 10 ,000- and 20 ,000-asset rows correspond to several markets combined, using the same synthetic data generator. A production instance of this model carries n=5805 names and k=41 style factors, so 
+
+F is 5805 × 41; the 5000 and 10000 rows bracket that size, and k=50 exceeds the 41 style factors of such a universe. The decision-focused study of Section 7.7 uses a filtered universe of 4955 names and a 39-factor model 4(10 style, 28 industry, one country). Forming Σ for the production instance would store 1 .7 × 10 7 symmetric elements, against the 2 .4 × 10 5 elements of F . The single-name cap, the linear transaction-cost penalty, and the unit risk aversion are standard mean–variance controls [19]; the exposure box and the scales of D and Ω are properties of this test family. Because mean–variance weights are sensitive to their inputs [20], the portfolio is re-optimized as the forecast is refreshed. 
+
+Training. The expected-return forecast may itself be a model trained on the downstream decision loss rather than on forecast error alone [5, 21–23], which requires 
+
+∂L/∂μ through the optimizer. Diff-cuSpQCP returns that derivative (Section 5); one training step consists of one forward solve followed by one adjoint solve. 
+
+## 3 Related Work 
+
+Clarabel, CuClarabel, and QOCO-GPU. All three solve a sparse KKT system at each interior-point iter-ation. Of them, CuClarabel and QOCO-GPU share cuDSS, NVIDIA’s GPU-accelerated direct sparse solver, which reorders the matrix, computes a sparse LDL ⊤
+
+factorization, solves for multiple right-hand sides, and supports iterative refinement. Clarabel [10, 24], the host reference and principal baseline, solves the homogeneous self-dual embedding of the conic program with a primal-dual interior-point method. Clarabel uses Nesterov–Todd scaling on the symmetric (zero / nonnegative / second-order / semidefinite) cones and a rank-3 BFGS scaling on the nonsymmetric cones, and factors the KKT sys-tem on the CPU with QDLDL. CuClarabel [11] runs the same algorithm on the GPU and places cone families on separate CUDA streams. CuClarabel offloads the KKT factorization and solve to cuDSS, but retains equi-libration and KKT assembly on the host and provides neither a warm-start nor a differentiable layer. QOCO-GPU [25], a concurrent cuDSS-based GPU interior-point solver, is the GPU backend of QOCO [26], a C-based primal-dual interior-point solver for second-order cone programs with quadratic objectives; QOCO treats the quadratic term directly, rather than converting it to a linear objective with slack variables, and iterates with Mehrotra’s predictor–corrector. On large-scale QPs and SOCPs with tens to hundreds of millions of KKT nonze-ros, QOCO-GPU reports speedups of up to 50–70 × over its CPU solver, QOCO. 
+
+First-order methods. Operator-splitting solvers such as OSQP [9] and SCS [8] replace the factorization with matrix–vector products and cone projections, use O(nnz) memory, and admit a warm-start naturally, which renders them the default at large scale and moderate accuracy. The iteration count of such a solver grows with the con-ditioning of the problem and with the target accuracy, as 
+
+O(1 /ε ) for the alternating direction method of multipliers and as O(1 /√ε) under acceleration, so a tolerance of 10 −8
+
+typically requires thousands of iterations. That iteration count matters in two ways: the rebalancing loop is bud-geted in milliseconds, and the adjoint differentiates (2) at the returned point, so the forward residual enters ∂L/∂μ .A barrier interior-point method, by contrast, requires a number of iterations that grows only logarithmically in 1/ε ; on the QP and SOCP families of this study that count ranges from 10 to 29 across Clarabel, CuClara-bel, and Mosek—the upper end is CuClarabel on the 
+
+n=5000, T =4 SOCP—and reaches 32 for Gurobi. Each interior-point iteration requires one KKT factorization. 
+
+Warm-start. Two approaches move a reused interior point back toward the central path. Classical methods do so with additional corrector steps [27, 28]. Chen, Goulart, and Jones [29] instead take a proximal step of the cone barrier, mapping the previous solution onto the central path of the new instance and favoring centrality over feasibility. Their residual bound concerns that smoothed point. It does not require the symbolic factorization to be discarded: the step changes the initial ( s, z ) and not the sparsity pattern. The interior-point iteration that follows still factors the Newton system once per iteration, because the scaling depends on the current point, as it does from a cold start. The tests in [29] call Clarabel afresh, so each solve builds its own factorization and the measured gain is a smaller iteration count. Here the symbolic factorization is reused and inexpensive to refresh. That operator is therefore useful only when it reduces that iteration count and leaves the cached factorization in place. 
+
+Differentiable layers. Decision-focused learning trains the predictor on the downstream decision loss [5, 22, 23]. CVXPYLayers [4, 30], DiffQCP [31], and DiffOpt.jl [32] form the gradient outside the iteration that produced the solution, while Mosek [33] and Gurobi [34], the com-mercial baselines, do not expose a gradient computation fused with the QCP solve. Moreau [35] provides a dif-ferentiable conic solver with a Rust CPU backend and a CUDA/cuDSS backend. Moreau consumes the assem-bled conic data directly, so its measured step carries no canonicalization wrapper. In summary, CuClarabel establishes that the Clara-bel iteration maps to the GPU, but leaves the setup path on the host and provides no warm-start or layer. cuSpQCP instead follows the strongly monotone central-path equations of [13] and adds a parametric path that reuses the factorization, the screened warm-start, and the refinement schedule of Section 4.5. Among differen-tiable layers, the present work is distinguished by forming the adjoint inside the solver, on the solver’s own data, rather than wrapping the forward solve in a canonicaliz-ing layer. 54 cuSpQCP 
+
+cuSpQCP ∗ is based on the strongly monotone central-path equations of [13], in a predictor–corrector itera-tion; it evaluates a κ-explicit linearized surrogate of the Josephy–Newton step and applies the three mechanisms of Section 1, so that a new forecast is solved on a reused factorization. The parametric path reuses equilibration and the KKT matrix across updates (a new q needs only an upload); one numeric factorization serves the predic-tor, corrector, and a constant system; the next solve may start from a selected previous solution, with refinement reserved for the high-accuracy phase. Diff-cuSpQCP, de-scribed in Section 5, reuses the cone data of the forward solve and solves the adjoint in the unscaled user coordi-nates. Every structure that depends only on the sparsity pattern is built once; the matrices thereafter remain in FP64, because the Newton matrix is ill-conditioned near a solution and the adjoint inherits any numerical error introduced by the forward solve. At portfolio scale the factorization dominates the iteration, which is why the reuse of Section 4.3 matters. The numerical settings used on this family are recorded with the protocol in Section 6. 
+
+4.1 Parametric Path with Reused Factorization 
+
+Whereas CuClarabel leaves equilibration and KKT assembly on the host [11], cuSpQCP can execute the ho-mogeneous self-dual (HSD) loop either on the host or on the device. The choice is a solver option, not a property of the cone family: the QP and SOCP configurations can each run either path. On the device path, Ruiz equilibra-tion is a device-side kernel pipeline: the iteration avoids per-pass synchronization, and a single synchronization reads the final cost scale. KKT assembly is two-phase compressed sparse row: one kernel counts the nonzeros of each row and a second writes the values. The scatter indices from ( P, A ) into the KKT matrix are stored, so later iterations write O(nnz) values in place. The fill-reducing permutation and the nested-dissection tree are cached after the first analysis. Construction itself lies outside the timers of Section 6. The benchmark takes the host loop on the QP rows, the device loop on the SOCP rows of Table 1, and the host loop on the n=20000 rows of Table 2, as recorded with the protocol (Section 6). An update of the linear cost or right-hand side re-freshes ( q, b ) and applies the cached Ruiz maps. Because the diagonal Ruiz maps depend only on A and P , an update of q or b leaves the equilibration and the KKT structure unchanged and skips the KKT rebuild; this update pattern is the rebalance path, which also freezes the additional objective scaling shared with Clarabel, the one equilibration step that reads q. The frozen scaling assumes that ∥q∥ maintains the same order of magni-tude across re-solves: the fast path does not monitor 
+
+∥q′∥∞/∥q0∥∞ and does not rescale, so a workflow that 
+
+> ∗cuSpQCP and Diff-cuSpQCP are implemented in C++20 and CUDA C++ with a Python interface.
+
+sweeps the risk-aversion coefficient, or a trained forecast whose magnitude drifts by orders of magnitude across training epochs, should re-equilibrate before re-solving. A value-only update is available for q and b. A direct update of A would have to refresh the stored matrix, its transpose, and the KKT values together and is therefore disabled; the supported A path permutes the numeri-cal values and uploads them. A write that changes the sparsity pattern is rejected on either path. Unrelated problems must recompute the equilibration, because the diagonal scales of the first instance would otherwise be applied to different data. 
+
+4.2 Strongly Monotone Central-Path Equations 
+
+The iteration follows the strongly monotone central-path method of [13], specialized to (1). Write u =(x, y, τ ), where y is the conic dual variable that Section 2.1 writes as z; the factor exposure yt of Section 2.2 does not appear in this section. Write v = (0 , s, κ ), and let 
+
+Q(u) = 
+
+ P A⊤ q
+
+−A 0 b
+
+−q⊤ −b⊤ 0
+
+
+
+xyτ
+
+ − 1
+
+τ
+
+
+
+00
+
+x⊤P x 
+
+ (9) be the single-valued homogeneous operator of [13, Section 3]; it satisfies u⊤Q(u) = 0 and is monotone on its domain. With the barrier f of K, its conjugate f ∗,the barrier parameter ν, and ϕ(u) = f ∗(y) − log τ , the central path is 
+
+Q(u) + μu = v, v = −μ∇ϕ(u), (10) so that s = −μ∇f ∗(y) and τ κ = μ: one parameter μ both regularizes the embedding and perturbs complementarity, and (10) is strongly monotone in u. On a nonnegative block (10) reduces to the familiar siyi = μ, and on a second-order or semidefinite block to s = −μ∇f ∗(y) in the Jordan algebra of the block. Each iteration solves the homogeneous Newton system of (10) with two right-hand sides. With Dk the cone scaling operator, which satisfies Dkyk = sk, the matrix is 
+
+Kk =
+
+[P + ρI A⊤
+
+A −Dk
+
+]
+
+, Kk
+
+[∆x2
+
+∆z2
+
+]
+
+=
+
+[−qb
+
+]
+
+, (11) where the proximal shift ρ = μk sits on the primal block only and the second column is the constant system of Section 4.3; the dual block keeps the cone scaling, whose diagonal is strictly positive on the two families bench-marked here. One iteration costs one factorization and two solves against it: the predictor pair gives (∆ x1, ∆z1)and the constant column (∆ x2, ∆z2) in one batched call, the corrector is solved against the same factor, and the scalar closed form closes the system, ∆τ =
+
+rτ − rκ
+
+τ + (2 P x + q)⊤∆x1 + b⊤∆z1
+
+κτ + x⊤P x − (2 P x + q)⊤∆x2 − b⊤∆z2
+
+, (12) 6∆κ = − rκ + κ ∆ττ , (13) ∆x = ∆ x1 + ∆ τ ∆x2, ∆z = ∆ z1 + ∆ τ ∆z2. (14) The scalars τ and κ are therefore carried explicitly and τ κ 
+
+is driven onto its target through rτ and rκ, where rκ is the residual of the scalar complementarity equation τ κ = μk.This is the κ-explicit form of (10). The Josephy–Newton formulation of [13] linearizes only the complementarity conditions, eliminates κ through κ = μ/τ , holds the proximal shift fixed across the two steps, and solves the resulting scalar equation by a closed-form positive root. The implementation evaluates the κ-explicit form above, a linearized surrogate of that root, and the measurements report its finite-precision behaviour. The slack follows from the same linearization, 
+
+sk+1 = μy −1 
+
+> k
+
+− Dk(yk+1 − yk) − δ, (15) with δ = y−1 
+
+> k
+
+◦ (∆ sp 
+
+> k
+
+◦ ∆yp 
+
+> k
+
+) carrying Mehrotra’s second-order term in the corrector, and with y−1 
+
+> k
+
+replaced by 
+
+−∇ f ∗(yk) on a block whose scaling is not diagonal. The iterate is rescaled to ∥uk∥ = √ν + 1 at the start of each iteration, the centering parameter is σk = (1 − αp
+
+> k
+
+)e
+
+for the predictor step length αp
+
+> k
+
+, with the exponent a tuning parameter ( e = 8 on the second-order rows, with smaller values retried if an attempt fails, and e = 3 on the quadratic programs), and the accepted corrector step is damped by γ ∈ (0 , 1) [13]. cuSpQCP evaluates (11)–(15) as written: the predictor residual and the constant column share one pair solve against the factor, the corrector adds one more, and the two scalar updates are formed explicitly, so an iteration costs one factorization and two solves against it. 
+
+4.3 One Factorization, Two Right-Hand Sides 
+
+Each iteration factors the matrix once. The factor is applied to the predictor residual, to the corrector resid-ual, and to a constant right-hand side [ −q; b], which does not depend on the cone scaling. The constant so-lution (∆ x2, ∆z2) is obtained from the same factor and the same right-hand side in both direction solves. Each step recovers its direction as ∆ x = ∆ x1 + ∆ τ ∆x2 and ∆z = ∆ z1 + ∆ τ ∆z2, where ∆ τ is the step in the embed-ding scale τ , (∆ x1, ∆z1) solves that step’s residual, and (∆ x2, ∆z2) solves the constant system [10]. The factor-ization library accepts several right-hand-side columns in a single call, so the predictor residual and the constant system are passed as its two columns: the same pivots are applied to both in one traversal of the elimination tree, and both solutions return from one call. These two solves are independent; the corrector residual depends on the step and can only be formed after the predictor returns, so the predictor–constant pair is the largest batch the iteration admits, and applying the factor in two sepa-rate calls would cost a second traversal. The corrector then solves its own residual against the same factor. The solver exposes the pairing as a run-time switch: the two columns are solved in a single call, or the same factor is applied by two separate calls. The timed runs leave the batch enabled. Disabling it slows the n=5000 SOCP cold solve by 12%, and the saving from leaving the batch on grows with the problem (Section 7.4). A second-order cone is not reformulated, because split-ting it into linear constraints would alter the model and enlarge the KKT system. The rank-two expansion of its scaling matrix is the one used by Clarabel (Section 2.1), so the factorization never contains a dense block as large as the cone itself. Positive semidefinite cones are pro-jected block by block with a cuSOLVER symmetric eigen-solver. The QP and SOCP portfolio models use only zero, nonnegative, and second-order blocks. Cone kernels are launched at thread or block granularity according to the cone dimension: a cone of dimension at most eight is handled by a single thread, and a larger cone by one block sized to its own dimension. 
+
+4.4 Warm-Start 
+
+A previous optimum lies on the boundary of K, where the barrier Hessian diverges, so it cannot be used as the next starting point as it stands [36, 37]. cuSpQCP caches the previous primal-dual solution in the user’s coordinates and reuses it in one of two ways. When the data are unchanged the solve returns the cached point and reports zero Newton steps (Section 4.1). When the cost or the right-hand side has changed, the solver builds one of two warm starts. The non-HSD path follows the floor-and-select rule of [13]: it constructs three strictly interior candidates by flooring the inequality slacks and multipliers at 10 −12 , 10 −6, and 10 −3, and rescales each homogeneous point so that ∥(x, y, τ )∥2 = √ν + 1, the sphere that Section 4.2 uses for the central path. The candidates are compared by a proximity score, the im-plementation’s residual-based variant of the local-norm measure ημ of [13, eq. (18)], evaluated at each candidate’s complementarity (with a floor of one in this build); the smallest score is kept. The rule is motivated by the er-ror bound of [13, Theorem 4.5], but the solver does not enforce ημ < 1 for the accepted candidate. The benchmarked QP and SOCP rows run the HSD loop of Section 6. Its warm start is the cached point with the cone components floored at 10 −4, screened on the new data by the relative-infeasibility score of Section A.1 before the floor; the QP configuration leaves the HSD score limit at its default 1, so every ±10% probe passes, and the SOCP configuration sets the limit to 10 −2, so every perturbed probe is refused. On the benchmarked family the screen keeps every perturbed probe on the quadratic programs and refuses every perturbed probe on the second-order cone programs, whose score exceeds the 10 −2 limit, so the perturbed warm curves of Figure 3 nearly coincide with the cold solve there, while the iden-tical re-solve returns from the cache on both families. The smoothing operator of [29], which maps a cached pair onto the central path of the new instance, is not 7performed by this build; the companion paper [14] docu-ments the smoothing variants used by the earlier imple-mentation. The analysis of that operator, its parameter cap, and its residual-amplification bound are therefore not reproduced here. 
+
+4.5 Automatic Iterative Refinement 
+
+Two refinement layers act on the Newton step. The first is a KKT correction: after the step is solved, its residual is tested in the working precision, and if the test fails a preconditioned Richardson correction is applied with the current factor; the residual analysis of [38, 39] describes how a few working-precision corrections bring the forward error down to the level the residual permits, and further corrections no longer reduce it. Each correction costs one extra triangular solve per right-hand side, so it is justified only in the iterations that decide whether the tolerance is met. The second is the factorization library’s own refinement, internal to the two-right-hand-side solve of Section 4.3. Automatic KKT refinement therefore skips corrections while the residuals are large. On the benchmarked second-order cone programs it is enabled once the duality mea-sure falls below 10 −9 and remains enabled for the rest of the solve, because switching it off changes the Newton step and can force the solver to fall back to a previous iterate. An external cap on the number of KKT correc-tions bounds the automatic schedule, and each correction uses a residual tolerance of 10 −7; both are recorded with the protocol (Section 6). The test reads residuals from the solver state, so it does not depend on cone symmetry. The QP rows of Table 1 leave both layers off (no KKT correction and no library refinement) and keep a constant shift (10 −6) on the dual scaling together with the 10 −12 floor, rather than the duality measure. The SOCP rows keep the duality measure on the diagonal, budget two KKT corrections, and set the library refinement to two steps once the measure falls below 10 −9. The SOCP configuration sets the library schedule itself, so the number of library refinement steps is not controlled externally. The SOCPs factor the full KKT system, and the second-order block loses numerical accuracy as the iterate approaches the solution—precisely the phase in which the 10 −8 tolerance is decided. With that budget every SOCP row of the table reaches the tolerance, and every QP row reached it on all ten re-solves. The ablation of Table 5 varies only the KKT budget: it requests no KKT correction, a two-step correction on every iteration, and the automatic schedule. The SOCP configuration keeps the library refinement at two steps in all three measured arms, so the measured wall-clock times and iteration counts agree within the run-to-run spread; the table does not resolve a refinement-count difference. The schedule is therefore not the source of a measured speedup, and it is retained for the accuracy of the last iterations. 
+
+## 5 Diff-cuSpQCP 
+
+Diff-cuSpQCP is the differentiable layer of cuSpQCP (Section 4). The layer leaves the forward iteration un-changed and returns ∂L/∂θ for the decision loss L and 
+
+θ = ( P, q, A, b ), given ∂L/∂x ⋆ [3, 4]. The reduced two-block adjoint and the in-solver vector–Jacobian product are shared with the companion paper [14]; the treatment of degenerate bounds and the regularization below extend it. That gradient is the implicit derivative of the KKT sys-tem (2) at the computed solution [3, 31]. Diff-cuSpQCP forms the gradient on the solver’s own data. The ho-mogeneous embedding is positively homogeneous, so the Jacobian of its residual is singular along the solution ray. Fixing the embedding scale at τ = 1 removes that direc-tion. The adjoint below follows from the KKT system of the vector–Jacobian product in [31]. Let Dπ ∈ Rm×m
+
+denote the Jacobian of the Euclidean projection onto K∗
+
+at z − s. Wherever it exists, Dπ is symmetric positive semidefinite, because Π K∗ is the gradient of a convex function; since Dπ = Dπ ⊤, the transpose is dropped below. Complementarity is the identity z = Π K∗ (z − s), so at a point where the projection is differentiable a differential satisfies dz = Dπ (dz − ds ). Differentiating stationarity, with the conic dual z kept as it stands, to-gether with ds = db − dA x − A dx gives the forward differential system, written in dx and v = dz − ds , with right-hand side components dr x = −dq − dP x − dA ⊤z
+
+and dr b = −db + dA x :
+
+[ P A⊤Dπ 
+
+−A I − Dπ 
+
+] [ dx v
+
+]
+
+=
+
+[dr x
+
+dr b
+
+]
+
+. (16) The adjoint transposes this operator; because the decision loss depends only on the primal solution, its lower block is zero. Since Dπ is symmetric, the adjoint matrix is the transpose of (16): 
+
+M =
+
+[ P −A⊤
+
+DπA I − Dπ 
+
+]
+
+. (17) The first block row is stationarity in x and the second is the dual-projection block. The primal block carries P
+
+when P is present and is empty when it is absent; the dual block is I −Dπ , with the diagonal correction and the dual regularization described below. The adjoint therefore does not reuse the forward factor’s regularization on 
+
+P . On equality rows Dπ = I leaves a zero dual block. When P is positive definite, the system is the standard saddle-point matrix, nonsingular when A has full row rank. When P is absent, as in the SOCP, the equality-row block alone is singular if n > m ; the cone rows’ 
+
+I − Dπ and the regularization below make the full system nonsingular in this build. Where Dπ is diagonal, M has the sparsity of P and A. The gradients are obtained from one solve with M. This matrix is unsymmetric, and not merely by a sign convention: symmetry would require ( I + Dπ )A = 0, which fails whenever A̸ = 0 8because Dπ ⪰ 0 gives I + Dπ ⪰ I ≻ 0; negating the second block row instead requires ( I − Dπ )A = 0, which holds only where Dπ is the identity on the range of A,as on the zero cone; and a symmetrizing row scaling by Dπ −1 is unavailable on inactive faces, where Dπ is singular. On the zero cone, K∗ is the whole space and 
+
+Dπ = I. On the nonnegative cone, Dπ is the diagonal mask of the sign of z − s, with the kink assigned to the positive side: an entry is 1 when ( z − s)i ≥ 0 and 0 otherwise. At ( z − s)i = 0 the layer therefore returns the one-sided value 1, the Bouligand derivative of the smooth piece on which the dual is positive, an element of the Clarke generalized Jacobian. On a second-order face, write y = z − s = ( y0, ¯y) ∈ R × Rd−1 on the boundary region |y0| < ∥¯y∥2, set r = y0/∥¯y∥2, ¯ u = (0 , ¯y/ ∥¯y∥2), and e0 = (1 , 0, . . . , 0) ⊤. Then I − Dπ = D0 + V CV ⊤
+
+with a diagonal part D0 = diag( 12 , 1−r 
+
+> 2
+
+Id−1), the factor 
+
+V = [ e0, ¯u], and the 2 × 2 matrix C with C00 = 0, 
+
+C01 = C10 = − 12 , and C11 = r/ 2; the implementation expands the rank-two update into two auxiliary columns carrying V and the pivot C, so that DπA and I −Dπ stay sparse simultaneously. In the cone interior Dπ = I and in the exterior Dπ = 0; the border columns are assembled in every state to preserve the symbolic pattern. The auxiliary pivot makes the 2 × 2 auxiliary block invertible for all r; the boundary-ray nullspace of I − Dπ remains and is removed by the same ϵI shift that regularizes the dual block. On a semidefinite block, Dπ is the spectral derivative of the projection and is stored as a dense block up to svec dimension 512 (matrix order 31, the largest order whose svec dimension, 496, fits within 512); larger blocks lie outside the current implementation. An eigenvalue pair that straddles zero within 10 −14 takes the midpoint weight 12 . Because M is unsymmetric, the forward LDL ⊤ factors cannot be reused, and the adjoint carries its own factorization. Writing ¯ g = ∂L/∂x ⋆, the pair ( w1, w 2) solves 
+
+M
+
+[w1
+
+w2
+
+]
+
+= −
+
+[¯g
+
+0
+
+]
+
+, (18) after which 
+
+∂L ∂q = w1, ∂L ∂b = w2,∂L ∂P = 12
+
+(w1x⊤ + xw ⊤
+
+> 1
+
+),∂L ∂A = z w ⊤ 
+
+> 1
+
+− w2x⊤.
+
+(19) The minus sign in (18) fixes the convention: solving with +[¯ g; 0] would return the negatives of the two gradients in the first line of (19). The gradients are reported on the sparsity patterns of P and A.The factor 12 in (19) gives the Euclidean gradient when all elements of the symmetric matrix P are free param-eters. If only the upper triangle of P is stored, each off-diagonal element is a free parameter in its own right, and the gradient at an off-diagonal element is the sum of the two symmetric elements, twice the value in the third line of (19). The diagonal is unchanged. At a point of exact complementarity, Π K∗ (z − s) = z holds for every closed convex cone, so the dual z in the gradi-ent with respect to A is the projected point on equality, nonnegative, second-order, and semidefinite rows alike. The projection departs from z by the complementarity residual, which is below the tolerance at the published so-lutions. On the weight block, where q = −μ (Section 2.2), 
+
+∂L/∂q = w1 gives w1 = −∂L/∂μ . The auxiliary coordi-nates of q carry the turnover epigraph and do not follow that chain rule. Signs and block assembly are verified against finite differences in Section 7.6. At a degener-ate solution the two-block system is singular unless it is regularized: whenever the active constraint rows are linearly dependent, every v supported on those rows with 
+
+A⊤v = 0 satisfies M[0; v] = 0, because I − Dπ vanishes on the active rows. The nullspace lies entirely in the multiplier block, so ∂L/∂q is common to every admis-sible element, whereas ∂L/∂b and ∂L/∂A are not. Adiagonal regularization ϵI , ϵ = 10 −8, added to I − Dπ 
+
+(and to the expanded second-order block) removes that nullspace, leaves ∂L/∂q accurate to O(ϵ), and selects the multiplier of minimum Euclidean norm among the admissible ones: the minimum-norm adjoint multiplier on the fixed active face. At an active bound whose active rows are linearly dependent, the layer therefore returns the minimum-norm adjoint multiplier on the fixed active face; this is a property of the adjoint system, not the Clarke generalized Jacobian of the primal solution map. When the projection is not differentiable, the primal solu-tion map is piecewise smooth. The sign rule returns the Bouligand derivative of the smooth piece selected by the active set, so the returned element is one element of the Clarke generalized Jacobian. That generalized Jacobian is the convex hull of the Jacobians of the smooth pieces meeting at the point, and the solver returns the element belonging to the active set it identified. A strictly active bound therefore yields the correct element and a reliable gradient direction. When a bound is nearly degenerate (the projection nearly at its kink), or when linearly depen-dent constraints (or opposite bounds) are nearly active together, the returned element may differ from another admissible element by a component of the nondifferen-tiability of the solution map. Both the direction and the magnitude of the gradient can then change across the admissible elements, so the step length should be damped in that regime. The adjoint system (17)–(18) is assembled and factored in the unscaled user coordinates, not in the equilibrated coordinates of the forward iteration, so any static regular-ization acts on the un-equilibrated matrices. Because z, s,and the ϵI shift are unscaled, the O(ϵ) statement assumes user data that are not badly scaled across rows; a Ruiz scale far from one changes the effective penalty on that row. cuDSS factors the adjoint with pivoting. cuDSS analyzes the adjoint sparsity pattern once from ( P, A ); 9an ordinary training step that updates q or b is then a forward solve, a refactorization that refreshes the values— including the solution-dependent Dπ —on that cached pattern, and a backsolve. Although the IPM operates in equilibrated coordinates, (19) is applied in the user’s coordinates, on device copies of the data. The projec-tion Jacobians are block diagonal and analytic wherever differentiable, as enumerated above. 
+
+## 6 Experimental Setup 
+
+Platform. All experiments were run on an AMD Ryzen 9 5900X and an NVIDIA RTX A6000 (48 GB, driver 580.173.02, CUDA 13.0), in one base software envi-ronment used for every test: cuDSS 0.8.0, Clarabel 0.11.1, Mosek 11.2.2, Gurobi 13.0.2, Moreau 0.4.1 for the CPU layer and 0.5.0 for the CUDA layer, CVXPY 1.9, CVXPY-Layers 1.2.0, PyTorch 2.12, and QOCO-GPU (qoco-cuda 0.2.2 with qoco 0.3.2, run against the cuDSS 0.7.1 runtime required by that wheel). cuSpQCP and Diff-cuSpQCP are not open-source software. The tables were measured with the reference cuSpQCP build corresponding to the versions listed above, and cuDSS used its default execu-tion configuration. Its factor targets the same numerical result across execution modes, although it is not bitwise identical. The tuned runs deepened the nested dissec-tion from the library default of 10 levels to 12. Every cuSpQCP timing in this paper was measured on this A6000. The timings other than the cuSpQCP columns of Table 1 were taken with the SM clock between 1875 and 1905 MHz and the memory clock at 7601 MHz. The two cuSpQCP columns were measured with the portfolio-benchmark cuDSS settings: 12 threads and 10 nested-dissection levels on the quadratic programs, and 8 threads and 12 levels on the second-order cone programs. During that remeasurement the SM clock was sampled between 1800 and 1920 MHz, with the memory clock at 7601 MHz. The n=20000 rows of Table 2 were measured on the same machine with a rebuild of the same solver. Clarabel ran single-threaded with QDLDL [40], Mosek and Gurobi were run at both one and eight threads. QOCO-GPU was called through CVXPY’s QOCO interface with the CUDA backend and is reported on the single-period QP rows only, where every timed solve reached 10 −8. Moreau-GPU (moreau 0.5.0, CUDA backend, cuDSS 1.0.0) was called on the canonical data of each reported row at the default 10 −8 tolerances, except the n=20000, k=200 row of Table 2, where its factorization exceeds the memory of the test machine. For QOCO-GPU and Moreau-GPU, cuDSS iterative refinement is disabled on the QPs and set to one step on the SOCPs, except the n=1000, T =3 SOCP row, which needs two; this is the fastest setting tested that reaches the tolerance on all 10 solves of every row. Both GPU baselines report the mean of the eight fastest of 10 solves, with construction outside the timer. The Moreau CPU backend is multi-threaded: its Rust rayon thread pool defaults to the host’s 24 logical cores, honors neither the OpenMP nor the Rayon thread-count environment variables, and exposes no thread setting, so its layer baseline was timed on that default pool and cannot be pinned to one thread from the environment; a single-thread control left the worker count and the step times unchanged. CuClarabel was timed here with cuDSS 0.8.0, from the second setup-and-solve onward, so that Julia compilation was excluded. 
+
+Forward-solve protocol. The tables report native solver time in milliseconds, from the solver call through equilibration, assembly, factorization, and every interior-point iteration. For Mosek and Gurobi the timer reads the solver-reported solve time, so CVXPY canonical-ization is excluded. Canonicalization lies outside every cuSpQCP timer as well. cuSpQCP first includes setup. For the cuSpQCP columns of Table 1 the call is repeated ten times and the entry is the mean of the eight fastest. The iteration count is the mean of those solves, rounded, and the column is excluded from the bold comparison. When a cold attempt fails and the next centering expo-nent is tried from a fresh start, the reported count is that of the successful attempt while the timing includes every attempt. cuSpQCP sequential is the cold solve and times only the solve; the setup that builds the symbolic factorization lies outside that timer. Cold and warm solves share this solve-only timer. They differ in whether the warm-start is turned on: off for the cold solve, on for the warm solve. A timing is comparable only with timings of the same protocol. Each instance was canoni-calized once. Where a timing reuses a factorization, the symbolic analysis and the fill-reducing permutation are cached, and the numerical factorization is recomputed at every iteration inside the solve. The other solvers rebuild a factorization on every solve. The upload of a new linear cost lies outside the warm-solve timer. On the QP rows the iteration factors the full KKT, so the symbolic work sits in the setup call. The sequential column runs one untimed solve before the timed solves, so that first call is absent from the cold-solve time. • cuSpQCP cold solve (the sequential column): 10 solves of the unchanged instance from the default starting point. The reported time is the mean of the eight fastest. On the SOCPs, one construction-and-solve was discarded as warm-up and the 10 timed solves ran on the fresh factorization. Every published se-quential cell reached the tolerance on all ten re-solves. Across the ten repeats of the single-period QP rows through n=5000 the standard deviation is at most 0.3 ms; the n=5000 rows with T > 1 spread up to 1 .7 ms and n=10000 by 0 .9 ms. On the SOCPs two effects stretch the spread: a solve that exhausts one centering attempt before succeeding (one 64-iteration solve at 
+
+n=5000, T =1, 825 ms against 35–47 ms for the other nine) and an occasional slow factorization at an un-changed iteration count (1572 ms against 230 ms at 
+
+n=5000, T =4); the eight-fastest mean drops the two 10 slowest calls. The warm solves of Section 7.5 follow the same eight-of-ten rule. The other-solver curves of Figures 1 and 2 are these cold-solve columns. CuClara-bel receives the same canonical data (Section 2.2); cuSpQCP keeps the bound rows in the KKT system. • cuSpQCP warm solve (the warm solves of Section 7.5). The cached solution of the same instance is restored before each update and screened by the score of Section 4.4; the solve reports whether the screen kept it, and a refused candidate starts from the default point on a reused factorization. In this build the screen keeps every perturbed probe on the quadratic programs and refuses every perturbed probe on the second-order cone programs, where the relative-infeasibility score of the cached point exceeds the 10 −2
+
+limit; the warm-start therefore stays off there, and those warm curves nearly coincide with the cold solve (Section 7.5). Each of the 10 updates perturbed the leading nT components of q, which store −μt, by an independent relative perturbation of at most 10%. The reported time is the mean of the eight fastest. • Other solvers. The reported time is the mean of 10 solves of the unchanged problem, each on a fresh factorization. Clarabel was restarted from its default point, with no warm-start. Mosek and Gurobi were started without the previous interior-point iterate, including the native quadratic path used for the Mosek QPs. Tolerances are 10 −8 on the gap and on feasibility for every solver in the benchmark. The static regularization of the Newton system (11) was ε = 10 −8 on the timings other than the cuSpQCP columns of Table 1. On the QPs the iteration keeps the 10 −12 static floor on the full KKT and a constant 10 −6 shift on the dual scaling, instead of letting the diagonal follow the duality measure; both refinement layers are off. The SOCPs keep the floor, budget two KKT corrections with a 10 −7 residual toler-ance, enable them by the automatic schedule once the duality measure drops below 10 −9, and set the cuDSS refinement to two steps at the same threshold; the SOCP configuration sets that cuDSS schedule itself. The base-line cold-solve measurements allowed 200 iterations; the tuned cuSpQCP runs allowed 100 iterations with a 120 s time limit, the defaults of the portfolio benchmarks. The cuSpQCP columns of Table 1 use the same budget. 
+
+Settings selected on this family. The cuSpQCP columns of Table 1 use the portfolio benchmark settings. On the QPs that is one Ruiz pass, both refinement layers off, the 10 −12 static floor on the full KKT, 12 threads, and 10 nested-dissection levels. On the SOCPs the KKT correction is budgeted at two steps with a 10 −7 residual tolerance and enabled at 10 −9; the cuDSS refinement stays off until the same threshold and then takes two steps, with the SOCP configuration setting that schedule itself; the thread count is 8, and the nested dissection uses 12 levels. Those programs factor the full KKT sys-tem. The HSD loop runs on the host on the QP rows and on the device on the SOCP rows of Table 1; the rows of Table 2 select the host loop as well. The Ruiz iteration and the automatic-refinement latch are those of Sections 4.1 and 4.5. In an earlier series, one perturbed solve in 30 on the n=1000, T =4 SOCP did not reach the tolerance. Clarabel uses its own refinement on these rows, so its iteration counts are not comparable with cuSpQCP even though the wall-clock times are. 
+
+Accuracy certificate. KKT residuals of the published cuSpQCP solves are reported in Section 7.3. 
+
+Layer protocol. The layer tables use the canonical data of Table 1. Diff-cuSpQCP uses the cuSpQCP benchmark settings with the warm-start off: one Ruiz pass on the quadratic programs, and the SOCP configuration on the second-order cone rows, with cuDSS refinement off until the duality measure falls below 10 −9 and two steps after that, together with the cuDSS settings of that benchmark. The adjoint factor adds two cuDSS refinement steps on the quadratic programs and four on the second-order cone programs; more steps leave the layer cosines un-changed. The adjoint’s two-block system carries a 10 −8
+
+diagonal regularization on I − Dπ and is ordered with an eight-level nested dissection, while the forward solve is unchanged: the shallower tree keeps the leaf blocks dense enough for the pivoting to avoid the regularized diagonal entries, which a deeper tree isolates. The layer is constructed once and each evaluation re-solves with a perturbed cost through the pattern-preserving update of the solver, which is the step a rebalancing or training loop takes: every entry of the expected-return vector is multi-plied by a fresh factor in (1 ± 0.1), so the timed solves are non-first parameter updates. The forward solve and the backward pass are timed separately, the first three pairs are discarded, and the entry is the mean of the eight fastest of twenty evaluations in the run with the smallest median of three. Reference layers were constructed once. The CVXPYLayers baseline used Clarabel on the forward call and its differentiation adjoint on the backward call. The layer baseline of Table 8 is CVXPYLayers, whose forward call uses Clarabel. Moreau’s GPU layer is the supplementary comparison in Figure 4 and Section 7.6. It received the same conic data and was timed over repeated solve-and-adjoint evaluations at 10 −8 tolerances, a 200-iteration budget, and warm-start off, with its remaining settings at their defaults, including its automatic choice of differentiation method. Moreau-GPU was timed on the same instances and upstream gradient, with gradients enabled and the same tolerances and iteration budget; each entry is the mean of ten solve–adjoint pairs after one discarded warm-up pair. Table 8 therefore times a layer step, a forward solve plus a backward pass, rather than a warm q-update. Only the layer tables include that backward pass. 11 Scope of the comparison. The benchmarked baselines are Clarabel, Mosek, Gurobi, CuClarabel, QOCO-GPU, and Moreau (its CPU and GPU builds). DiffQCP [31] is not benchmarked as a layer baseline: DiffQCP is a differ-entiation engine rather than a forward solver, and as a CVXPYLayers backend its forward pass is the same Clara-bel solve that the CVXPYLayers baseline already times; its backward contribution, the implicit KKT derivative, is the one Diff-cuSpQCP implements (Section 5). CBLIB, Netlib, entropy-dominated problems, and semidefinite programs lie outside the protocol. 
+
+## 7 Results 
+
+7.1 Forward Cold Solves 
+
+Table 1 reports the cuSpQCP cold solve alongside the baselines. Clarabel, CuClarabel, and the one- and eight-thread Mosek and Gurobi runs repeat the unchanged problem, as does Moreau-GPU, and QOCO-GPU does so on the single-period rows where it is reported. The cuSpQCP cold-solve time is the mean of the eight fastest of 10 unchanged solves with the warm-start off, under the cold protocol of Section 6. Every QP and SOCP sequential cell reached the tolerance on all ten solves. The warm update of a perturbed q is a different task and is reported in Section 7.5. The factor-model family and the cold-solve protocol follow the companion paper [14]; the n=20000 rows, the Moreau and QOCO baselines, and the decision-focused study are new to this paper. 
+
+Quadratic programs. On the unchanged problem, the cuSpQCP cold solve takes 24 .1 ms on the n=5000 quadratic program, against 95 .5 ms for Clarabel, 128 ms for single-thread Mosek, and 90 .9 ms for single-thread Gurobi. The cuSpQCP time grows from 7 .3 ms in 10 iterations at n=200 to 13 .6 ms in 12 at n=2000, and is 24 .1 ms in 12 iterations at n=5000. The time per iter-ation grows from 0 .7 ms at n=200 to 2 .0 ms at n=5000. Clarabel is faster on the single-period rows at n=200 and 
+
+n=500; cuSpQCP is faster on the single-period rows from 
+
+n=1000 through n=10000 and on every multi-period row. Moreau-GPU is the closest of the other GPU solvers and is still more than twice as slow at n=10000 (148 against 63 .1 ms). QOCO-GPU is slower than that solve on every single-period row where it is reported (Table 1). 
+
+Second-order cone programs. On the SOCPs, Clara-bel is faster at n=200, and single-thread Mosek is faster at n=200 and n=500 (Table 1); cuSpQCP is faster than Clarabel from n=500 and than Mosek from n=1000, where it takes 22 .2 ms against 28 .6 ms, and it stays ahead through n=10000 (85 .6 ms, against 0 .52–3 .46 s for single-thread Mosek, Clarabel, and Gurobi, with Gurobi’s bar-rier the slowest). The n=5000, T =4 row reaches the tolerance in 22 iterations, 230 .0 ms. 
+
+Scaling across periods. Holding n fixed and increasing 
+
+T multiplies the variable count and the row count by T ,and with them the order of the KKT matrix. Figure 1 plots the cold solves at n=5000. On the QP rows at every T , the cold solve of cuSpQCP stays ahead of single-thread Clarabel, Mosek, and Gurobi, and at T =2 (55 .7 ms against Clarabel’s 328 ms) it is also ahead of Moreau-GPU at 139 ms. The cuSpQCP times reuse a symbolic factor-ization that lies outside the timer; Clarabel, Mosek, and Gurobi rebuild a factorization on every solve (Section 6). On the QP, cuSpQCP takes 24 .1 ms in 12 iterations at 
+
+T =1, 55 .7 ms in 14 at T =2, 87 .0 ms in 14 at T =3, and 121 .1 ms in 14 iterations at T =4. From T =1 to T =4 the wall-clock factor is 5 .0. The time per iteration grows from 2.0 ms to 8 .6 ms, a factor of 4 .3, and the iteration count grows by a factor of 1 .2. Clarabel’s wall time from T =1 to T =4 grows by a factor of 13 .7, with the iteration count moving from 14 to 16; single-thread Mosek and Gurobi grow by factors of 8 .0 and 20, with iteration counts from 15 to 14 and from 19 to 19. The growth in time per iteration is a factor of 12 for Clarabel, 8 .5 for Mosek, and 20 for Gurobi. The variables, the nonnegative rows, and the equalities all scale with T , so the KKT order grows proportionally to T and the time per iteration grows with it. Each iteration factors one KKT matrix, and the order of that matrix grows in proportion to T . On this remeasurement the QP iteration count grows only from 12 to 14, so the wall-clock factor follows the growth of the work per iteration. On the SOCP the iteration count stays at 18 from T =2 through T =3 and reaches 22 at T =4. cuSpQCP takes 35 .1/79 .5/133 .1/230 .0 ms in 14 , 18 , 18 , 22 iterations. From T =1 to T =4 the wall-clock factor is 6 .6. The time per iteration grows from 2 .5 ms to 10 .5 ms, a factor of 4 .2, and the iteration count grows by a factor of 1 .6. Clarabel, single-thread Mosek, and single-thread Gurobi grow in wall time from T =1 to T =4 by factors of 13 .1, 8 .5, and 10 .6. 
+
+GPU solvers and thread counts. cuSpQCP and CuClarabel link against cuDSS 0.8.0, QOCO-GPU against the cuDSS 0.7.1 runtime its wheel requires, and Moreau-GPU against cuDSS 1.0.0. The performance difference among these releases is limited. Setting that difference aside, the cold solves in Table 1 order the GPU solvers as follows. On every QP and SOCP row the cuSpQCP sequential cold solve is the fastest of the GPU solvers. On the QPs the remaining order is stable in n and in T : Moreau-GPU, then CuClarabel; QOCO-GPU is reported only on the single-period rows, where every timed solve reached 10 −8, and is the slowest of the four where it is reported. At n=5000 the QP times are 24 .1 ms for cuSpQCP, 57 ms for Moreau-GPU, 118 .6 ms for CuClarabel, and 229 ms for QOCO-GPU. On the SOCPs, Moreau-GPU is faster than CuClarabel on every row through n=2000, and CuClarabel is faster on every row from n=5000 to n=10000. At n=5000 the SOCP times are 35 .1 ms for cuSpQCP, 250 .1 ms for CuClara-bel, and 296 ms for Moreau-GPU; QOCO-GPU is not reported on the cone rows. The iteration counts are lower 12 Table 1: Solve time (ms), iterations in parentheses. All tabulated times are cold-solve times of the unchanged problem: default start, warm-start off, the cuSpQCP warm-start off, and CVXPY’s previous iterate unused (Section 6). Clarabel, CuClarabel, Mosek, and Gurobi report the mean of 10 such solves. The cuSpQCP columns were measured with the reference build. QP settings follow the portfolio QP benchmark: 12 threads, 10 nested-dissection levels, one Ruiz pass, and iterative refinement off. The QP rows keep the full KKT with the 10 −12 static floor; that path holds the iteration count at 10 to 14 on every QP row. SOCP settings follow the portfolio SOCP benchmark: 8 threads and 12 nested-dissection levels. cuDSS iterative refinement stays off until the duality measure drops below 10 −9, and is then two steps. Warm start is off on both. Each cuSpQCP row runs in its own process. Its sequential time is the mean of the eight fastest of 10 solves on a reused symbolic factorization, and its iteration count is the mean of the same eight solves, rounded; an untimed solve precedes the 10 timed QP solves, and one construction and solve is discarded before the 10 timed SOCP solves. The cell is the run with the smallest median solve among three independent such runs, because cuDSS’s execution mode can occasionally make the numeric factorization about nine times as expensive at an unchanged iteration count. The cuSpQCP first column instead times the setup and solve calls together, so that every call includes the symbolic analysis; each of its ten calls runs in a fresh process and builds a fresh object, and the cell is the mean of the five fastest. Its iteration count is the mean of those five solves, rounded. A sequential cell is blank when fewer than eight of the ten solves reached the 10 −8 tolerance, and a first cell is blank when none of the ten calls did. A dagger on a first cell would mark a mean taken over the calls that reached the tolerance; no cell carries one here, because every call did. The first column is excluded from the bold comparison. Blank sequential cells are omitted from it as well. QOCO-GPU is called through CVXPY’s QOCO interface with the CUDA backend and is reported on the single-period QP rows only, where every timed solve reached the 10 −8 tolerance; its time is the mean of the eight fastest of 10 solves. The remaining QOCO-GPU cells are not reported: the multi-period QP solves did not reach the 10 −8 tolerance (most stopped at its 10 −5 inaccurate threshold), and on the second-order cone rows its CUDA backend ran nearly two orders of magnitude slower than its own CPU path in this build, so neither is a like-for-like comparison (Section 7.1). Moreau-GPU (moreau 0.5.0 with its CUDA backend, cuDSS 1.0.0) is called on the same canonical data with default 10 −8 tolerances and is reported on every row; cuDSS iterative refinement is disabled on the QPs, and one step is used on the SOCPs except the n=1000, T =3 row, which needs two; this is the fastest setting tested that reaches the tolerance on all 10 solves of every row. Its time is the mean of the eight fastest of 10 solves, and construction is outside the timer. Bold marks the shortest cold solve in the row among Clarabel, CuClarabel, Mosek, Gurobi, QOCO-GPU, Moreau-GPU, and cuSpQCP sequential. 
+
+unchanged problem, no warm-start Instance Clarabel CuClarabel Mosek 1-thr Mosek 8-thr Gurobi 1-thr Gurobi 8-thr QOCO-GPU Moreau-GPU cuSpQCP first cuSpQCP sequential QP n=200, k=50 3.02 (10) 68.1 (10) 3.94 (10) 4.35 (10) 4.37 (14) 4.63 (14) 107 (11) 17 (9) 16.0 (10) 7.3 (10) QP n=500, k=50 6.91 (11) 78.7 (11) 9.12 (12) 9.45 (12) 9.48 (16) 10.6 (16) 117 (12) 18 (10) 20.8 (11) 9.4 (11) QP n=500, k=50, T =2 26.4 (12) 86.0 (12) 38.8 (12) 39.0 (12) 39.0 (16) 33.3 (18) — 26 (11) 31.9 (11) 13.4 (11) QP n=500, k=50, T =3 54.5 (13) 104.1 (13) 154 (12) 158 (12) 101 (17) 63.1 (18) — 33 (11) 47.3 (12) 21.2 (12) QP n=500, k=50, T =4 90.5 (13) 117.5 (13) 232 (12) 234 (12) 168 (17) 87.0 (19) — 42 (12) 64.2 (12) 27.0 (12) QP n=1000, k=50 15.6 (12) 80.8 (12) 17.7 (12) 17.7 (12) 17.1 (15) 18.7 (17) 133 (13) 23 (11) 25.3 (11) 10.3 (11) QP n=1000, k=50, T =2 54.2 (13) 98.5 (13) 67.1 (13) 66.2 (13) 75.2 (16) 56.2 (18) — 33 (11) 46.3 (12) 18.0 (12) QP n=1000, k=50, T =3 102 (13) 111.4 (13) 111 (12) 112 (12) 179 (16) 101 (18) — 42 (11) 67.3 (12) 24.8 (12) QP n=1000, k=50, T =4 169 (13) 120.7 (13) 182 (13) 179 (13) 320 (16) 180 (19) — 55 (12) 95.4 (12) 32.3 (12) QP n=2000, k=50 34.8 (13) 92.9 (13) 48.7 (14) 50.0 (14) 33.9 (17) 40.8 (19) 147 (14) 32 (12) 28.9 (12) 13.6 (12) QP n=5000, k=50 95.5 (14) 118.6 (14) 128 (15) 129 (15) 90.9 (19) 104 (21) 229 (15) 57 (13) 77.7 (12) 24.1 (12) QP n=5000, k=50, T =2 328 (15) 171.8 (15) 382 (14) 356 (14) 458 (20) 353 (22) — 139 (16) 182.9 (14) 55.7 (14) QP n=5000, k=50, T =3 630 (15) 239.5 (15) 658 (14) 573 (14) 1091 (21) 654 (22) — 186 (16) 295.1 (14) 87.0 (14) QP n=5000, k=50, T =4 1311 (16) 291.5 (16) 1019 (14) 868 (14) 1834 (19) 1412 (22) — 243 (16) 429.4 (14) 121.1 (14) QP n=10000, k=100 1647 (15) 199.0 (15) 414 (13) 390 (13) 428 (19) 263 (22) 246 (16) 148 (15) 251.1 (13) 63.1 (13) SOCP n=200, k=50 8.40 (16) 135.9 (16) 8.84 (10) 8.76 (10) 31.5 (15) 35.2 (16) — 40 (16) 28.4 (13) 14.5 (12) SOCP n=500, k=50 19.1 (17) 148.1 (17) 13.4 (15) 14.1 (15) 109 (18) 74.6 (19) — 52 (17) 38.1 (12) 16.2 (12) SOCP n=500, k=50, T =2 70.5 (21) 200.1 (21) 48.0 (16) 48.3 (16) 186 (19) 140 (20) — 83 (21) 59.0 (13) 27.0 (13) SOCP n=500, k=50, T =3 128 (21) 214.3 (21) 168 (15) 169 (15) 355 (20) 228 (23) — 108 (21) 77.5 (13) 34.9 (13) SOCP n=500, k=50, T =4 210 (21) 250.9 (22) 251 (14) 251 (14) 614 (20) 364 (24) — 137 (22) 101.0 (13) 45.7 (13) SOCP n=1000, k=50 46.9 (21) 191.7 (21) 28.6 (17) 29.1 (17) 120 (18) 117 (23) — 87 (21) 50.1 (13) 22.2 (13) SOCP n=1000, k=50, T =2 147 (23) 230.7 (23) 78.9 (15) 77.3 (15) 380 (21) 271 (23) — 138 (23) 81.3 (14) 34.4 (14) SOCP n=1000, k=50, T =3 262 (23) 252.1 (23) 133 (14) 134 (14) 734 (20) 428 (20) — 203 (23) 117.8 (15) 50.8 (15) SOCP n=1000, k=50, T =4 419 (23) 286.1 (23) 225 (16) 207 (16) 1214 (22) 662 (21) — 206 (23) 157.9 (16) 67.5 (16) SOCP n=2000, k=50 96.2 (21) 205.1 (21) 57.4 (18) 59.2 (18) 241 (17) 252 (26) — 133 (21) 64.4 (15) 27.0 (15) SOCP n=5000, k=50 246 (21) 250.1 (21) 158 (20) 160 (20) 758 (21) 661 (23) — 296 (21) 111.9 (14) 35.1 (14) SOCP n=5000, k=50, T =2 871 (26) 430.5 (27) 507 (18) 466 (18) 2455 (24) 1998 (25) — 603 (27) 253.4 (18) 79.5 (18) SOCP n=5000, k=50, T =3 1851 (28) 520.4 (27) 815 (17) 719 (17) 5180 (26) 3718 (29) — 781 (27) 420.7 (18) 133.1 (18) SOCP n=5000, k=50, T =4 3233 (27) 656.6 (29) 1337 (17) 1332 (19) 8064 (24) 6675 (32) — 1023 (29) 627.3 (22) 230.0 (22) SOCP n=10000, k=100 1036 (24) 441.3 (24) 517 (16) 477 (16) 3464 (20) 2438 (26) — 802 (24) 319.8 (17) 85.6 (17) 
+
+for cuSpQCP on both: 12 against 14 on that QP and 14 against 21 on the SOCP. The gap between cuSpQCP and CuClarabel, 24 .1 ms against 118 .6 ms on the n=5000 QP and 35 .1 ms against 250 .1 ms on the SOCP, is larger than that iteration difference. The canonical forms are the same (Section 6). The setup path is not isolated by the ab-lations. Together with the 12% cost of disabling the two-right-hand-side batch on the n=5000 SOCP (Section 7.4), the measured mechanisms leave most of the gap against CuClarabel unaccounted for. The CPU comparisons quote the single-thread Mosek and Gurobi times. On those solvers eight threads slow the smaller problems and shorten the larger ones, and the saving grows as the KKT order grows. On the single-period QPs, eight threads are slower than or equal to one thread through n=5000 and faster only at n=10000, where Mosek falls from 414 ms to 390 ms and Gurobi from 428 ms to 263 ms. Increasing 
+
+T brings the same gain to a smaller n: at n=5000, T =4, eight threads reduce Mosek from 1019 ms to 868 ms and Gurobi from 1834 ms to 1412 ms. The SOCP rows follow 13 Figure 1: Multi-period scaling at n = 5000, k = 50, on cold solves only, which is the task every solver in the figure shares. The cuSpQCP curve is the cold solve of Table 1; the warm update of cuSpQCP at the same sizes is reported in Section 7.5 and is not plotted here, because no other solver in the figure has a warm update. The Mosek and Gurobi curves are their single-thread configurations. QOCO-GPU is not reported on these rows (Section 7.1). The Moreau-GPU curve is its column of Table 1. 
+
+this less uniformly. Gurobi’s barrier is already expensive at moderate n, so eight threads help on some of those rows well before n=10000: at n=500 they cut the SOCP from 109 ms to 74 .6 ms, whereas at the same size they still slow the single-period QP. That shift concerns only the one-thread against eight-thread comparison. On every row of Table 1 where a CPU solver is the fastest, that solver is the same at one thread and at eight. Where cuSpQCP leads, it leads at both thread counts of Mosek and Gurobi. 
+
+7.2 Cold Solves and Scaling to 20,000 Assets 
+
+Figure 2 plots the T =1 QP and SOCP cold-solve times of Table 1; every curve is drawn from that table’s series, so the figure and the table report the same experiment and the ranking is that of the table. The factor count is k=50 on the rows through n=5000 and k=100 at n=10000, so the last point scales both the asset and the factor dimensions. Table 2 reports cold solves at n=20000 ( k=200, T =1), a separate measurement rather than a continuation of the 10 ,000-asset row: cuSpQCP takes 225 ms on the QP and 481 ms on the SOCP, against 20 .4 s and 23 .7 s for Clarabel and 1 .88 s and 2 .37 s for Mosek. The cuSpQCP result is a re-solve of a factorization already built; the setup (222 ms on the QP, 186 ms on the SOCP) lies outside the timer, while the baselines rebuild the factorization on every solve. A first call, setup and solve together, takes 648 ms on the QP and 825 ms on the SOCP. Moreau-GPU is not reported at this size, because it ran out of memory. 
+
+7.3 Accuracy 
+
+A time is comparable only if the solve reached the protocol tolerance, so this subsection reports the accu-                     
+
+> Table 2: Cold solves at n=20000, k=200, T=1, on the same generator and seed as Table 1. Every tabulated time is a cold solve. cuSpQCP reports the mean of the eight fastest solves that reached the 10 −8tolerance on the rebuilt binary, and its cell is the run with the smallest median solve among three independent runs; Clarabel, Mosek, and Gurobi report the mean of 10 solves, in which every solve builds a fresh factorization; the cuSpQCP solves reuse the symbolic factorization; a first-solve comparison is reported in Section 7.2. Moreau-GPU is omitted because it ran out of memory (OOM) at this size. Bold marks the shortest cold solve in the row. Native solver-call time only, iterations in parentheses. CuClarabel and the eight-thread Mosek and Gurobi configurations were not run at this size.
+> Family Clarabel cuSpQCP Mosek Gurobi QP 20445 (16) 224 .6(14) 1883 (12) 2697 (20) SOCP 23740 (26) 480 .8(24) 2367 (16) 20612 (22)
+
+racy supporting each reported time. Table 4 compares the mean objective of Clarabel, cuSpQCP, and Mosek on the QP and SOCP families at T =1, with k=50 on the rows through n=5000 and k=100 at n=10000; across the eight rows the cuSpQCP and Clarabel objectives stay within 1 .7 × 10 −7 relative of each other, and within 5.4 × 10 −8 on all but one. Mosek’s objective drifts from the cuSpQCP and Clarabel objectives as the size grows, reaching 1 .0 × 10 −6 on the QPs (largest at n=5000) and 8.2 × 10 −5 on the SOCPs (at n=10000), although each solver terminates as optimal on its own stopping test at the same 10 −8 setting. On the T =1 QP at n=5000, the KKT residual of the cuSpQCP solution matches Clara-bel’s to the reported digits: 1 .2 × 10 −10 in primal fea-sibility, 8 .6 × 10 −12 in dual feasibility, and 5 .5 × 10 −9
+
+in the gap (Table 3); the SOCP rows meet the same stopping test. Floating-point addition is not associative, so the GPU’s parallel reductions make identical instances not bitwise reproducible; the run-to-run spread of the 14 Figure 2: Cold-solve time versus problem size at T = 1, from the cold-solve columns of Table 1 (Section 6); the cuSpQCP curve is its sequential column. The factor count is k=50 except at n=10000, where k=100; the last point therefore scales both dimensions. The Mosek and Gurobi curves are their single-thread configurations. The QOCO-GPU curve is the single-period QP time in Table 1; it is not shown on the SOCP panel, where it is not reported. The Moreau-GPU curve is its column of Table 1.              
+
+> Table 3: Clarabel-form residuals of (2) on the T=1 factor-model QP of the benchmark family (seed 42, k=50), pres = ∥Ax +s−
+> b∥2/(1+ ∥b∥2), dres = ∥P x +q+A⊤z∥2/(1+ ∥q∥2), gap = |s⊤z|/(1+
+> |f|). Clarabel and cuSpQCP meet the 10 −8protocol by one to five orders of magnitude. Mosek on the same ( P, q, A, b ) reports its own relative gap and solution status; we do not reconstruct Clarabel-form ( s, z ) from Mosek duals. Table 4 compares objectives only.
+
+n Solver pres dres gap 5000 Clarabel 1.2×10 −10 8.6×10 −12 5.5×10 −9
+
+5000 cuSpQCP 1.2×10 −10 8.6×10 −12 5.5×10 −9
+
+20000 Clarabel 5.3×10 −11 9.7×10 −12 7.2×10 −9
+
+20000 cuSpQCP 5.2×10 −11 9.7×10 −12 7.2×10 −9
+
+5000 Mosek (native) 1.3×10 −9 ∗ — 7.5×10 −10 
+
+20000 Mosek (native) 3.0×10 −9 ∗ — 2.0×10 −8
+
+> ∗Mosek native constraint violation (infinity norm), not Clarabel pres. Both Mosek runs report the optimal solution status.
+
+objective (at most 9 .5 × 10 −12 relative) is far below the gaps discussed here. 
+
+7.4 Mechanism Ablations 
+
+The preceding subsections measure the solver as a whole. This one tests whether the external refinement schedule changes the factorization or the wall-clock time, holding everything else fixed on the current canonical form. Table 5 pairs the automatic schedule against re-finement on every iteration on the same instances. The batched two-right-hand-side solve and the warm-start leave the factorization untouched. The warm-start changes the starting point, so its effect is reported in Section 7.5, with the caveat recorded there: on the second-order cones the screen refuses the candidate, so that comparison is a comparison of default starts. Dis-abling the two-right-hand-side batch of Section 4.3 costs 12% on the n=5000 SOCP in the same session, † with no consistent effect on the QPs; the saving grows with the problem. The remaining tunables (nested-dissection depth, centering exponent, Ruiz pass budget) were se-lected by small sweeps, and the chosen settings match or beat the alternatives on the rows probed. The three settings coincide to within the run-to-run spread of the timings on every row. The SOCP configu-ration sets the library refinement schedule itself, so the three measured arms share it; the KKT budget differs, but the measured iteration count and wall-clock time do not, and the table does not resolve a refinement-count difference. The schedule is therefore not the source of any measured speedup in this paper; it is retained because it decides the accuracy of the last iterations, which is where the 10 −8 tolerance is met. On the quadratic programs both layers are off, as recorded with the protocol, and the factor diagonal keeps the 10 −12 static floor. 
+
+7.5 Warm-Start in Rebalancing Loops 
+
+The ablations hold the starting point fixed; a rebalanc-ing loop varies the starting point. A warm-start is used when the expected-return forecast changes and the spar-sity pattern does not. The cold solve of Table 1 and the perturbed re-solves reported here provide the comparison: the cold solve follows the protocol of Section 6 (a reused factorization for cuSpQCP, a fresh one for the baselines), and a warm solve uploads a new q perturbed by at most 10% with the warm-start enabled; when the screen refuses the cached candidate, the solve starts from the default point on the reused factorization, so the warm-start is off for that probe. The cold-to-warm pair uses the same solver and the same rows. On the QPs the warm solve also 
+
+> †The batch-switch timing is from the same session as Table 1 and is not tabulated.
+
+15 Table 4: Mean objective values on the QP and SOCP families at T =1 ( k=50 for n ≤ 5000; k=100 at n=10000). Each tabulated objective is the mean over 10 consecutive re-solves of the same instance with unchanged data, after one discarded warmup solve. All three solvers stop at a tolerance of 10 −8 on both the duality gap and the feasibility residuals (Section 6). The last two columns report ( fS − fC)/|fC|                   
+
+> and ( fS−fM)/|fM|, where fC,fS, and fMare the Clarabel, cuSpQCP, and Mosek objectives of the row; a positive value means that the cuSpQCP objective is the larger and therefore, for this minimization, less optimal. Clarabel and cuSpQCP agree to within 1 .7×10 −7
+> relative, and to within 5 .4×10 −8on all but one row, while Mosek’s offset reaches 1 .0×10 −6on the QPs (largest at n=5000) and 8.2×10 −5on the SOCPs (at n=10000).
+
+Instance Clarabel cuSpQCP Mosek cuSpQCP vs. Clarabel cuSpQCP vs. Mosek QP n=200 −0.0651169584 −0.0651169600 −0.0651169583 −2.5 × 10 −8 −2.6 × 10 −8
+
+QP n=1000 −0.0989132616 −0.0989132604 −0.0989132026 +1 .2 × 10 −8 −5.8 × 10 −7
+
+QP n=5000 −0.1108230400 −0.1108230376 −0.1108229218 +2 .2 × 10 −8 −1.0 × 10 −6
+
+QP n=10000 −0.1115028981 −0.1115028921 −0.1115028494 +5 .4 × 10 −8 −3.8 × 10 −7
+
+SOCP n=200 0.0400222945 0.0400222877 0.0400223041 −1.7 × 10 −7 −4.1 × 10 −7
+
+SOCP n=1000 −0.0418877005 −0.0418877005 −0.0418871762 < 1.0 × 10 −10 −1.3 × 10 −5
+
+SOCP n=5000 −0.0763768503 −0.0763768494 −0.0763758980 +1 .2 × 10 −8 −1.2 × 10 −5
+
+SOCP n=10000 −0.0818242144 −0.0818242129 −0.0818174921 +1 .8 × 10 −8 −8.2 × 10 −5              
+
+> Table 5: Refinement ablation on the current canonical form, the mean of the fastest eight of ten warm updates of qper setting, SM clock 1890 MHz. The iteration count is the same in every column. none requests no KKT refinement, every applies a two-step KKT correction on every iteration, and auto is the automatic KKT schedule; the SOCP configuration sets the library refinement schedule itself, so the three measured arms share it and their measured times agree within the run-to-run spread. Times in ms;
+> effect is the relative change from none to auto .
+
+Mechanism Instance none every auto effect Refinement n=500 16 .8 16 .3 16 .2 −3.6% Refinement n=5000 34 .7 34 .9 34 .5 −0.6% Refinement n=10000 84 .7 85 .2 85 .2 +0 .7% 
+
+reuses the factorization built for the cold solve. Figure 3 reports the cold solve together with the default-policy perturbation sweep described next. Figure 3 compares a cold solve of cuSpQCP with warm solves that start from the cached solution of the same problem; the “identical” curve re-solves it without perturbation and returns from the cache without taking a Newton step, on both families and at every size. The other curves draw independent perturbations of the original μ, of relative magnitude at most 1%, 2%, 5%, or 10%; the screen does not observe the magnitude, and the percentages name the perturba-tions of this probe. On the quadratic programs every perturbed warm solve stays below the cold solve. On the second-order cone programs the relative-infeasibility score of the cached point—its scaled primal and dual residuals on the new data—exceeds the 10 −2 acceptance limit for every perturbed probe, so the screen refuses the candidate and the warm-start stays off; the only gain is the identical re-solve, and every perturbed SOCP curve is a default-start solve that nearly coincides with the cold solve, so the QP rows are where the warm-start is exercised. On the QPs the screen keeps every perturbed probe: the warm update of cuSpQCP averages 20 .1 ms for the ±5% probe at n=5000 and 51 .9 ms at n=10000, against cold solves of 27 .8 ms and 66 .7 ms in the same session, and across sizes the ±5% warm time is 0 .59 to 0.78 of the cold time. The lower panel of Figure 3 repeats the quadratic-program iteration row for the earlier GPU implementation (SPO-GPU) of [14]; with the warm-start on, cuSpQCP stays below SPO-GPU except at the 10% probe at n=5000, where cuSpQCP needs 0 .15 iteration more (10 .25 against 10 .10). The cold and warm solves share the same sparsity pattern, so the warm-start does not change the matrix that is factored. Because the screen refuses every perturbed probe, the second-order cone rows gain only on the identical re-solve: a perturbed probe is a default-start solve on the cached factorization, whose time is close to the cold time in the same session (17 .0 against 15 .5 ms at n=200, 39 .8 against 40 .2 ms at n=5000, 92 .9 against 100 .7 ms at n=10000, at the ±1% probe). Figure 3 follows this schedule. 
+
+7.6 Diff-cuSpQCP versus Other Differentiable Layers 
+
+The preceding subsections time the forward solve; this one adds the backward pass and compares the layer step with the other reference differentiable layers— CVXPYLayers on the QP and SOCP and Moreau’s CPU and GPU layers—first in accuracy and then in time. 
+
+Gradient accuracy. On every QP and SOCP row the gradients of Diff-cuSpQCP and of CVXPYLayers are collinear, with cosine at least 0 .9999 (Table 6), so the adjoint is validated against an independent implemen-tation. A finite-difference check of the vector–Jacobian product at n=5000 (Table 7) shows that the remaining magnitude error is an accuracy floor set by the forward solve: tightening the tolerance from 10 −8 to 10 −12 moves the cosine from 0 .99996 to 0 .999999996 at a cost of three iterations, and a training loop that needs the gradient magnitude, not only its direction, incurs that cost in 16 200 500 1000 2000 5000 10000 
+
+assets n
+
+> 0246810 12
+> iterations
+
+SPO-GPU QP, iterations cold identical | ± 1%| 
+
+| ± 2%| 
+
+| ± 5%| 
+
+| ± 10%| Figure 3: Cold and warm solves at T =1 ( k=50 except at n=10000, where k=100). The upper block is cuSpQCP: columns are the quadratic program and the second-order cone program; rows are solve time and iteration count. The lower-left panel is the earlier GPU implementation (SPO-GPU) of [14] on the quadratic-program iteration row, and the legend on the right applies to both blocks. A solid segment and an open marker indicate a default-start solve; a dashed segment and a filled marker indicate a warm-start-enabled solve, refused on the SOCP columns (Section 7.5). The cold curve is the unchanged problem with the warm-start off, and the identical curve re-solves it. The other curves perturb the original μ by at most 1%, 2%, 5%, or 10% (Section 7.5). On the quadratic-program iteration panels, the warm-start cuSpQCP curves lie below the SPO-GPU curves, except at the 10% probe at n=5000, where cuSpQCP needs 0.15 iteration more (10 .25 against 10 .10); cuSpQCP also returns the identical re-solve from the cache without an iteration. The two measurements are separate sessions; timing comparisons use the cold-solve columns of Table 1. 
+
+the forward solve. Strictly active bounds contribute a zero VJP, which is the exact derivative because strict complementarity holds there. 
+
+Speed versus the other reference differentiable lay-ers. Table 8 and Figure 4 report the layer-step times un-der the protocol of Section 6. At n=5000 Diff-cuSpQCP is 99 × faster than CVXPYLayers on the QP (37 .8 ms 17 Table 6: Layer accuracy with CVXPYLayers (driven by Clarabel) as the benchmark, under the layer protocol of Section 6 on the canonical data of Table 1, T =1 (seed 42). Relative error and cosine are on asset weights x ∈ Rn and on dμ = −∂L/∂q restricted to those coordinates, under one upstream gradient on the asset block. Problem Layer x rel. cos x dμ rel. cos dμ                                                        
+
+> QP n=500 Diff-cuSpQCP 8 .0×10 −51.000 6 .4×10 −51.000000 QP n=1000 Diff-cuSpQCP 4 .5×10 −51.000 9 .9×10 −51.000000 QP n=5000 Diff-cuSpQCP 9 .8×10 −51.000 8 .3×10 −30.999966 SOCP n=500 Diff-cuSpQCP 5 .6×10 −51.000 9 .6×10 −30.999954 SOCP n=1000 Diff-cuSpQCP 1 .5×10 −51.000 2 .4×10 −30.999997 SOCP n=5000 Diff-cuSpQCP 7 .6×10 −61.000 1 .1×10 −20.999935
+> Table 7: VJP of 1⊤xagainst finite differences on the n=5000 QP as the forward tolerance tightens, warm-start off, current canonical form, SM clock 1890 MHz. Here xis the full canonical primal vector, including auxiliary variables, and the finite differences perturb interior q-coordinates of the asset block. coords is the number of those interior coordinates the check compared, not an asset count.
+
+Tolerance Iters cosine rel. magnitude coords 10 −8 12 0.99996 1.6×10 −2 810 −9 13 0.9999994 1.8×10 −3 810 −10 13 0.9999994 1.8×10 −3 810 −11 14 0.99999999 1.7×10 −4 810 −12 15 0.999999996 9.0×10 −5 810 100 1000 10000 1000 5000 1000 5000 QP SOCP assets n      
+
+> time (ms)
+> CVXPYLayers Moreau-GPU Diff-cuSpQCP
+> Figure 4: Mean forward-plus-backward time per layer evaluation, logarithmic axis; the plotted sizes are n=1000 and n=5000. The blue bars are CVXPYLayers on the QP and SOCP (a Clarabel forward solve plus its differentiation adjoint); the green bars are Moreau’s own differentiable layer on the GPU (gradients enabled, 10 −8tolerances), timed in its own measurement session on the layer instances; the red bars are Diff-cuSpQCP from Table 8. All layers are constructed once, so canonicalization is excluded. The Diff-cuSpQCP times use the solver settings of the cuSpQCP benchmark, with warm-start off; they are non-first parameter updates, each re-solving after a fresh perturbation of the expected return smaller than ±10%.
+
+against 3 .75 s) and 75 × faster on the SOCP (56 .5 ms against 4 .21 s). The largest speedup is on the back-ward pass: the CVXPYLayers adjoint dominates its step—2 .37 s of the 3 .75 s on the QP at n=5000—whereas the Diff-cuSpQCP adjoint in Table 8 takes 1 .8–6 .9 ms (Equation (18) and Section 5). That range is for calls after the first adjoint factorization. The two-block pat-tern is solution-independent: every constraint entry and the second-order border columns are assembled in every state, so the analysis is reused across parameter updates and each later call is a numeric refactorization and a solve. The wrapper-free Moreau CPU layer, timed on the same data, takes 3 .6–62 × the Diff-cuSpQCP step on the QP rows and 2 .7–51 × on the SOCP rows. Against the Moreau-GPU totals of Figure 4, Diff-cuSpQCP is 4 .4– 8.1× faster on every row at n=1000 and n=5000, and the 8 .1× row is the SOCP at n=5000. On each of those rows the backward ratio exceeds the forward ratio. Those GPU ratios cross measurement sessions. A training step at 5000 assets drops from seconds on the CPU references to tens of milliseconds on Diff-cuSpQCP; the training loop itself is not executed in these speed comparisons. 
+
+7.7 Decision-Focused Fine-Tuning on a Multi-Factor Equity Universe 
+
+The comparisons above time isolated layer steps on syn-thetic instances; this subsection executes the full training loop on market data and measures the ex-post value of the decision gradient. The data are daily Chinese A-share records together with factor exposures and covariances from a fundamental multi-factor risk model (10 style, 28 industry, and one country factor). The universe retains the 4955 stocks that pass a 50% feature-coverage filter (from a universe capped at 5300 stocks); the features use a 20-day lookback, cross-sectional normalization, missing-value indicators, and price-limit masks. The training window is 2021-01-15 to 2025-06-30; the test window 2025-07-01 to 2026-07-03 (245 trading days) is strictly out of sample. Each decision earns the open-to-open return ending two sessions later, so the realized-return axis of Figure 5 spans 2025-07-03 to 2026-07-07. A re-current forecaster (a bidirectional LSTM with attention pooling, in the BachelierNet feature pipeline) predicts the next-day open-to-open return and is pretrained for three epochs (AdamW, learning rate 10 −3, cosine sched-ule, batch 24). The two-stage baseline freezes this fore-caster and solves the daily portfolio program forward-only. The fine-tuned run trains the same forecaster for three more epochs through Diff-cuSpQCP (RAdam, learn-ing rate 10 −5, batch 16, weight decay 10 −4, gradient clipping at 1 .0), under the weighted total training loss  
+
+> 16
+
+Lpred + 16 Ldec + 13 Lcum + 16 LSharpe + 16 LVaR : masked pre-diction error, decision regret (the realized-return factor-model objective, i.e. the decision loss L of Section 5), negative cumulative net return, negative Sharpe ratio, and the value-at-risk of net returns at quantile 0 .08, with automatic loss scaling; Section A.2 defines each term and 18 Table 8: Mean layer time (ms) over repeated evaluations, T =1, with the gradient comparison against the reference layer (Section 7.6). The instances are the canonical data of Table 1. The CVXPYLayers forward call uses Clarabel. Diff-cuSpQCP uses the solver settings of the cuSpQCP benchmark, with warm-start off. The layer is constructed once and the first three solve–adjoint pairs are discarded; each timed evaluation then re-solves after a fresh random perturbation of the expected-return vector smaller than ±10%, applied through the pattern-preserving update, so the timed solves are non-first parameter updates. The entry is the mean of the eight fastest of twenty evaluations, in the run with the smallest median of three independent runs. Canonicalization is excluded. speedup : (reference total) /    
+
+> (Diff-cuSpQCP total), the reference being CVXPYLayers. cosine is the similarity of ∂L/∂μ between Diff-cuSpQCP and the reference on the same upstream gradient of the asset block. The CVXPYLayers total is a Clarabel forward solve inside the layer plus its differentiation adjoint, not the 95 .5 ms Clarabel time in Table 1.
+
+Problem Layer Fwd Bwd Total speedup cosine QP n=500 CVXPYLayers 71.0 134.1 205.1 — —QP n=500 Diff-cuSpQCP 11.0 1.83 12.8 16 × 1.000000 QP n=1000 CVXPYLayers 163.6 316.9 480.5 — —QP n=1000 Diff-cuSpQCP 13.1 2.02 15.2 32 × 1.000000 QP n=5000 CVXPYLayers 1379 2371 3750 — —QP n=5000 Diff-cuSpQCP 32.8 5.03 37.8 99 × 0.999966 SOCP n=500 CVXPYLayers 39.8 163.7 203.5 — —SOCP n=500 Diff-cuSpQCP 20.0 2.24 22.2 9.2× 0.999954 SOCP n=1000 CVXPYLayers 102.5 372.4 474.9 — —SOCP n=1000 Diff-cuSpQCP 26.8 2.70 29.5 16 × 0.999997 SOCP n=5000 CVXPYLayers 1006 3207 4213 — —SOCP n=5000 Diff-cuSpQCP 49.6 6.94 56.5 75 × 0.999935 
+
+its gradient path. Both strategies share the same daily long-only mean-variance program on the factor-model covariance: annual risk aversion γ = 0 .6, a 5% weight cap, commission of 3 bp per side plus 5 bp stamp tax on sells, and a market-timing overlay that cuts the target exposure to 0 .5 when the index is both below its 20-day moving av-erage and in a drawdown deeper than 4%; requiring both conditions avoids whipsaw de-risking on a single signal. The layer is Diff-cuSpQCP at 10 −7 gap and feasibility tolerances, one order looser than the 10 −8 benchmark tolerance of Section 6, on the same RTX A6000 platform. No paired training run at 10 −8 is reported. Figure 5 reports the cumulative realized net returns over the test window. The fine-tuned strategy ends at +18 .20% against +16 .88% for the two-stage baseline, a gap of 1 .32 percentage points, with a slightly smaller maximum drawdown (15 .98% against 16 .11%) and a higher daily Sharpe ratio (0 .068 against 0 .063, annualized 
+
+≈ 1.06 against 0 .99). We report this gap as evidence that the layer supports end-to-end training on market data and can improve the downstream decision, not as a claim of robust alpha. The baseline freezes the pretrained forecaster, whereas the fine-tuned run trains it for three more epochs through the layer; the risk model, cost model, and trading rule are identical. The gap therefore measures the effect of decision-focused fine-tuning relative to a frozen forecaster, not the effect of the gradient alone. 
+
+## 8 Scope 
+
+Where the cuSpQCP solve is faster. The cold-solve ranking is the one in Section 7.1. The warm update is compared only with the cold solve of cuSpQCP. On the QPs the screen keeps every measured probe and each stays below the cold solve. On the SOCPs the relative-infeasibility score of the cached point exceeds the acceptance limit for every perturbed probe, so the screen refuses the candidate and the warm-start stays off; a perturbed warm solve is therefore a default-start solve whose time is close to the cold time (Section 7.5). The refusal is specific to this build and to the benchmark family, and is reported here as an observed behavior of the current configuration rather than as a property of the algorithm. 
+
+Operational setting. A portfolio process forms each sparsity pattern once. A forecast refresh enters as a new linear cost; a refresh that also moves the current holdings, which enter the turnover rows, rewrites the right-hand side without altering the pattern. The cached point is screened in either case (Section 4.4), and the decision is reported with the solve. Predict-then-optimize training calls Diff-cuSpQCP on the same pattern. The model may be written in CVXPY and canonicalized once, after which every rebalance and every training step is a native solve. The timing protocols do not measure the ex-post performance of a trained signal; Section 7.7 measures it on market data. 
+
+Limitations. All timings were taken on one synthetic family. The cold and warm calls are reported separately (Section 6). The sequential cold-solve columns reuse a symbolic factorization; the first-solve column includes setup and ordering and is the like-for-like comparison against solvers that rebuild on every call. On T =1 the turnover penalty is the constant c, the quadratic-program exposure box is expressed in the units of the random load-ings, and the second-order cone program differs from the quadratic program in risk form, as stated in Section 2.2. 19 Figure 5: Decision-focused fine-tuning on a multi-factor equity universe: out-of-sample cumulative realized net returns (open-to-open, after commission and stamp tax) for the 245 decisions from 2025-07-01 to 2026-07-03, on 4955 Chinese A-share stocks; each decision earns the open-to-open return ending two sessions later, so the return axis runs from 2025-07-03 to 2026-07-07. Green: the two-stage baseline, a pretrained recurrent forecaster followed by the forward-only factor-model (Barra) mean-variance QP. Red: the same forecaster fine-tuned end-to-end through Diff-cuSpQCP under a decision-focused loss. The lower panel is the cumulative-return gap, fine-tuned minus two-stage. Sharpe ∗ is the daily mean-to-standard-deviation ratio of net returns, not annualized; MDD is the maximum drawdown. The experimental conditions are given in Section 7.7. 
+
+The screen’s limits are empirical: they were set on this family, and a family with a different risk scale can cross them at a different size. The finite-difference check of Section 7.6 is an incomplete validation of the adjoint: at a degenerate active bound the layer returns one element of the Clarke generalized Jacobian, whose magnitude is not reliable when two bounds of one variable are nearly active together (Section 5). The adjoint is checked against CVX-PYLayers, whose forward call uses Clarabel (Section 7.6). Direct updates of P and A are disabled (Section 4.1); the supported A path permutes the numerical values before uploading them. A multi-GPU split is left to future work, and every cuSpQCP timing was taken on one RTX A6000. The CuClarabel timings are cold solves under the protocol of Section 6, on the same machine and the same cuDSS 0.8.0. Section 7.1 records that the measured ablations do not account for the cold-solve gap against CuClarabel. The warm-start is not part of that gap, because the cuSpQCP cold solve has the warm-start off (Section 7.5). 
+
+## 9 Conclusion 
+
+cuSpQCP is a GPU-based interior-point solver for the parametric quadratic cone programs that a quantitative portfolio process re-solves at each refresh of the expected-return forecast. cuSpQCP is based on the strongly mono-tone central-path theory of [13], in a predictor–corrector template shared with Clarabel; it evaluates a κ-explicit linearized surrogate of the Josephy–Newton step, and im-plements its setup path and surrounding kernels for the GPU. The HSD loop runs on the host or on the device; on the device path these execute on the device, one numeric factorization serves the predictor, the corrector, and a constant linear system, and only the per-iteration scalar reductions return to the host. Diff-cuSpQCP is the dif-ferentiable layer on cuSpQCP. The layer returns the im-plicit gradient of the forward solution through a separate unsymmetric adjoint factorization, rather than through the factorization used by the forward solve. Where the cone projection is differentiable, the adjoint is the im-plicit derivative of the KKT conditions. A cached point 20 is admitted only when its residual score passes an em-pirical limit; the limits are specific to this family and Section A.1 states them. Where the cone projection is not differentiable, the layer returns one element of the Clarke generalized Jacobian (Section 5). The paper reports three protocols, each timing a dif-ferent call: an unchanged instance with warm-start off, a warm update of a perturbed cost, and a layer step. Under the first protocol, cuSpQCP solved the 5000-asset quadratic program in 24 .1 ms, against 95 .5 ms in Clarabel and 90 .9 ms in single-thread Gurobi. On this family, at the 10 −8 tolerance, the sequential cold solve of cuSpQCP was faster than every other solver in the comparison on the single-period QPs and SOCPs from n=1000 through 
+
+n=10000, and on every multi-period QP and SOCP row. Every sequential cell reached the tolerance on all ten solves. Moreau-GPU is the closest of the other GPU solvers, and the cuSpQCP solve is still more than twice as fast at n=10000. The timed problems are this factor-model QP and SOCP; other cone families are not in the tables. Under the second protocol, on the quadratic programs, the screened warm-start completed a ±5% per-turbed update in 20 .1 ms at 5000 assets and 51 .9 ms at 10 ,000 assets, against cold solves of 27 .8 ms and 66 .7 ms in the same session. The other solvers are not in this comparison: they repeat the unchanged problem and do not take this warm step. Under the layer protocol, one step at 5000 assets is almost two orders of magni-tude shorter than the CVXPYLayers step (37 .8 ms for Diff-cuSpQCP against 3 .75 s for CVXPYLayers on the quadratic program) (Section 7.6). A 5000-asset rebalance on an already-built factorization and a training step at the same size both take tens of milliseconds, compared with seconds for CVXPYLayers. On the quadratic pro-grams the screened warm-start is faster than the cold solve at every measured size; on the second-order cone programs the screen of Section 4.4 refuses the cached point in this build, so those warm solves are close to the cold solve (Section 7.5). Every timing in this paper was measured on one NVIDIA RTX A6000 (Section 6). The end-to-end run of Section 7.7 uses a 10 −7 tolerance on one market-data window and is a usability check, not a sec-ond performance ranking. Broader benchmark coverage on newer devices is planned as future work. 
+
+## Acknowledgments 
+
+We thank Yuwen Chen, Yan Zaretskiy, and Ji Shi for their guidance and help in building the previous version of the optimizer. 
+
+## Use of AI Tools 
+
+The authors used the Kimi-3 model in Cursor to assist with drafting, editing, and polishing the manuscript. The authors reviewed all content and take full responsibility for that content. 
+
+## References 
+
+[1] H. Markowitz, “Portfolio selection,” The Journal of Finance , vol. 7, no. 1, pp. 77–91, Mar. 1952. [2] S. Boyd, E. Busseti, S. Diamond, R. N. Kahn, K. Koh, P. Nystrup, and J. Speth, “Multi-period trading via convex optimization,” Foundations and Trends in Optimization , vol. 3, no. 1, pp. 1–76, 2017. [3] B. Amos and J. Z. Kolter, “OptNet: Differentiable optimization as a layer in neural networks,” in Pro-ceedings of the 34th International Conference on Ma-chine Learning , ser. Proceedings of Machine Learning Research, vol. 70. PMLR, 2017, pp. 136–145. [4] A. Agrawal, B. Amos, S. Barratt, S. Boyd, S. Dia-mond, and J. Z. Kolter, “Differentiable convex opti-mization layers,” in Advances in Neural Information Processing Systems , vol. 32, 2019, pp. 13 613–13 621. [5] A. N. Elmachtoub and P. Grigas, “Smart ‘predict, then optimize’,” Management Science , vol. 68, no. 1, pp. 9–26, Jan. 2022. [6] S. Mehrotra, “On the implementation of a primal-dual interior point method,” SIAM Journal on Op-timization , vol. 2, no. 4, pp. 575–601, Nov. 1992. [7] S. J. Wright, Primal-Dual Interior-Point Methods .Philadelphia, PA, USA: SIAM, 1997. [8] B. O’Donoghue, E. Chu, N. Parikh, and S. Boyd, “Conic optimization via operator splitting and ho-mogeneous self-dual embedding,” Journal of Opti-mization Theory and Applications , vol. 169, no. 3, pp. 1042–1068, Jun. 2016. [9] B. Stellato, G. Banjac, P. Goulart, A. Bemporad, and S. Boyd, “OSQP: An operator splitting solver for quadratic programs,” Mathematical Programming Computation , vol. 12, no. 4, pp. 637–672, Dec. 2020. [10] P. J. Goulart and Y. Chen, “Clarabel: An interior-point solver for conic programs with quadratic objectives,” arXiv preprint arXiv:2405.12762 , 2024. [Online]. Available: https://arxiv.org/abs/2405. 12762 [11] Y. Chen, D. Tse, P. Nobel, P. Goulart, and S. Boyd, “CuClarabel: GPU acceleration for a conic optimiza-tion solver,” ACM Transactions on Mathematical Software , vol. 52, no. 3, Aug. 2026. [12] NVIDIA Corporation, NVIDIA cuDSS Library ,2024. [Online]. Available: https://docs.nvidia.com/ cuda/cudss/ [13] M. Cummins, M. Santamaria, and B. O’Donoghue, “Strongly monotone central path equations for quadratic cone programs,” arXiv preprint arXiv:2611.18403 , 2026. [Online]. Available: https://arxiv.org/abs/2611.18403 [14] F. Zhao, Y. Zaretskiy, Y. Chen, and J. Shi, “Sequential portfolio optimizer (SPO-CPU and SPO-GPU): C++ interior-point solvers and differentiable layers for quadratic cone programs,” arXiv preprint arXiv:2611.34590 , 2026. [Online]. Available: https://arxiv.org/abs/2611.34590 21 [15] D. Ruiz, “A scaling algorithm to equilibrate both rows and columns norms in matrices,” Rutherford Appleton Laboratory, Chilton, Didcot, U.K., Tech. Rep. RAL-TR-2001-034, 2001. [16] R. C. Grinold and R. N. Kahn, Active Portfolio Management: A Quantitative Approach for Produc-ing Superior Returns and Controlling Risk , 2nd ed. New York, NY, USA: McGraw-Hill, 2000. [17] World Federation of Exchanges, “2024 an-nual statistics guide,” 2025. [Online]. Avail-able: https://www.world-exchanges.org/our-work/ articles/2024-annual-statistics-guide [18] China Association of Public Companies, “Monthly statistics report, December 2024,” 2025. [On-line]. Available: http://csj.xinhuanet.com/20250128/ d4177c6f9c4a482abb0a1ba409e72488/c.html [19] P. N. Kolm, R. H. Tütüncü, and F. J. Fabozzi, “60 years of portfolio optimization: Practical challenges and current trends,” European Journal of Opera-tional Research , vol. 234, no. 2, pp. 356–371, Apr. 2014. [20] R. O. Michaud, “The Markowitz optimization enigma: Is ‘optimized’ optimal?” Financial An-alysts Journal , vol. 45, no. 1, pp. 31–42, Jan./Feb. 1989. [21] S. Gu, B. Kelly, and D. Xiu, “Empirical asset pric-ing via machine learning,” The Review of Financial Studies , vol. 33, no. 5, pp. 2223–2273, May 2020. [22] D. Bertsimas and N. Kallus, “From predictive to prescriptive analytics,” Management Science , vol. 66, no. 3, pp. 1025–1044, Mar. 2020. [23] P. Donti, B. Amos, and J. Z. Kolter, “Task-based end-to-end model learning in stochastic optimiza-tion,” in Advances in Neural Information Processing Systems , vol. 30, 2017, pp. 5484–5494. [24] P. J. Goulart and Y. Chen, “Clarabel.rs: Interior point conic optimization for Rust and Python,” 2024. [Online]. Available: https://github.com/ oxfordcontrol/Clarabel.rs [25] G. M. Chari and B. Açıkmeşe, “QOCO-GPU: A quadratic objective conic optimizer with GPU accel-eration,” Mathematical Programming Computation ,2026. [26] ——, “QOCO: A quadratic objective conic optimizer with custom solver generation,” Mathematical Pro-gramming Computation , 2026. [27] J. Gondzio, “Multiple centrality corrections in a primal-dual method for linear programming,” Com-putational Optimization and Applications , vol. 6, no. 2, pp. 137–156, 1996. [28] E. A. Yıldırım and S. J. Wright, “Warm-start strate-gies in interior-point methods for linear program-ming,” SIAM Journal on Optimization , vol. 12, no. 3, pp. 782–810, 2002. [29] Y. Chen, P. Goulart, and C. Jones, “A warmstarting technique for general conic optimization in interior point methods,” arXiv preprint arXiv:2512.00693 ,2025. [Online]. Available: https://arxiv.org/abs/ 2512.00693 [30] A. Agrawal, S. Barratt, S. Boyd, E. Busseti, and W. M. Moursi, “Differentiating through a cone pro-gram,” Journal of Applied and Numerical Optimiza-tion , vol. 1, no. 2, pp. 107–115, 2019. [31] Q. Healey, P. Nobel, and S. Boyd, “Differentiating through a quadratic cone program,” arXiv preprint arXiv:2508.17522 , 2025. [Online]. Available: https://arxiv.org/abs/2508.17522 [32] M. Besançon, J. Dias Garcia, B. Legat, and A. Sharma, “DiffOpt.jl: Differentiable optimization in JuMP,” 2022. [Online]. Available: https: //github.com/jump-dev/DiffOpt.jl [33] MOSEK ApS, MOSEK Optimization Suite, Version 11.2.2 , 2026. [Online]. Available: https://www. mosek.com/ [34] Gurobi Optimization, LLC, “Gurobi optimizer reference manual, version 13.0,” 2025. [Online]. Available: https://www.gurobi.com/documentation/ current/refman/index.html [35] S. Barratt, P. Nobel, and S. Diamond, “Moreau: A conic optimization solver, ver-sion 0.4.1,” 2026. [Online]. Available: https: //github.com/moreau-project/moreau [36] E. John and E. A. Yıldırım, “Warmstart of inte-rior point methods for second order cone optimiza-tion,” Computational Optimization and Applications ,vol. 41, no. 2, pp. 151–183, 2008. [37] A. Skajaa, E. D. Andersen, and Y. Ye, “Warmstart-ing the homogeneous and self-dual interior point method for linear and conic quadratic problems,” 
+
+Mathematical Programming Computation , vol. 5, no. 1, pp. 1–25, 2013. [38] J. Demmel, Y. Hida, J. Riedy, and X. S. Li, “Error bounds from extra-precise iterative refine-ment,” ACM Transactions on Mathematical Soft-ware , vol. 32, no. 2, pp. 325–351, Jun. 2006. [39] E. Carson and N. J. Higham, “Accelerating the solu-tion of linear systems by iterative refinement in three precisions,” SIAM Journal on Scientific Computing ,vol. 40, no. 2, pp. A817–A847, 2018. [40] B. Stellato and G. Banjac, “QDLDL: A free LDL factorization routine for quasi-definite linear systems,” 2020. [Online]. Available: https://github. com/osqp/qdldl [41] J. Krepl, “DeepDow: Portfolio optimization with deep learning,” 2020. [Online]. Available: https://doi.org/10.5281/zenodo.3774279 22 A Theoretical Clarifications 
+
+A.1 The Warm-Start Screen 
+
+The build reports the warm-start decision with every solve. Two warm-start constructions coexist. The non-HSD path uses the three-floor rule of Section 4.4, which selects its candidate with a proximity score, a residual-based variant of ημ. The benchmarked QP and SOCP rows run the HSD loop (Section 6). Its acceptance screen uses the cached point’s relative infeasibility on the new data, score = max 
+
+{ ∥Ax ⋆ + s⋆ − b′∥∞
+
+1 + σp
+
+, ∥P x ⋆ + A⊤y⋆ + q′∥∞
+
+1 + σd
+
+}
+
+, (20) evaluated in the user’s coordinates at τ = 1, where q′ and b′ are the updated cost and right-hand side and the stopping-test scales are 
+
+σp = max  
+
+> j
+
+max {| (Ax ⋆)j |, |s⋆j |, |b′ 
+
+> j
+
+|} , σd = max  
+
+> i
+
+max {| (P x ⋆)i|, |(A⊤y⋆)i|, |q′
+
+> i
+
+|} .
+
+The screen asks how far the candidate is from satisfying the new data, not how close it is to the new optimum, and it is applied before the 10 −4 interior floor. The QP configuration leaves the HSD score limit at its default 1, so every ±10% probe passes; the SOCP configuration sets the limit to 10 −2, so every perturbed probe is refused. An identical re-solve returns from the cache with zero Newton steps and passes. On the benchmarked family the screen keeps every perturbed probe on the quadratic programs and refuses every perturbed probe on the second-order cone programs (Section 7.5): a ±5% cost perturbation moves the relative dual residual of the cached point to about 5% of the data scale, which is above 10 −2. The limits are specific to this family and require recalibration elsewhere. The floor-and-select rule and its error-bound motivation are those of [13]; the smoothing operator of [29], its cap, and the amplification bound are not part of this build (Section 4.4). 
+
+A.2 Training Loss of the Decision-Focused Study 
+
+This subsection defines the five terms of the weighted training loss of Section 7.7. Write rt for the realized open-to-open return earned by the decision of day t, net of commission and stamp tax, and take the window to be the training batch. • Lpred , the masked prediction error: the forecaster’s error on the next-day open-to-open return, evaluated only on entries that pass the price-limit mask. It acts directly on the forecast, not through the layer, and anchors prediction quality during fine-tuning. • Ldec , the decision regret: the daily factor-model objective evaluated with the realized return in place of the forecast, 
+
+Ldec = −r⊤ 
+
+> t
+
+xt + γ(y⊤ 
+
+> t
+
+Ωyt + x⊤ 
+
+> t
+
+Dx t
+
+) + cost( xt, x t−1),
+
+where the risk term is the factor risk of (5) and cost is the commission and stamp tax of Section 7.7. This is the decision loss L of Section 5 evaluated ex post. • Lcum , the negative cumulative net return over the window, Lcum = −[∏ 
+
+> t
+
+(1 + rt) − 1].• LSharpe , the negative Sharpe ratio of the window’s net returns, LSharpe = −(¯ r − rf )/(σr + ε), with zero risk-free rate rf and a small denominator guard ε.• LVaR , the negative empirical 0 .08-quantile of the window’s net returns, LVaR = −Q0.08 ({rt}); minimizing it raises the left tail of the return distribution. The three outcome losses Lcum , LSharpe , and LVaR follow the loss forms of DeepDow [41] (cumulative return, Sharpe ratio, and quantile), which trains allocation networks end-to-end on financial outcomes rather than forecast error. Together with Ldec they act on the weights x(μ) and therefore backpropagate through the Diff-cuSpQCP adjoint; only Lpred bypasses the layer. The weights sum to one and are fixed as in Section 7.7; automatic loss scaling is the dynamic loss scaling of mixed-precision training. 23
