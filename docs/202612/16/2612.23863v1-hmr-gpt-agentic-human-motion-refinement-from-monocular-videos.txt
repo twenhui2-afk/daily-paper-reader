@@ -1,0 +1,2614 @@
+HMR-GPT: Agentic Human Motion Refinement from Monocular Videos
+Jiachen Zeng∗
+Jingcheng Zheng∗
+Linxin Zhang∗
+Dinglong Fang
+Xiao-Xiao Long†
+Nanjing University
+∗Equal contribution
+†Corresponding author
+Project page: https://nju3dv-humanoidgroup.github.io/HMR-GPT/
+(a) Pairs figure skating
+GVHMR
+Ours · Skater 1
+Ours · Skater 2
+Turnaround and return arc
+GVHMR near the start
+(b) Webster
+Frames 207–215 · time left to right
+Input
+GVHMR
+Ours
+(c) Boxing
+Tracking both boxers through a knockdown
+Input
+GVHMR
+Ours
+RoHM
+GVHMR
+Ours
+RoHM
+GVHMR
+Ours
+(d) Barrel surfing
+Partial occlusion by waves
+Input
+GravHMR
+Ours
+GVHMR
+GravHMR
+Ours
+GVHMR
+GravHMR
+Ours
+Figure 1. Agentic monocular human motion refinement across challenging real-world scenes. (a) Pairs figure skating: recovering the full
+long-range turnaround and return arc for both skaters where GVHMR collapses near the start. (b) Webster (Frames 207–215): preserving coherent
+inverted body articulation and hand–ground support. (c) Boxing: tracking both overlapping boxers through a knockdown. (d) Barrel surfing:
+reconstructing coherent pose under wave occlusion.
+Abstract
+A monocular human mesh estimate can match the image while
+drifting in world space. Occlusion and moving supports further
+complicate the choice of which motion parameters to correct.
+We present HMR-GPT, a multimodal agent that refines pre-
+dictions from existing estimators. The agent compares video
+evidence with the reconstructed motion, identifies the affected
+joints or root parameters, and selects a separate time interval
+for each discrepancy. It then invokes geometric solvers and
+replays candidate motions against the video to verify edits and
+preserve reliable components.
+Across TRAM, GVHMR, and GravHMR on EMDB-2 and
+RICH with ground-truth or estimated camera intrinsics, HMR-
+GPT reduces world-space joint error, root trajectory error, and
+jitter by 26.8%, 32.1%, and 67.0% on average. It also im-
+proves local pose accuracy on 3DPW-PC and 3DPW-OC and
+reduces root trajectory error and jitter on the EMDB-2 and
+RICH occlusion subsets.
+1 Introduction
+A reconstructed human motion sequence can match the per-
+son’s 2D silhouette in every frame while steadily drifting
+away from the true path in a top-down view (Fig. 1). Con-
+versely, when two people overlap, a wrist projection may de-
+viate markedly from a 2D keypoint detection even though the
+3D pose remains accurate, simply because the detector latched
+onto the partner. In monocular human motion recovery, the
+magnitude of a residual alone neither determines whether re-
+finement is warranted nor identifies which parameter should
+be modified.
+This creates two coupled challenges for motion refinement.
+First, the physical interpretation of an observation depends on
+the scene. Continuous world-space motion of a supporting foot
+may indicate foot skating, or it may indicate that the supporting
+surface itself is moving. Second, distinct error modes oper-
+ate on different temporal scales. Occlusion-induced local pose
+mismatches may span only a few frames, whereas gradual head-
+ing drift may become apparent only across widely separated
+landmark passages. The two require different observations,
+optimization variables, and temporal scopes.
+We introduce HMR-GPT, which places motions produced
+by diverse estimators within a unified agentic refinement frame-
+work. On the same video, one estimator may accurately recover
+turn timings while underestimating displacement, whereas an-
+other may preserve stride length while gradually drifting in
+heading. We decompose refinement into two coupled decisions.
+Before solving, the agent inspects contradictions between the
+current prediction and the source video to choose evidence,
+1
+arXiv:2612.23863v1  [cs.CV]  15 Dec 2026
+
+
+editable parameters, and temporal intervals. After solving,
+the agent replays candidate motions to verify whether the edit
+eliminates the original discrepancy while preserving previously
+reliable motion.
+We systematically evaluate HMR-GPT on predictions from
+TRAM, GVHMR, and GravHMR across EMDB-2 and RICH.
+Although these three estimators adopt distinct motion repre-
+sentations and optimization strategies, HMR-GPT consistently
+improves their world-space motion under both ground-truth
+and estimated camera intrinsics. On EMDB-2, world-space
+joint position error and root trajectory error drop by an av-
+erage of 30.0% and 35.5%, respectively; on RICH, the two
+errors decrease by 23.6% and 28.7% on average. HMR-GPT
+reduces GVHMR’s MPJPE by 31.4%–32.6% on 3DPW-PC
+and 11.5%–12.0% on 3DPW-OC. On the EMDB-2 and RICH
+occlusion subsets, GravHMR with HMR-GPT achieves the
+lowest W-MPJPE100 under both camera settings.
+The core design of HMR-GPT consists of four components:
+• Semantic Constraint Generation. Selecting reliable ob-
+servations and geometric constraints from person owner-
+ship, landmark correspondences, and support relations, and
+configuring solver parameters such as residual weights,
+candidate perturbation ranges, and decision thresholds.
+• Selective Parameter Refinement. Restricting editable
+body motion parameters according to the attributed error
+source while protecting reliable local poses and root mo-
+tion.
+• Adaptive Temporal Segmentation. Determining error
+intervals and reliable boundary anchors independently per
+motion component, allowing multiple refinement scopes to
+overlap in time.
+• Segment-Wise Candidate Selection. Combining source-
+video replay with geometric metrics to adjudicate candi-
+dates per segment and verifying downstream trajectories
+and contacts after composition.
+2 Related Work
+Pose under Occlusion. When two people overlap, even a high-
+confidence wrist detection may belong to the wrong person.
+In methods that fit a parametric body model [1, 2] to image
+keypoints [3, 4], such a mismatch can pull an otherwise accu-
+rate arm toward the partner. Methods for crowded scenes use
+spatial context and relative depth to distinguish nearby peo-
+ple [5–7], while part attention and spatial prompts help localize
+the relevant image evidence [8, 9]. When a limb disappears,
+temporal context [10, 11] and learned motion priors [12–14]
+can constrain its path. HMR-GPT uses the wrist trajectory
+across the occlusion to decide what to change. If the track
+switches identities, the agent corrects the association and pre-
+serves the pose. If the track is consistent but the projected wrist
+misses the visible cuff after reappearance, it tests a local arm
+correction.
+World Motion and Contact. A person who stays near the
+image center may still travel a long distance. Recovering that
+displacement requires separating camera motion from body
+motion [15, 16]. One source of evidence is the scene. Back-
+ground tracks constrain camera motion [17, 18], and human
+geometry can help determine its scale [19]. TRAM [20] uses
+a metric camera trajectory to transform camera-space body
+estimates into world coordinates. A complementary source is
+the dynamics of the body [21, 22]. GVHMR [23] combines
+gravity-relative body orientation with predicted root velocity
+to recover a path. GravHMR [24] reconciles body and camera
+orientations in a shared gravity frame and anchors the path to
+the scene. During a camera pan with little parallax, rotation
+can remain reliable even as translation becomes uncertain. This
+motivates a separate decision about heading, which HMR-GPT
+can correct while preserving step lengths.
+Temporal refinement also depends on which motion the
+observations constrain. HTD-Refine [25] uses estimated ve-
+locities and accelerations to recover motion detail. Scene and
+contact constraints help resolve ambiguous poses and reduce
+floating or penetration [26, 27]. Yet a foot planted on a skate-
+board can travel several meters in world coordinates. HMR-
+GPT checks which surface supports the foot and when contact
+begins and ends before imposing a stationarity constraint.
+Agents for Geometric Perception. Language and vision mod-
+els can supply interaction constraints for fitting human bod-
+ies [28, 29] or use visual feedback to refine a mesh esti-
+mate [30]. Tool-using agents can also choose which com-
+putation to run next based on intermediate results [31, 32]. We
+study which parts of a proposed correction to retain within a
+video. A heading update can improve a turn while shifting all
+subsequent positions. HMR-GPT therefore specifies editable
+components and time intervals before solving, then checks the
+composed trajectory against later landmark passages. It can
+revert the heading update while retaining an independently
+verified arm correction.
+3 Method
+Given a monocular video and an initial human motion estimate,
+HMR-GPT outputs refined body poses and world-space tra-
+jectories (Fig. 2). Within the same frame, local pose may be
+accurate while global motion has already drifted. We therefore
+define the basic unit of refinement as a motion component
+over a specific temporal interval.
+Motion Representation. We unify outputs from different es-
+timators into local joint rotations, root orientation, and root
+translation, keeping body shape fixed during refinement. For
+estimators that output only camera-space meshes, we first fit
+a parametric body model [1, 2] and then recover world mo-
+tion via camera calibration. Every refinement run uses the
+estimator’s own raw prediction as its reference baseline.
+Shared Operators and Agent Decisions. For each video, a
+multimodal agent (GPT-6 Astra) writes and runs a script that
+selects observations, intervals, editable components, residu-
+als, weights, and thresholds. All scripts use the same camera
+estimation, forward kinematics, HTD-Refine, and inverse kine-
+matics operators. The agent compares candidate replays with
+the video to accept, re-solve, or revert edits (Algorithm 1).
+Final smoothing has fixed strength across sequences.
+3.1 Agent-Guided Constraint and Parameter Selection
+Semantic Constraints and Program Parameters. Semantic
+constraints encompass how the agent selects observations, con-
+structs geometric constraints, and configures solver parame-
+ters from video evidence. Under multi-person overlap, the
+agent tracks limb motion across occlusion and down-weights
+keypoints with ambiguous ownership. If a wrist projection
+deviates from the visible cuff while the shoulder still agrees
+2
+
+
+Input Video & Initial HMR
+Input RGB
+Initial HMR
+Agent-Guided Obs. & Calib.
+Active Obs. & Occ.
+Camera & Scale
+Agent Refinement Planner
+01
+Semantic Priors & Support
+02
+Attribution & DoF Selection
+03
+Adaptive Segmentation
+Glide
+Jump
+Turn
+HMR-GPT
+Agent-Guided
+Motion Refinement
+Closed-Loop Detail ↓
+Refined 4D Human Motion
+GVHMR (Baseline)
+Ours · Skater 1
+Ours · Skater 2
+GVHMR near the start
+Turnaround & Return Arc
+Pk
+Geometric Candidate Generation
+Identity & Local Pose
+Pair separation at overlap
+Heading & World Trajectory
+Multi-baseline world-space paths
+Support & Foot Contact
+Blade support vs. flight phase
+Dynamics-Preserving Smooth
+Jump apex & landing preserved
+RGB
+HMR-GPT
+Start
+Heading divergence
+Longer displacement
+Return arc
+GVHMR
+TRAM
+DuoMo
+GravHMR
+PromptHMR
+Ours
+Airborne
+Supported
+Glide
+Jump
+Exit
+Pelvis Elevation y(t)
+Apex Retained
+HMR-GPT
+Naive over-smooth
+Visual-Geometric Verification & Rollback
+Multi-Cue Segment Verification
+Visual & geometric residuals on held-out frames ↓
+Holdout Reprojection
+✓ Aligned
+Landmark & Path Order
+✓ Verified
+Support & Foot Contact
+✓ Grounded
+Initial Baseline
+HMR-GPT candidate
+✓ Accept Edits
+↺ Revise / Rollback
+↺ Iterative Feedback
+Figure 2. Overview of HMR-GPT. The agent selects observations, motion components, and time intervals for refinement. The verification panel
+illustrates how reprojection, landmark order, and contact inform the decision to accept, revise, or revert an edit.
+with the silhouette, the agent increases the shoulder rotation
+penalty and sets distinct depth perturbation ranges for the wrist
+(Appendix F.1).
+Support relations govern the contact reference frame and
+activation conditions. When feet rest on static ground, the
+solver constrains supporting feet in world coordinates; when
+feet travel on a moving skateboard, it constrains foot soles rel-
+ative to the deck. If the skateboard’s motion cannot be reliably
+recovered, the agent disables ground-stationarity constraints
+over that segment.
+Error Attribution and Body Parameter Selection. The agent
+checks local pose against keypoints and silhouettes, and world
+motion against scene landmarks and support relations. If the
+subject passes fixed landmarks while the predicted pelvis stays
+in place, the agent flags the root trajectory even when the
+pose reprojects correctly. It checks camera tracking before
+assessing heading and scale separately. If the pose agrees
+with independent image evidence, the agent down-weights
+conflicting detections. If a pose error is confined to one limb,
+it unlocks only that chain’s rotations.
+3.2 Adaptive Temporal Segmentation
+A joint may recover as soon as an occlusion ends while heading
+error continues to grow. The agent traces residuals forward
+and backward from occlusions, turns, and support changes.
+For each component it anchors the error interval at the nearest
+reliable frames. Intervals may overlap. If only the endpoints
+are verifiable, it retains several candidate paths.
+Refinement Plan. For each discrepancy k, the agent defines
+Pk =
+(︁
+Ok, Ck, Θopt
+k , Ik, Ak, Mkeep
+k
+)︁
+.
+(1)
+On Ik, the solver updates Θopt
+k
+using observations Ok and
+constraints Ck. Anchors Ak maintain boundary continuity, and
+Mkeep
+k
+identifies motion to preserve. Each candidate ϕk,j ∈
+Φk specifies a geometric hypothesis and solver settings. For
+example, Θopt
+k
+determines whether the shoulder can rotate, and
+ϕk,j sets its rotation penalty. Only verified edits within Pk are
+committed.
+Algorithm 1
+Agent-Guided Closed-Loop Motion Refinement
+Input
+Video V , initial motion X0, auxiliary observations O, verification
+budget B
+Output
+Refined motion X and per-interval accept/rollback records
+1. X ←X0, k ←0; verify identities, source frames, and coordinate frames
+2. Q ←component–interval pairs where X0 conflicts with image observations,
+camera geometry, scene-relative motion, or support relations
+3. while Q̸ = ∅and k < B do
+4.
+k ←k + 1; pop one item from Q and inspect relevant source frames
+5.
+Agent specifies Pk, writes solver script, and configures Φk
+6.
+Execute script using shared operators on each ϕk,j to obtain Yk,j
+7.
+Replay X0, X, and candidates Yk,j on identical source frames
+8.
+Dk
+←agent selects a candidate or retains baseline per inter-
+val/component
+9.
+Compose trial motion from Dk; check holdout frames, boundaries, and
+downstream landmarks
+10.
+Write only verified components to X and log decision evidence
+11.
+If new evidence can resolve remaining conflicts, re-enqueue affected items
+in Q
+12. end while
+13. return motion after one fixed-strength smoothing pass and decision logs
+3.3 Constrained Candidate Motion Generation
+Identity Verification and Local Pose Refinement. Occlusion
+refinement (Fig. 3) starts only when observations conflict.
+The agent first inspects the source video to identify the oc-
+clusion type and designate holdout frames for verification,
+then compares predictions against per-person masks and 2D
+keypoints [33, 34]. Identity swaps are resolved via track re-
+association. For local pose deviations, the solver interpolates
+2D joint projection offsets across reliable anchor frames and
+fits affected kinematic chains per frame: under self-occlusion,
+the agent tracks along the ipsilateral chain and retains multiple
+depth candidates when depth is ambiguous; under person–
+person occlusion, individuals are solved separately before joint
+conflict resolution under the shared camera; under object oc-
+clusion, constraints are derived from occluder edges and visi-
+ble contact spans; under image boundary truncation, spurious
+border-snapped 2D detections are rejected and out-of-frame
+joints are inferred from pre-/post-exit full poses, visible proxi-
+mal limbs, and action semantics (Appendix A).
+3
+
+
+(a)
+Self‐
+occlusion
+Input
+Hand detail
+GVHMR
+(b)
+Person–person
+occlusion
+Input
+GVHMR
+Ours
+GVHMR detail
+Ours detail
+(c)
+Person–object
+occlusion
+Input
+MoRo
+DuoMo
+GVHMR
+Ours
+(d)
+Image boundary
+truncation
+Surfing context
+Input
+GravHMR
+GVHMR
+Ours
+MoRo
+Ours
+Figure 3. Qualitative refinement across four occlusion categories. The examples compare baseline and refined poses under (a) self-occlusion,
+(b) person–person occlusion, (c) person–object occlusion, and (d) image boundary truncation.
+Agent-Guided Scene Calibration. When camera parameters
+are incomplete, the agent selects static visual references rec-
+ognizable across frames while excluding moving foregrounds.
+Geometric tools estimate camera poses [18, 35] and calibrate
+focal length and gravity direction when intrinsics are uncer-
+tain [36]. The agent assesses camera translation reliability
+from background parallax and compares metric scale estimates
+across multiple footfalls using supporting-foot-to-surface ge-
+ometry; if unstable, it falls back to fixed scene landmarks
+with known physical dimensions (Appendix B). When rotation,
+translation, and scale are all reliable, the solver transforms
+camera-space pelvis positions into world space to form a root
+translation candidate. When only rotation is reliable, the agent
+unlocks heading refinement alone while preserving original
+step lengths.
+Heading Drift Estimation and Interval Selection. Baseline
+camera rotation is obtained either directly from the initial esti-
+mator or inferred from the relative root orientation of the same
+body between camera and world coordinates; if no independent
+baseline rotation is available, this candidate is skipped. After
+aligning the vertical axis g and initial heading of the baseline
+and scene cameras, let ut and vt denote their horizontal for-
+ward unit vectors at frame t. The signed heading difference
+from baseline to scene camera is
+∆ψt = atan2
+(︁
+g⊤(ut × vt), u⊤
+t vt
+)︁
+.
+(2)
+We unwrap the phase of ∆ψt, apply temporal smoothing
+weighted by background tracking reliability, and subtract the
+smoothed reference-frame offset to obtain the slowly varying
+heading drift. If abrupt angular jumps coincide with back-
+ground tracking loss, the agent first reconstructs piecewise
+camera references. For persistent drift, the agent determines
+the correction interval from landmark passages and genuine
+subject turns, generating both global and piecewise candidates
+from the same per-frame curve—where the piecewise candi-
+date vanishes outside Ik and blends smoothly across reliable
+boundaries.
+Let ˜ψt denote a candidate’s heading correction angle at
+frame t and pt the initial pelvis position. For each step from
+frame τ to τ + 1, we take the midpoint angle ¯ψτ = ( ˜ψτ +
+˜ψτ+1)/2 and integrate from the shared origin:
+ˆpt = pt0 +
+t−1
+∑︂
+τ=t0
+Rg( ¯ψτ)(pτ+1 −pτ).
+(3)
+Simultaneously, the frame-t root orientation matrix is left-
+multiplied by Rg( ˜ψt). This preserves horizontal step lengths
+and vertical displacements, isolating the effect of heading on
+the reconstructed path (Appendix C).
+Support Relations and Foot Contact Refinement. In the
+Webster sequence (Fig. 4), support shifts from the feet to the
+hands during inversion. Following HTD-Refine [25], we ap-
+ply stationary-contact root constraints and end-effector inverse
+kinematics [23] conditioned on the inferred support relation.
+The agent estimates local support elevation along the path:
+when both feet and the pelvis float together, root height is
+adjusted; when one foot is properly grounded, only the anoma-
+lous contralateral leg chain is modified.
+4
+
+
+Approach
+Hand reaches down
+Inversion begins
+Hand support
+Recovery
+Overlay
+GVHMR
+Overlay
+HMR-GPT
+World
+GVHMR
+World
+HMR-GPT
+Figure 4. Webster sequence. Image overlays (top) and world-space reconstructions (bottom) compare GVHMR and HMR-GPT through approach,
+reach, inversion, hand support, and recovery.
+3.4 Segment-Wise Verification and Candidate Selection
+Selecting Verification Evidence. The agent first identifies time
+spans where candidates diverge most strongly, then selects
+observations capable of discriminating among them. Local
+pose is verified via silhouette and joint reprojection on holdout
+frames and limb reappearance frames. Because candidates
+in Eq. (3) share identical step lengths, heading candidates are
+adjudicated using turn timings, landmark passage ordering, and
+relative positions. When travel direction is supported while
+metric scale remains ambiguous, the agent retains the corrected
+heading together with the original stride lengths.
+Candidate Composition and Plan Revision. The agent favors
+the minimal edit that explains the original discrepancy while
+preserving Mkeep
+k
+. Because a local heading edit alters subse-
+quent world positions even after the correction angle returns to
+zero, the solver re-integrates root translation after composition
+and the agent re-checks downstream landmarks, boundaries,
+and foot contacts. If endpoint placement improves at the ex-
+pense of a premature turn, the agent rolls back that heading edit,
+updates the interval and anchors using the turn timing observed
+in the video, and retains all other verified components.
+Verification Budget and Stopping Criteria. In Algorithm 1,
+B bounds the number of verification rounds per video, where
+generating and comparing one candidate set for a single error
+item counts as one round. Each round samples source frames,
+joint-reprojection overlays, and top-down world trajectories
+where candidates diverge, adapting the frame count to event
+span and visibility. Verification for an item terminates once no
+additional evidence can separate competing candidates; when
+the queue empties or B is reached, the most recent verified
+motion is retained. Parameter provenance and segment-wise
+decision records are detailed in Appendix F, especially Sec-
+tion F.5.
+4 Experiments
+4.1 Experimental Setup
+Datasets and Baselines. We evaluate HMR-GPT on 25
+moving-camera sequences from EMDB-2 [37] and 191 static-
+camera videos from RICH [38]. Combining two datasets, three
+estimators, and two camera-intrinsic settings yields 12 experi-
+mental groups, with a single complete refinement pass executed
+from each estimator’s raw predictions. Reported mean rela-
+tive reductions are first computed against the raw prediction
+within each group and then averaged arithmetically across the
+reported groups. Due to camera pose and post-processing con-
+figurations, our reproduced GravHMR [24] numbers may differ
+slightly from the original paper.
+Comparison Baselines. For TRAM [20], we compare against
+applying HTD-Refine [25] alone or followed by GVHMR post-
+processing (PP). Because GVHMR [23] already includes PP
+and GravHMR reuses the HTD-Refine objective, we compare
+them against adding HTD-Refine and PP, respectively.
+Evaluation Metrics. We follow the WHAM and GVHMR
+evaluation protocol [21, 23]. Valid frames in each video are
+partitioned sequentially into non-overlapping 100-frame win-
+dows, retaining any trailing segment shorter than 100 frames.
+W-MPJPE100 estimates a similarity transform from the first
+two frames of each window, whereas WA-MPJPE100 estimates
+it over all frames in the window; both compute mean joint
+position error over the full window. RTE rigidly aligns the
+predicted root trajectory to the reference trajectory with fixed
+scale and reports mean root position error divided by total
+reference path length (in %).
+Jitter measures world-space joint oscillation. Following
+GVHMR at f = 30 Hz, third-order finite differences of world-
+space joint positions (in meters) are multiplied by f 3 to ob-
+tain jerk (m/s3), averaged in Euclidean norm across joints
+and frames, and divided by 10. Acceleration error (Accel)
+measures the difference between predicted and reference joint
+accelerations in m/s2.
+5
+
+
+EMDB Ground Truth
+GVHMR (Baseline)
+HMR-GPT (Ours)
+EMDB-2 · GT Verified
+In-the-Wild Demo
+(a) Large Walking Loop
+Mean XZ: 10.49 → 2.44 m
+RGB
+10 m
+Top-down X–Z
+Shared 3D World View
+EMDB P9_80 · Loop Closure (2,240f)
+(b) Outdoor Skateboarding
+Mean XZ: 17.51 → 0.20 m
+RGB
+5 m
+Top-down X–Z
+Shared 3D World View
+EMDB P8_64 · Moving Support (1,704f)
+(c) Football Warm-up
+Mean XZ: 2.10 → 0.22 m
+RGB
+1 m
+Top-down X–Z
+Shared 3D World View
+EMDB P3_32 · Scale & Orientation
+(d) Slalom Run
+Mean XZ: 0.71 → 0.07 m
+RGB
+0.5 m
+Top-down X–Z
+Shared 3D World View
+EMDB P6_47 · Heading Turn Recovery
+(e) 11 Consecutive Backflips
+In-the-Wild
+RGB
+3D Pose Detail (GVHMR vs. Ours)
+Shared 3D World View
+GVHMR drifts skyward
+Ours: 11 grounded flip arcs
+(f) 10m Platform Diving
+In-the-Wild
+RGB
+3D Pose Detail (GVHMR vs. Ours)
+Shared 3D World View
+GVHMR stuck aloft
+Ours: true 10 m vertical drop
+Figure 5. Qualitative comparison of world-space trajectories and complex motions. (a)–(d) Top-down and 3D views compare GVHMR and
+HMR-GPT with EMDB-2 ground truth for walking, skateboarding, football warm-up, and slalom running. (e)–(f) In-the-wild reconstructions of 11
+consecutive backflips and a 10 m platform dive.
+Foot skating (FS) is measured as the mean per-frame dis-
+placement of predicted foot vertices whenever the reference
+foot vertex moves less than 1 cm between consecutive frames.
+Floating (Float) and penetration (Pen.) measure upward and
+downward vertical deviations of predicted foot soles relative
+to stationary reference foot soles, clamping opposite-sign devi-
+ations to zero before averaging. On EMDB-2, raw and refined
+predictions share the same vertical height offset, computed as
+the median reference-minus-raw pelvis height difference over
+the first 30 valid frames.
+4.2 World Motion and Foot Contact
+EMDB-2. Figure 5 compares recovered trajectories with
+ground truth for four activities. Across all six groups in Ta-
+ble 1, HMR-GPT achieves the lowest floating error and re-
+duces W-MPJPE100 by 18.6–58.9%. TRAM improves most
+with estimated intrinsics, from 517.17 to 212.80 mm. Foot
+skating decreases for TRAM and GravHMR but rises slightly
+for GVHMR in both settings.
+RICH. We evaluate per view across 191 static-camera videos
+covering 50 action sequences (Table 1, right). Across all six
+RICH groups, HMR-GPT achieves the lowest WA-MPJPE100
+and reduces W-MPJPE100 by 11.6% to 32.1% relative to raw
+outputs. Foot skating improves in five of the six groups, rising
+slightly only for GVHMR under estimated intrinsics (from
+3.748 to 3.878 mm/frame).
+Robustness to Camera Intrinsics. HMR-GPT achieves the
+lowest W-MPJPE100, RTE, and jitter in all 12 groups.
+On EMDB-2 with estimated intrinsics, HTD-Refine raises
+GVHMR’s W-MPJPE100 from 274.29 to 445.55 mm, while
+HMR-GPT lowers it to 205.87 mm. For GVHMR with esti-
+mated intrinsics, HMR-GPT reduces W-MPJPE100 and RTE
+relative to HTD-Refine by 53.8% and 55.2% on EMDB-2 and
+by 34.6% and 41.5% on RICH (Table 1(b)).
+Motion Accuracy and Foot Contact. Compared with raw
+estimates, HMR-GPT reduces jitter, floating, and penetration
+by 67.0%, 30.7%, and 38.0% on average. With ground-truth
+intrinsics on EMDB-2, HMR-GPT and HTD-Refine differ by
+less than 4 mm on both GVHMR joint metrics. HMR-GPT
+nevertheless reduces floating and penetration by 82.4% and
+66.1% relative to HTD-Refine. Windowed alignment absorbs
+vertical offsets that remain visible in the contact metrics.
+Comparison with Prior Methods. In Table 2, GravHMR re-
+fined by HMR-GPT achieves the lowest WA-MPJPE100, W-
+MPJPE100, RTE, and jitter. GVHMR and PromptHMR-Video
+tie for the lowest foot skating error at 3.5 mm/frame.
+4.3 Occlusion Refinement
+On 3DPW [39], we evaluate local pose over the prescribed
+frame ranges of six 3DPW-PC sequences [5, 7] and on 23
+3DPW-OC sequences [8, 40]. We evaluate world motion and
+foot contact on 13 EMDB-2 sequences and 30 RICH views
+spanning four occlusion types (Fig. 3). RGB-only uses video
+alone. Calib. provides intrinsics and relative camera rotations
+(identity on RICH), without translation. For paired EMDB-2
+runs, GT K provides intrinsics only, with camera motion esti-
+mated as in Table 1(a).
+3DPW-PC and 3DPW-OC. HMR-GPT reduces GVHMR’s
+MPJPE by 31.4–32.6% on 3DPW-PC and 11.5–12.0% on
+6
+
+
+Table 1. Motion refinement on EMDB-2 and RICH. Lower is better for all metrics. Best and second-best results within each group are shown in bold and
+underlined, respectively.
+(a) Ground-Truth Intrinsics
+EMDB-2
+RICH
+Estimator
+Refinement
+W
+WA
+RTE
+FS
+Jit.
+Float
+Pen.
+W
+WA
+RTE
+FS
+Jit.
+Float
+Pen.
+TRAM
+Raw
+215.20
+75.01
+1.374
+10.92
+18.11
+1256.22
+170.58
+154.787
+97.187
+2.254
+11.483
+14.328
+8.010
+97.669
+HTD
+189.47
+66.32
+1.313
+6.75
+6.00
+1265.28
+164.95
+126.373
+78.688
+1.980
+6.402
+3.529
+6.154
+90.926
+HTD + PP
+262.40
+106.69
+2.180
+4.09
+8.55
+1902.66
+49.43
+116.412
+74.133
+2.344
+2.947
+4.503
+26.756
+58.210
+HMR-GPT
+165.91
+61.22
+1.139
+6.26
+4.09
+429.39
+133.13
+105.041
+67.890
+1.500
+7.044
+2.905
+7.093
+68.024
+GVHMR
+Raw
+280.27
+111.87
+2.079
+3.62
+16.44
+738.06
+129.33
+127.655
+80.930
+2.444
+3.655
+21.932
+11.186
+105.815
+HTD
+185.12
+65.02
+1.352
+5.29
+6.29
+1246.79
+179.30
+120.958
+73.032
+2.208
+5.387
+3.736
+3.073
+97.789
+HMR-GPT
+181.43
+65.56
+1.181
+3.93
+4.80
+219.13
+60.87
+93.834
+60.953
+1.377
+3.506
+2.524
+4.553
+63.662
+GravHMR
+Raw
+156.79
+56.83
+1.280
+5.08
+7.28
+230.13
+122.32
+105.587
+66.053
+1.952
+4.793
+3.522
+3.011
+108.365
+PP
+228.31
+97.38
+1.850
+2.95
+8.21
+505.64
+61.19
+97.432
+62.536
+1.839
+2.137
+3.833
+19.292
+56.065
+HMR-GPT
+127.62
+48.35
+0.941
+4.28
+4.27
+212.14
+100.49
+83.574
+55.459
+1.386
+4.027
+1.949
+3.355
+74.777
+(b) Estimated Intrinsics
+EMDB-2
+RICH
+Estimator
+Refinement
+W
+WA
+RTE
+FS
+Jit.
+Float
+Pen.
+W
+WA
+RTE
+FS
+Jit.
+Float
+Pen.
+TRAM
+Raw
+517.17
+115.01
+5.361
+18.03
+18.54
+187.70
+6293.51
+166.651
+103.389
+2.602
+12.414
+14.468
+8.276
+96.574
+HTD
+495.55
+108.71
+5.362
+14.21
+6.55
+193.01
+6288.14
+135.961
+83.452
+2.313
+6.910
+3.592
+6.195
+88.848
+HTD + PP
+334.83
+117.68
+4.084
+4.37
+9.82
+593.40
+1041.81
+114.589
+73.656
+2.332
+2.981
+4.524
+27.494
+56.532
+HMR-GPT
+212.80
+73.93
+2.032
+5.76
+4.11
+121.82
+1682.86
+114.360
+73.170
+1.805
+7.654
+3.110
+6.700
+66.616
+GVHMR
+Raw
+274.29
+109.50
+2.040
+3.42
+16.26
+756.93
+109.47
+127.357
+80.953
+2.495
+3.748
+22.452
+10.376
+111.384
+HTD
+445.55
+144.92
+2.908
+11.77
+6.28
+427.35
+172.28
+172.213
+92.053
+3.823
+6.827
+3.835
+9.374
+102.033
+HMR-GPT
+205.87
+74.02
+1.302
+3.78
+4.70
+349.15
+41.96
+112.645
+68.674
+2.238
+3.878
+2.939
+5.203
+62.747
+GravHMR
+Raw
+156.74
+56.81
+1.278
+5.08
+7.27
+230.71
+122.01
+110.273
+67.431
+2.010
+4.845
+3.526
+3.897
+111.001
+PP
+228.56
+97.44
+1.849
+2.94
+8.20
+501.91
+61.28
+97.947
+62.693
+1.840
+2.147
+3.835
+19.360
+55.787
+HMR-GPT
+126.70
+47.85
+0.921
+4.24
+4.26
+217.01
+97.46
+88.996
+56.805
+1.508
+3.954
+1.913
+3.845
+75.686
+W and WA denote W-MPJPE100 and WA-MPJPE100. Both metrics as well as Float (foot floating) and Pen. (ground penetration) are in mm; RTE is in %; FS is in mm/frame. Jit.
+denotes Jitter, reported as mean world-space joint jerk (m/s3) divided by 10 following GVHMR. HTD denotes HTD-Refine and PP denotes GVHMR post-processing. Shaded rows
+highlight HMR-GPT.
+Table 2. Comparison with state-of-the-art methods on EMDB-2. Each
+baseline row cites the paper and table reporting its results. Shading marks the
+three lowest distinct values in each column, from darkest to lightest. Ties
+share the same shade.
+WA-
+W-
+Method
+MPJPE100 ↓MPJPE100 ↓RTE↓Jitter↓FS↓
+WHAM [21, Tab. 3]
+135.6
+354.8
+6.0
+22.5
+4.4
+GVHMR [23, Tab. 1]
+111.0
+276.5
+2.0
+16.7
+3.5
+TRAM [20, Tab. 3]
+76.4
+222.4
+1.4
+–
+–
+PromptHMR-Video [9, Tab. 4]
+71.0
+216.5
+1.3
+16.3
+3.5
+GVHMR + HTD-Refine [25, Tab. 1]
+69.2
+192.4
+1.5
+7.2
+5.7
+DuoMo [22, Tab. 4]
+67.6
+171.6
+1.2
+8.7
+3.7
+GravHMR [24, Tab. A3]
+57.4
+154.1
+1.29
+8.4
+5.2
+GravHMR + HMR-GPT
+48.4
+127.6
+0.94
+4.3
+4.3
+The last row reports our refined GravHMR results from Table 1(a) with the same units. Dashes indicate
+metrics omitted from the cited table.
+3DPW-OC, achieving the lowest PA-MPJPE, MPJPE, and PVE
+in both camera settings (Table 3).
+EMDB-2 and RICH. On both occlusion subsets, HMR-GPT
+reduces RTE and jitter for all three estimators under both cam-
+era settings. GravHMR with HMR-GPT achieves the lowest
+W-MPJPE100 in each case (Table 4).
+4.4 Ablation Study
+Experimental Design. All variants use the same GVHMR
+predictions, ground-truth intrinsics, and TRAM camera poses
+on EMDB-2. The fixed pipeline uses preset calibration and
+contact rules and optimizes root translation over the full se-
+quence. Four agent variants test the roles of visual evidence,
+parameter selection, adaptive intervals, and local candidate
+selection (Appendix E). The first uses only anonymized numer-
+ical summaries and fixed solver settings.
+Role of the Agent. HMR-GPT improves all seven metrics
+over the fixed pipeline. Raw GVHMR retains the lowest foot
+skating error (Table 5). We tuned the fixed pipeline separately,
+but did not tune individual component ablations. The fixed
+pipeline ranks second on both joint errors, jitter, and floating,
+yet produces the most penetration. Windowed joint alignment
+can mask a persistent error in support height.
+Component Ablations. The variant limited to numerical sum-
+maries has the largest joint errors and foot skating among the
+four ablations. On a moving skateboard, for example, locking
+a foot to the ground erases genuine motion. Unlocking every
+parameter yields the most floating, while fixed windows yield
+the largest RTE. Selecting one candidate per video gives the
+lowest joint errors among the four variants, but a rollback then
+discards useful edits elsewhere in the video.
+5 Limitations and Future Work
+Prolonged occlusion and low parallax leave limb depth and
+scene scale ambiguous (Appendix D). Sparse multi-view cues
+or stronger motion priors may help. Repeated runs can also
+yield different intervals and candidate choices. Comparing
+fixed-script reruns with independent plans would isolate the
+effect of planning variability.
+Better trajectories do not always improve foot contact.
+GVHMR’s foot skating increases slightly on EMDB-2 under
+both camera settings (Table 1), and DuoMo retains the lowest
+skating error on the RICH occlusion subset (Table 4). Contact
+weights could adapt to the support state. To reduce replay costs
+on long videos, the agent could reuse unchanged reconstruc-
+tions and focus on intervals where candidates diverge.
+7
+
+
+Table 3. Local pose on 3DPW-PC (6 clips) and 3DPW-OC (23 sequences). Lower is better. Best and second best per setting.
+(a) Calibrated
+3DPW-PC
+3DPW-OC
+Estimator
+Refinement
+PA-MPJPE
+MPJPE
+PVE
+Accel
+PA-MPJPE
+MPJPE
+PVE
+Accel
+RoHM [13]
+–
+53.91
+79.86
+97.94
+7.64
+59.31
+82.53
+96.33
+9.31
+MoRo [14]
+–
+40.77
+70.35
+85.58
+4.79
+39.11
+64.10
+75.50
+5.50
+PromptHMR-Video [9]
+–
+44.40
+71.78
+87.77
+4.28
+38.40
+61.67
+73.24
+5.31
+DuoMo [22]
+–
+32.91
+47.97
+58.88
+3.59
+33.92
+51.97
+60.10
+4.45
+TRAM [20]
+–
+32.65
+48.18
+60.09
+6.18
+28.80
+48.98
+56.68
+6.81
+GVHMR [23]
+Raw
+39.14
+59.64
+76.06
+5.93
+31.53
+47.89
+58.33
+6.08
+HMR-GPT
+27.72
+40.19
+50.73
+3.55
+26.78
+42.12
+49.30
+3.91
+(b) RGB-only
+3DPW-PC
+3DPW-OC
+Estimator
+Refinement
+PA-MPJPE
+MPJPE
+PVE
+Accel
+PA-MPJPE
+MPJPE
+PVE
+Accel
+RoHM
+–
+53.51
+79.55
+97.43
+7.26
+58.50
+82.09
+95.58
+9.00
+MoRo
+–
+40.69
+70.45
+85.53
+4.77
+38.77
+64.15
+75.46
+5.48
+PromptHMR-Video
+–
+44.76
+70.45
+86.51
+4.47
+38.29
+60.93
+72.35
+5.52
+DuoMo
+–
+33.10
+50.25
+61.21
+4.48
+30.39
+47.72
+54.82
+5.64
+TRAM
+–
+32.55
+48.24
+60.10
+6.26
+28.82
+49.20
+56.85
+6.84
+GVHMR
+Raw
+39.26
+59.64
+75.94
+5.95
+31.56
+48.42
+58.53
+6.15
+HMR-GPT
+27.43
+40.90
+51.30
+4.48
+26.70
+42.87
+49.85
+5.21
+PA-MPJPE, MPJPE, and PVE are in mm. Accel is in m/s2. Shaded rows highlight HMR-GPT.
+Table 4. World motion and contact under occlusion on EMDB-2 and RICH. Lower is better. Best and second best per setting.
+(a) Calib. / GT K
+EMDB-2 (13 sequences)
+RICH (30 views)
+Estimator
+Refinement
+W
+WA
+RTE
+FS
+Jit.
+W
+WA
+RTE
+FS
+Jit.
+RoHM
+–
+313.97
+122.08
+1.327
+12.89
+51.63
+209.39
+122.38
+2.829
+11.73
+25.41
+MoRo
+–
+195.39
+78.25
+1.276
+12.52
+30.20
+128.45
+76.44
+1.760
+5.17
+7.23
+PromptHMR-Video
+–
+191.97
+76.54
+1.317
+10.72
+41.48
+241.17
+136.86
+4.137
+18.13
+67.34
+DuoMo
+–
+157.17
+69.89
+0.945
+3.67
+7.70
+105.81
+70.45
+2.162
+2.89
+4.99
+TRAM∗
+Raw
+207.11
+77.44
+1.571
+10.17
+18.04
+181.48
+109.12
+2.415
+13.46
+17.65
+HMR-GPT
+165.17
+67.33
+1.092
+6.29
+4.06
+146.00
+92.49
+1.951
+9.52
+3.75
+GVHMR∗
+Raw
+314.11
+143.95
+2.438
+3.39
+15.98
+129.30
+82.72
+2.184
+3.65
+23.17
+HMR-GPT
+161.70
+64.80
+1.047
+3.34
+4.12
+118.28
+75.49
+1.551
+4.51
+2.85
+GravHMR∗
+Raw
+144.04
+60.68
+1.208
+4.52
+8.16
+118.14
+71.17
+1.983
+5.57
+3.75
+HMR-GPT
+113.65
+48.26
+0.700
+3.60
+3.77
+101.94
+64.77
+1.569
+4.95
+2.05
+(b) RGB-only
+EMDB-2 (13 sequences)
+RICH (30 views)
+Estimator
+Refinement
+W
+WA
+RTE
+FS
+Jit.
+W
+WA
+RTE
+FS
+Jit.
+RoHM
+–
+311.49
+121.75
+1.317
+12.74
+51.52
+266.18
+139.75
+4.529
+14.30
+27.88
+MoRo
+–
+192.25
+78.50
+1.267
+12.51
+29.64
+150.32
+85.59
+2.767
+5.69
+8.47
+PromptHMR-Video
+–
+188.05
+75.99
+1.304
+10.41
+37.66
+321.47
+165.99
+5.946
+24.32
+91.35
+DuoMo
+–
+159.94
+69.90
+1.021
+3.69
+7.65
+106.48
+70.19
+2.273
+2.89
+4.98
+TRAM
+Raw
+412.75
+114.47
+4.240
+12.32
+18.17
+202.39
+119.00
+2.922
+14.84
+17.86
+HMR-GPT
+223.24
+82.72
+2.188
+5.69
+4.24
+158.51
+99.01
+2.275
+10.32
+4.36
+GVHMR
+Raw
+306.28
+141.94
+2.399
+3.21
+15.95
+130.95
+83.86
+2.230
+3.75
+23.54
+HMR-GPT
+173.79
+73.63
+1.126
+3.31
+4.11
+128.46
+81.93
+2.012
+4.49
+3.30
+GravHMR
+Raw
+143.94
+60.64
+1.204
+4.52
+8.15
+115.21
+70.10
+1.884
+5.48
+3.74
+HMR-GPT
+112.89
+47.93
+0.670
+3.66
+3.74
+103.45
+64.23
+1.652
+4.62
+2.08
+W, WA, RTE, FS, and Jit. follow Table 1. ∗GT K with estimated camera motion on EMDB-2.
+8
+
+
+Table 5. Agent and component ablations on EMDB-2. Raw predictions and
+the full method repeat the GVHMR rows from Table 1(a). Bold and underline
+denote best and second-best results.
+Method
+W
+WA
+RTE
+FS
+Jit.
+Float
+Pen.
+GVHMR (Raw)
+280.27 111.87 2.079
+3.62 16.44 738.06 129.33
+Ours w/o agent
+212.81
+76.35 1.536
+5.47
+5.47 231.43 315.11
+w/o Semantic constraints
+303.35 106.00 1.476 10.54
+7.83 835.30 145.88
+w/o Parameter selection
+255.49 102.90 1.411 10.49
+8.21 908.94 150.16
+w/o Adaptive segmentation 260.14
+95.64 1.544
+6.98
+6.88 556.54 146.41
+w/o Segment-wise selection 226.67
+86.45 1.457
+7.07
+6.19 553.19 150.63
+HMR-GPT
+181.43
+65.56 1.181
+3.93
+4.80 219.13
+60.87
+6 Conclusion
+HMR-GPT refines monocular motion by selecting which pa-
+rameters to change, when to change them, and which edits
+the video supports. Across three estimators and both camera
+settings on EMDB-2 and RICH, segment-wise verification and
+constrained optimization improve world-space joint accuracy,
+root trajectories, and motion smoothness. HMR-GPT also
+improves local pose accuracy on 3DPW-PC and 3DPW-OC.
+References
+[1] M. Loper, N. Mahmood, J. Romero, G. Pons-Moll, and M. J.
+Black, “SMPL: A skinned multi-person linear model,” ACM Trans.
+Graph., vol. 34, no. 6, pp. 248:1–248:16, 2015.
+[2] G. Pavlakos, V. Choutas, N. Ghorbani, T. Bolkart, A. A. A. Osman,
+D. Tzionas, and M. J. Black, “Expressive body capture: 3D hands,
+face, and body from a single image,” in Proc. CVPR, 2019.
+[3] F. Bogo, A. Kanazawa, C. Lassner, P. Gehler, J. Romero, and M. J.
+Black, “Keep it SMPL: Automatic estimation of 3D human pose
+and shape from a single image,” in Proc. ECCV, 2016.
+[4] N. Kolotouros, G. Pavlakos, M. J. Black, and K. Daniilidis, “Learn-
+ing to reconstruct 3D human pose and shape via model-fitting in
+the loop,” in Proc. ICCV, 2019.
+[5] Y. Sun, Q. Bao, W. Liu, Y. Fu, M. J. Black, and T. Mei, “Monoc-
+ular, one-stage, regression of multiple 3D people,” in Proc. ICCV,
+2021.
+[6] Y. Sun, W. Liu, Q. Bao, Y. Fu, T. Mei, and M. J. Black, “Putting
+people in their place: Monocular regression of 3D people in depth,”
+in Proc. CVPR, 2022.
+[7] R. Khirodkar, S. Tripathi, and K. Kitani, “Occluded human mesh
+recovery,” in Proc. CVPR, 2022.
+[8] M. Kocabas, C.-H. P. Huang, O. Hilliges, and M. J. Black, “PARE:
+Part attention regressor for 3D human body estimation,” in Proc.
+ICCV, 2021.
+[9] Y. Wang, Y. Sun, P. Patel, K. Daniilidis, M. J. Black, and M. Ko-
+cabas, “PromptHMR: Promptable human mesh recovery,” in Proc.
+CVPR, 2025.
+[10] M. Kocabas, N. Athanasiou, and M. J. Black, “VIBE: Video infer-
+ence for human body pose and shape estimation,” in Proc. CVPR,
+2020.
+[11] H. Choi, G. Moon, J. Y. Chang, and K. M. Lee, “Beyond static
+features for temporally consistent 3D human pose and shape from a
+video,” in Proc. CVPR, 2021.
+[12] D. Rempe, T. Birdal, A. Hertzmann, J. Yang, S. Sridhar, and L. J.
+Guibas, “HuMoR: 3D human motion model for robust pose estima-
+tion,” in Proc. ICCV, 2021.
+[13] S. Zhang, B. L. Bhatnagar, Y. Xu, A. Winkler, P. Kadlecek, S. Tang,
+and F. Bogo, “RoHM: Robust human motion reconstruction via
+diffusion,” in Proc. CVPR, 2024.
+[14] Z. Qian, S. Zhang, B. L. Bhatnagar, F. Bogo, and S. Tang, “Masked
+modeling for human motion recovery under occlusions,” in Proc.
+3DV, 2026.
+[15] Y. Yuan, U. Iqbal, P. Molchanov, K. Kitani, and J. Kautz,
+“GLAMR: Global occlusion-aware human mesh recovery with
+dynamic cameras,” in Proc. CVPR, 2022.
+[16] V. Ye, G. Pavlakos, J. Malik, and A. Kanazawa, “Decoupling hu-
+man and camera motion from videos in the wild,” in Proc. CVPR,
+2023.
+[17] Z. Teed and J. Deng, “DROID-SLAM: Deep visual SLAM for
+monocular, stereo, and RGB-D cameras,” in Proc. NeurIPS, 2021.
+[18] J. Huang, Q. Zhou, H. Rabeti, A. Korovko, H. Ling, X. Ren,
+T. Shen, J. Gao, D. Slepichev, C.-H. Lin et al., “ViPE: Video
+pose engine for 3D geometric perception,” arXiv preprint
+arXiv:2508.10934, 2025.
+[19] F. Yang, K. Gu, H. L. Nguyen, T. H. E. Tse, and A. Yao, “Humans
+as checkerboards: Calibrating camera motion scale for world-
+coordinate human mesh recovery,” in Proc. ICCV, 2025.
+[20] Y. Wang, Z. Wang, L. Liu, and K. Daniilidis, “TRAM: Global
+trajectory and motion of 3D humans from in-the-wild videos,” in
+Proc. ECCV, 2024.
+[21] S. Shin, J. Kim, E. Halilaj, and M. J. Black, “WHAM: Reconstruct-
+ing world-grounded humans with accurate 3D motion,” in Proc.
+CVPR, 2024.
+[22] Y. Wang, E. Ng, S. Shin, R. Khirodkar, Y. Dong, Z. Su, J. Park,
+K. Kitani, A. Richard, F. Prada, and M. Zollhöfer, “DuoMo: Dual
+motion diffusion for world-space human reconstruction,” in Proc.
+CVPR, 2026.
+[23] Z. Shen, H. Pi, Y. Xia, Z. Cen, S. Peng, Z. Hu, H. Bao, R. Hu, and
+X. Zhou, “World-grounded human motion recovery via gravity-
+view coordinates,” in SIGGRAPH Asia, 2024.
+[24] H. Jin, C. Sun, J. Ge, Y. Wang, S. Chen, Y. Huang, J. Jiang, and
+Z. Wang, “GravHMR: Coupling SLAM and human mesh recovery
+in a shared gravity frame,” arXiv preprint arXiv:2611.29614, 2026.
+[25] D. Wei, Z. Shen, Y. Xia, G. Pavlakos, Y. Shen, and X. Zhou, “Nat-
+ural human motion recovery by aligning high-order temporal dy-
+namics from monocular videos,” arXiv preprint arXiv:2605.26879,
+2026.
+[26] M. Hassan, V. Choutas, D. Tzionas, and M. J. Black, “Resolving
+3D human pose ambiguities with 3D scene constraints,” in Proc.
+ICCV, 2019.
+[27] Y. Zhang, R. Li, Y. Zhang, L. Pan, J. Wang, Y. Liu, and X. Li, “A
+plug-and-play physical motion restoration approach for in-the-wild
+high-difficulty motions,” in Proc. ICCV, 2025.
+[28] S. Subramanian, E. Ng, L. Müller, D. Klein, S. Ginosar, and T. Dar-
+rell, “Pose priors from language models,” in Proc. CVPR, 2025.
+[29] S. K. Dwivedi, D. Anti´c, S. Tripathi, O. Taheri, C. Schmid, M. J.
+Black, and D. Tzionas, “InteractVLM: 3D interaction reasoning
+from 2D foundational models,” in Proc. CVPR, 2025.
+[30] C. Xu, B. Huang, C. Zhang, Z. Feng, and Y. Wang, “Adapting
+human mesh recovery with vision-language feedback,” arXiv
+preprint arXiv:2502.03836, 2025.
+[31] S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan, and
+Y. Cao, “ReAct: Synergizing reasoning and acting in language
+models,” in Proc. ICLR, 2023.
+[32] J. Lin, Y. Feng, W. Liu, and M. J. Black, “ChatHuman: Chatting
+about 3D humans with tools,” in Proc. CVPR, 2025.
+[33] N. Ravi, V. Gabeur, Y.-T. Hu, R. Hu, C. Ryali, T. Ma, H. Khedr,
+R. Rädle, C. Rolland, L. Gustafson, E. Mintun, J. Pan, K. V. Al-
+wala, N. Carion, C.-Y. Wu, R. Girshick, P. Dollár, and C. Feicht-
+enhofer, “SAM 2: Segment anything in images and videos,” arXiv
+preprint arXiv:2408.00714, 2024.
+[34] Y. Xu, J. Zhang, Q. Zhang, and D. Tao, “ViTPose: Simple vi-
+sion transformer baselines for human pose estimation,” in Proc.
+NeurIPS, 2022.
+[35] J. L. Schönberger and J.-M. Frahm, “Structure-from-motion revis-
+ited,” in Proc. CVPR, 2016.
+[36] A. Veicht, P.-E. Sarlin, P. Lindenberger, and M. Pollefeys, “Geo-
+Calib: Learning single-image calibration with geometric optimiza-
+tion,” in Proc. ECCV, 2024.
+[37] M. Kaufmann, J. Song, C. Guo, K. Shen, T. Jiang, C. Tang, J. J.
+Zárate, and O. Hilliges, “EMDB: The electromagnetic database
+of global 3D human pose and shape in the wild,” in Proc. ICCV,
+2023.
+[38] C.-H. P. Huang, H. Yi, M. Höschle, M. Safroshkin, T. Alexiadis,
+S. Polikovsky, D. Scharstein, and M. J. Black, “Capturing and
+inferring dense full-body human-scene contact,” in Proc. CVPR,
+2022.
+[39] T. von Marcard, R. Henschel, M. J. Black, B. Rosenhahn, and
+G. Pons-Moll, “Recovering accurate 3D human pose in the wild
+using IMUs and a moving camera,” in Proc. ECCV, 2018.
+[40] Y. Zhu, A. Li, Y. Tang, W. Zhao, J. Zhou, and J. Lu, “DPMesh:
+Exploiting diffusion prior for occluded human mesh recovery,” in
+Proc. CVPR, 2024.
+9
+
+
+Appendix A Local Pose Refinement Under Occlusion
+Stage 1
+Occlusion Diagnosis & Holdout
+Self · Inter-Person · Object · Truncation
+Stage 2
+Conflict & Attribution
+Re-Association · Active Chains
+Stage 3
+Local Chain Optimization
+Anchor Fitting · Depth Candidates
+Stage 4
+Holdout Verification
+Silhouette · Continuity · Border Check
+Holdout Frames Excluded from Fitting · Verified in Stage 4
+↺ Expand Joint Chain or Retain Original Depth
+Figure A1. Occlusion refinement and verification. The agent identifies the occlusion type and sets aside verification frames before fitting. If the
+edited limb fails the checks on those frames, the agent can expand the active chain or retain the original depth.
+Occlusion can corrupt a 2D observation, a 3D pose, or both.
+The agent invokes the four stages in Fig. A1 only when the
+observations conflict. Each stage updates the refinement plan
+in Eq. (1).
+Occlusion Identification and Error Attribution (Stages 1–
+2). The agent first tracks the torso and limbs across the occlu-
+sion directly in the source video, identifying four occlusion
+sources—self-occlusion, person–person occlusion, object oc-
+clusion, and image boundary truncation—while recording pre-
+occlusion pose, visible in-frame cues, and post-reappearance
+motion trends, and designating holdout frames excluded from
+fitting. The initial mesh is then reprojected onto the source
+frames and compared against 2D keypoints and person masks.
+If only 2D detections are corrupted (e.g., cross-person mis-
+matches or spurious snapping to the image border), conflicting
+observations are excluded and the 3D pose is preserved. If
+track breaks or ID switches occur, person trajectories are re-
+associated first. Affected kinematic chains are unlocked only
+when errors have propagated into the 3D pose.
+Differentiated Constraints and Anchor Solving Across Four
+Occlusion Types (Stage 3). Using non-holdout observations
+and cross-frame feature tracking, the solver computes 2D joint
+projection offsets at reliable anchor frames, interpolates those
+offsets along continuous motion while decaying them smoothly
+to zero at both reliable boundaries, and fits only the affected
+kinematic chain per frame (Appendix F.1). The agent applies
+tailored strategies across the four occlusion categories: (1) Self-
+occlusion tracks still-visible portions along the ipsilateral chain
+and verifies handedness from post-reappearance motion, un-
+locking upstream joints only if adjacent bone segments remain
+misaligned with the silhouette after distal correction, and gen-
+erating retain-depth, nearer, and farther candidates under depth
+ambiguity; (2) Person–person occlusion solves each indi-
+vidual first and then performs joint conflict resolution under
+the shared camera strictly on joints with ownership or depth-
+order conflicts, tracing ownership back from post-separation
+motion; (3) Object occlusion bounds limb motion using disap-
+pearance and reappearance edges on the occluder and applies
+human–object relative motion constraints across contact initia-
+tion, maintenance, and release only when sustained contact is
+visually confirmed, smoothly releasing constraints upon sepa-
+ration; (4) Image boundary truncation distinguishes genuine
+visible endpoints from border-snapped false detections when
+limbs exit the frame, masks out corrupted 2D observations
+along the image edge, and combines pre-/post-exit full poses,
+visible proximal limb trends, and action semantics (such as gait
+or arm swing) to keep out-of-frame kinematic chains outside
+the viewport boundary while smoothly bridging between fully
+visible boundary anchors.
+Holdout Verification, Composition, and Conservative Roll-
+back (Stage 4). Verification prioritizes holdout frames, limb
+reappearance frames, person-separation frames, and re-entry
+frames to inspect ipsilateral continuity, occlusion depth or-
+dering, contact boundaries, image-border crossing locations,
+and joint velocity/acceleration smoothness across boundary
+keyframes. When different candidates receive independent
+visual support on distinct limbs or root trajectories, verified
+components can be composed per body part and re-checked
+jointly on the same source frames. Whenever projection dif-
+ferences cannot uniquely resolve depth, limbs remain out of
+frame too long without pre-/post-exit motion support, or the
+iteration budget expires, only strongly supported components
+are committed and all others revert to the initial estimate.
+Composition of Occlusion Benchmarks. For 3DPW-PC (Ta-
+ble 3), we process and score only the six person–person oc-
+clusion clips specified by Sun et al. [5]. The 23 3DPW-OC
+sequences feature occlusion by stationary or handheld objects.
+For world motion and foot contact (Table 4), we select 13
+EMDB-2 sequences and 30 static RICH views with substantial
+occlusion. Together, these subsets cover self-occlusion, person–
+person occlusion, object occlusion, and truncation at the image
+boundary.
+Appendix B Agent-Guided Scene Calibration
+Whether a given landmark can support camera tracking, head-
+ing verification, or metric scale recovery depends on the vi-
+sual cues present in the video. The agent assesses these roles
+separately so downstream solvers can exploit reliable camera
+rotation while independently evaluating whether translation
+scale is trustworthy.
+Selecting Scene References. When calibrated parameters are
+available, we adopt them directly. When camera motion must
+be estimated, the agent masks out pedestrians and moving ob-
+jects and verifies whether the same static structures remain
+identifiable across occlusions. Geometric tools return camera
+poses and background correspondences, from which the agent
+judges parameter reliability using spatial track distribution
+and parallax. Distant backgrounds reliably constrain rotation,
+whereas low parallax leaves translation scale ambiguous. If
+camera orientation jumps abruptly during heavy occlusion,
+the agent inspects landmarks before and after the occlusion,
+confirms tracking loss, and reconstructs piecewise camera ref-
+erences so tracking errors are not mistaken for human turns.
+Metric Scale Recovery. The agent identifies supporting feet
+and their actual contact surfaces across multiple reliable foot-
+falls. At each instant, the solver estimates camera-to-surface
+distance from both the metric human body and the scene recon-
+struction, recovering scale from their ratio. When estimates
+10
+
+
+disagree across footfalls, the agent first checks for elevation
+changes in the support surface (such as stairs or slopes) so real
+vertical transitions are not misattributed to scale drift.
+Landmark-Based Scale Calibration. When subject stature
+is uncertain, feet remain occluded, or footfall scale estimates
+are unstable, the agent verifies the physical dimensions and
+measurement endpoints of fixed scene structures. The solver
+calibrates scale via the ratio of physical to reconstructed 3D
+length. When only a dimensional range is known, held-out
+landmarks or footfall positions adjudicate among multiple scale
+candidates. Even landmarks of unknown size remain valuable
+for verifying when and on which side the subject passes them.
+Appendix C Joint Verification of World Trajectory and
+Support Contact
+Comparing Heading Candidates. The rotational discrepancy
+between the scene camera and baseline camera yields a slowly
+varying heading correction curve, while subject motion rela-
+tive to scene landmarks determines the segments over which
+it applies. Starting from a shared origin and preserving per-
+step lengths, the solver replays global and piecewise heading
+candidates alongside the baseline. Even when global and piece-
+wise candidates arrive at similar endpoints, intermediate turn
+timings and subsequent landmark passages clearly distinguish
+them. When only endpoint evidence exists, the agent retains
+original displacements over indistinguishable intermediate seg-
+ments.
+Joint Check of Root Motion and Foot Contact. Both root ele-
+vation and leg articulation alter foot sole height. By comparing
+both feet and the pelvis relative to local support elevation across
+multiple footfalls, the agent separates whole-body vertical drift
+from unilateral pose errors. After composing selected root mo-
+tion and local poses, the solver reconstructs body meshes and
+checks whether supporting feet remain grounded while gen-
+uine foot lifts and airborne phases are preserved. For moving
+supports, verification measures foot slip relative to the support
+rather than static ground. If a local contact edit disrupts down-
+stream landmark alignment, the agent revisits the conflicting
+root displacement while retaining verified local poses.
+Appendix D Identifiability Boundaries of Monocular
+Observations
+The verification decisions above require video evidence ca-
+pable of distinguishing competing candidates. Pre- and post-
+occlusion poses constrain limb motion trends, yet may not
+uniquely determine depth during occlusion. Similarly, low-
+parallax backgrounds often suffice for camera rotation while
+leaving translation scale ambiguous, and rapid camera motion
+or non-rigid occluders can break cross-frame correspondences.
+In such cases, the agent isolates the uncertainty to the affected
+component and interval—retaining its initial prediction—while
+still committing independently verified edits elsewhere.
+Appendix E Implementation of Agent and Component
+Ablations
+Fully Automated Pipeline (Ours w/o agent). The fully
+automated baseline in Table 5 never invokes the agent. All
+25 sequences are processed on an NVIDIA A10 in 9 batches
+(3 videos each for the first 8 batches and 1 video for the last),
+solved independently using identical fixed step ordering, pa-
+rameters, and thresholds. The script down-weights outlier
+2D observations using confidence and discrepancy between
+two keypoint detectors and aligns TRAM’s vertical axis with
+video-estimated gravity.
+Using ground-truth intrinsics, TRAM-estimated extrinsics,
+and fixed body shape, the script runs HTD-Refine’s [25] cam-
+era alignment, scale calibration, and motion optimization with
+iteration caps of 500, 1,500, and 1,500 steps, respectively.
+After aligning the first 30 frames to the raw world frame, it
+jointly solves per-frame root translation corrections over the
+full sequence using GVHMR stationary-contact deltas and
+heading-corrected raw step displacements as soft constraints.
+The objective penalizes supporting-foot slip, excessive cor-
+rection magnitude, and second-order finite differences via 4
+rounds of iteratively reweighted least squares.
+Support states are detected from foot velocity, stationar-
+ity probability, and foot-relative-to-pelvis motion, disabling
+ground locking on feet suspected to travel with a moving sup-
+port. End-effector inverse kinematics [23] then modulates
+correction strength per kinematic chain based on end-effector
+speed and offset. Background points are retriangulated with
+updated cameras to adjust root height only where nearby back-
+ground points reliably fit a local support plane, followed by a
+single fixed-strength smoothing pass.
+Fixed Rules vs. Segment-Wise Rollback. Fixed rules deter-
+mine corrections from sequence-wide geometric residuals and
+contact statistics; even when local residuals drop, the resulting
+trajectory can still contradict landmark passage order or rela-
+tive motion against a moving support. The full method locates
+conflicting intervals through replay and traces them back to the
+responsible stage: if an error originates from pre-optimization
+trajectory edits, reliable displacement components are restored
+and re-solved; if it originates from post-optimization contact
+locking, only that segment’s contact edit is rolled back while
+preserving verified trajectories and poses (Appendix G.2).
+Shared Setup Across Component Ablations. All four com-
+ponent ablations run on the same 25 videos with agent
+planning and full-sequence per-frame numeric observations.
+Except for w/o Semantic constraints, all three re-
+maining variants inspect a 24-frame source contact sheet
+during planning; w/o Parameter selection and w/o
+Adaptive segmentation additionally inspect 12-frame
+overlays during verification comparing raw predictions, met-
+ric trajectories, and contact-refined reprojections on identical
+source frames. The program enforces Eq. (1) for editable
+parameters and intervals, generates heading and translation
+candidates on an NVIDIA A10, performs 1,500-step fixed-
+shape temporal optimization, generates stationary-root, end-
+effector IK, and support-height candidates, and applies one
+final smoothing pass after selection.
+w/o Semantic Constraints. The agent never views images,
+videos, reprojection overlays, or rendered replays during plan-
+ning or verification, nor does it receive original video names,
+scene descriptions, or action labels. Fixed rules filter obser-
+vations, construct constraints, and generate candidate config-
+urations Φk with support mode fixed to automatic detection;
+the agent cannot edit scripts, residual weights, perturbation
+magnitudes, thresholds, or filter widths. During planning, the
+program summarizes confidences, reprojection errors, head-
+ing/translation residuals, and contact statistics every 45 frames.
+From these anonymized numbers, the agent specifies inter-
+vals Ik at arbitrary frames and unlocks per-segment parame-
+11
+
+
+ters Θopt
+k ; after candidate costs are returned, it submits only
+segment-wise choices Dk (including retaining raw predictions)
+without altering registered scopes.
+w/o Parameter Selection. Body parameter selection Θopt
+k
+is
+disabled while retaining visual inspection, support-mode spec-
+ification, adaptive segmentation, and segment-wise selection.
+Over every editable interval, the solver jointly unlocks all
+3 + 3 + 63 = 69 per-frame degrees of freedom (root transla-
+tion, root orientation, and local joint rotations), allowing each
+segment only to retain the raw prediction or adopt a jointly
+optimized candidate.
+w/o Adaptive Segmentation. Each video is partitioned from
+frame 0 into non-overlapping 45-frame (1.5 s) intervals, keep-
+ing trailing segments shorter than 45 frames. Across these
+970 fixed intervals, the agent selects editable parameters and
+verifies candidates without modifying interval boundaries.
+w/o Segment-Wise Candidate Selection. The agent retains
+adaptive segmentation and parameter selection but is excluded
+from verification. Over the full sequence, the program com-
+putes normalized reprojection error, pelvis trajectory residual,
+foot contact error, second-order joint differences, and parame-
+ter delta magnitude, combining them with weights 0.35, 0.30,
+0.15, 0.10, and 0.10 (renormalizing over available terms if
+any observation is missing). A single lowest-cost candidate is
+selected per video, disallowing segment-wise stitching or local
+rollback.
+Appendix F Geometric Tools and Optimization
+Objectives Invoked by the Agent
+The same geometric operator can serve distinct refinement
+plans. Table A1 summarizes the computations invoked by
+each agent decision. Below, we illustrate the complete map-
+ping from visual observations to motion parameters using
+the partner-dancing (Appendix G.1) and skateboarding (Ap-
+pendix G.2) sequences.
+Scope of Parameters. All videos share the same library of
+geometric operators. Based on visual observations and support
+relations, the agent sets per-candidate residual weights, per-
+turbation magnitudes, thresholds, and local filter widths (Ap-
+pendices F.1–F.3). Each candidate configuration ϕk,j remains
+fixed while the solver computes per-frame weights, scales, and
+motion increments from observations; final temporal smooth-
+ing uses identical settings across all videos (Appendix F.4).
+F.1 Local Joint Fitting Under Occlusion
+The agent selects anchor frames where the ipsilateral wrist is
+clearly visible and records the 2D offset between observed and
+initial projected wrist coordinates. Outside the refinement in-
+terval, adjacent reliable frames retain their original projections;
+a piecewise cubic Hermite interpolating polynomial (PCHIP)
+interpolates per-frame offsets, which are added to the initial
+projection to obtain wrist targets u⋆
+t . Holdout frames are ex-
+cluded from interpolation.
+Let δ = (δs, δe) denote axis-angle rotation increments for
+the shoulder and elbow. Right-multiplying these increments
+onto the raw local rotations and applying SMPL-X forward
+kinematics and camera projection yields wrist and elbow image
+coordinates uw, ue. Let ∆ue be the elbow projection shift and
+Table A1. Agent decisions and geometric computations. The agent selects
+observations and constraints and configures candidates in scripts; low-level
+tools compute motions and verification metrics from these inputs.
+Task
+Agent Choices
+Computation and Outputs
+Identity
+Target person, handedness,
+visible frames
+Extract per-person masks/keypoints via
+SAM 2 and ViTPose; re-associate tracks
+by source frame.
+Local pose
+Anchor frames, joint chain,
+depth hypotheses, weights
+Estimate local rotation deltas via for-
+ward kinematics and bounded nonlinear
+least squares.
+Camera pose
+Static regions, continuous
+tracking spans
+Calibrate focal length and gravity via
+GeoCalib; recover camera poses via
+COLMAP or ViPE.
+Scene scale
+Supporting foot, support
+plane, or sized landmark
+Fit local planes with RANSAC; recover
+metric scale from contact-distance or
+landmark-length ratios.
+Root motion
+Reliable spans, displace-
+ment hypotheses, smooth-
+ing
+Transform pelvis coordinates to met-
+ric trajectories or integrate weighted
+smoothed heading deltas.
+Temporal fit
+Visible joints and reliable
+camera motion
+Fix body shape; minimize HTD-Refine
+projection, velocity, and acceleration
+losses via Adam.
+Foot contact
+Support surface, stance
+side, editable chain, toler-
+ance
+Estimate root translation increments
+from stationary points; solve end-
+effector IK via CCD.
+Verification
+Holdout frames, down-
+stream landmarks, pro-
+tected DoFs
+Re-integrate and rebuild meshes; return
+reprojection error, landmark timings, and
+sole clearances.
+∆zws the change in wrist-to-shoulder relative depth (in meters).
+Dropping the frame index, each frame minimizes
+Earm(δ) = ∥uw −u⋆∥2
+2 + λ2
+e∥∆ue∥2
+2
++ λ2
+z(∆zws −b)2
++ λ2
+r∥δ∥2
+2 + ρ2∥δs∥2
+2.
+(A1)
+Partner-Dancing Candidate Configurations. Because the
+wrist projection deviates from the visible cuff while the shoul-
+der still agrees with the silhouette, the agent first sets a large
+shoulder penalty ρ to concentrate adjustments at the elbow. To
+test joint shoulder–elbow fitting, it then relaxes ρ and varies the
+relative depth bias b to compare depth-preserving, nearer, and
+farther hypotheses, tapering b smoothly to zero at both interval
+boundaries. Candidate selection follows holdout reprojection
+error and shoulder–elbow continuity (Table A2).
+Shared Settings Within a Candidate Group. All candidates
+share λe, λz, and λr governing elbow drift, relative depth
+residual, and rotation increment regularization. Starting from
+the raw pose, the solver minimizes Eq. (A1) per frame using
+trust-region reflective optimization with bounded joint-angle
+increments and capped residual evaluations.
+F.2 Metric Root Translation and Heading Drift
+Support-Plane Scale Calibration. The agent selects frames
+with unambiguous support relations and reliable background
+tracking. For valid frame–foot pairs (t, f) ∈S, let ht > 0
+denote the normal distance from camera to local pavement
+in the scene reconstruction, dtf the camera-to-sole normal
+distance from the metric human body, and btf the height of the
+support surface above the pavement. Taking the median across
+footfalls is equivalent to
+s⋆= arg min
+s>0
+∑︂
+(t,f)∈S⃓⃓⃓⃓
+s −dtf + btf
+ht⃓⃓⃓⃓
+.
+(A2)
+Skateboard Support Estimation. The agent determines from
+relative motion whether each foot rests on the pavement or
+on the board. For on-board feet, it estimates deck elevation
+12
+
+
+btf above pavement from visible sole, deck edge, and wheel
+geometry. The script sorts foot mesh vertices along the support
+normal, samples representative sole vertices closest to the sur-
+face, and computes scale via Eq. (A2), falling back to landmark
+scale calibration (Appendix B) if contacts are scarce.
+Recovering Root Translation from Pelvis. After aligning
+scene axes to world space, the initial camera center C0 is an-
+chored from the frame-0 horizontal pelvis position and camera
+height above ground. Let ¯Ct denote unscaled camera centers,
+Rc→w
+t
+camera-to-world rotation, pc
+t camera-space pelvis posi-
+tion, and oβ the fixed-shape pelvis-to-root offset. World-space
+root translation is then
+Ct = C0 + s⋆( ¯Ct −¯C0),
+ˆt w
+t = Rc→w
+t
+pc
+t + Ct −oβ.
+(A3)
+Only translation components supported by scene evidence are
+accepted; if scale perturbation reverses perceived proximity
+relations, the raw displacement along that direction is retained.
+Heading-Only Refinement. Let ai be the phase-unwrapped
+heading difference from Eq. (2), and let wi be determined by
+background inlier count and image spatial coverage. Over a
+reliably tracked span I, the solver computes a local Gaussian-
+weighted least-squares estimate with kernel Gσ:
+mt = arg min
+m
+∑︂
+i∈I
+Gσ(t −i) wi(ai −m)2.
+(A4)
+The slowly varying heading drift relative to reference frame t0
+is mt −mt0. Landmark ordering and turn timings select the
+segments where this drift applies, after which Eq. (3) rotates
+and accumulates the original step vectors. Whenever Eq. (A3)
+is accepted for horizontal translation, heading integration over
+that span is skipped.
+Skateboard Heading Configuration. The agent identifies can-
+didate segments from turns and landmarks. The script quanti-
+fies tracking quality from background inlier count and the
+shorter side of the inlier bounding box, normalizing, clip-
+ping, and multiplying the two to obtain per-frame weights
+wi so sparse or spatially clustered tracks contribute less. A
+wider Gaussian kernel produces the global slow-drift candidate,
+whereas a narrower kernel preserves local variations for the
+piecewise candidate; thresholding smoothed drift magnitude
+relative to frame 0 produces a binary mask that is smoothed and
+multiplied framewise with the drift curve for smooth boundary
+blending before re-referencing to frame 0.
+F.3 Support Constraints and Foot Refinement
+Stationary-Contact Root Constraint. After HTD-Refine [25],
+residual world displacements of ground-stationary end effec-
+tors reveal root motion drift. Following GVHMR’s [23] contact
+probabilities, joints among ankles, feet, and wrists exceeding
+the stationarity threshold form Jt, with softmax-normalized
+logit weights wtj. Denoting joint j’s world displacement from
+frame t to t + 1 by ∆Xtj, the per-step root translation incre-
+ment is
+d⋆
+t = arg min
+d
+∑︂
+j∈Jt
+wtj∥∆Xtj + d∥2
+2
+= −
+∑︂
+j∈Jt
+wtj∆Xtj.
+(A5)
+When Jt = ∅, the raw step is preserved. Corrected root dis-
+placements are integrated from frame 0, horizontally smoothed
+while preserving scene-calibrated elevation, and followed by
+cyclic coordinate descent (CCD) inverse kinematics interpolat-
+ing end-effector targets with prior-frame stationarity weights
+under a per-chain iteration cap. Whenever end effectors ride on
+a moving support, the agent rolls back ground-stationarity edits
+over that interval to preserve support-carried displacement.
+Root Elevation. Let etf denote sole height minus local support
+surface height. The agent maps stance and visibility judgments
+into contact weights qtf (zero for swing feet) and estimates the
+shared root height increment per supported frame:
+∆h⋆
+t = arg min
+u
+∑︂
+f∈{L,R}
+qtf(etf + u)2.
+(A6)
+In the skateboarding sequence, when board contact is clear yet
+ankle visibility is poor, that foot’s weight is reduced; as the left
+foot mounts the board with an anomalous offset, root height
+is estimated solely from the pavement-grounded right foot,
+linearly interpolated across unsupported frames, Gaussian-
+smoothed, and re-evaluated after mesh reconstruction.
+Unilateral Leg Chain. To protect an already grounded foot,
+the agent fixes root motion and the stance leg while unlocking
+only the anomalous hip, knee, and ankle. Taking the mean
+of the lowest sole vertices as end effector with small-angle
+Jacobian Jt ∈R3×9, updated vertical residual et (meters),
+cosine boundary blend weight rt, and vertical tolerance ϵ, the
+target vertical shift along g and damped rotation increment are
+vt = −rt sgn(et) max(|et| −ϵ, 0),
+δ⋆
+t = arg min
+δ
+(︁
+∥DJtδ −vtg∥2
+2 + µ∥δ∥2
+2
+)︁
+.
+(A7)
+Skateboard Leg-Chain Configuration. Guided by weight-
+transfer events, rt ramps the correction in and out smoothly,
+correcting only residual magnitudes exceeding ϵ. Weight ma-
+trix D emphasizes vertical residuals while damping µ∥δ∥2
+2
+curbs excessive rotation. Rotation increments are Gaussian-
+smoothed, amplitude-clipped per joint, and mapped to parent
+joint frames; sole clearances and knee/ankle reprojection errors
+across candidate strengths are reported in Appendix G.2.
+F.4 Fixed-Strength Temporal Smoothing
+After candidate composition, one fixed-strength smoothing
+pass is applied per identity and continuous shot, independently
+of local candidate filters. For each component sequence xt, a
+banded linear system solves
+min
+y
+∑︂
+t
+wt∥yt −xt∥2
+2 + λ
+∑︂
+t
+∥∆3yt∥2
+2,
+(A8)
+where ∆3 denotes the third-order forward difference. Protected
+frames receive higher fidelity weights wt and are restored ex-
+actly after solving. Smoothing strength λ is set per component
+and coordinate frame and kept identical across all videos. Ro-
+tations are smoothed as sign-continuous unit quaternions and
+renormalized; when camera rotation estimates are available,
+camera-space root motion is factored out of camera rotation
+prior to smoothing and transformed back afterward.
+F.5 Segment-Wise Decision Records
+Every edit is logged by video, identity, continuous shot, and
+inclusive source-frame interval. During verification, the agent
+audits updated components against Pk and ϕk,j and records
+supporting or rollback source frames in Dk.
+13
+
+
+Record
+Source
+Primary Fields
+Obs. Ok
+Detection & track-
+ing
+Source frames, person/landmark IDs,
+keypoints, confidences, occlusion state
+Plan Pk
+Agent
+Constraints, intervals, editable DoFs,
+anchors, protected spans, holdouts
+Config ϕk,j
+Agent script
+Candidate ID, geometric hypothesis,
+residual weights, thresholds, filter widths
+Motion Yk,j
+Geometric solver
+Root translation, root orientation, local
+joint rotations, fit residuals
+Verify obs.
+Mesh & replay
+Co-frame reprojection, world paths, land-
+mark timings, sole clearances
+Choice Dk
+Agent
+Intervals, components, chosen candidate,
+supporting/rollback frames
+Appendix G End-to-End Refinement Case Studies
+The two case studies below trace local pose refinement and
+world trajectory refinement end to end. Each follows the four
+stages of Section 3; frame intervals are inclusive, source frames
+are 0-indexed, and left/right refer to the subject’s own anatomi-
+cal sides. The first evaluates local reprojection consistency on
+holdout frames; the second evaluates full-sequence quantitative
+metrics.
+G.1 Local Pose Refinement Under Person–Person
+Occlusion
+Input and Initial Prediction. We use GVHMR predic-
+tions for Frames 60–269 of the 3DPW-PC dance sequence
+courtyard_dancing_01. Subject P0 wears a light green
+top and dark trousers; P1 wears a light blue top and grey
+trousers. The two repeatedly exchange foreground/background
+ordering while turning and swinging their arms.
+(1) Constraint and Parameter Selection. The agent verifies
+identities from apparel, silhouettes, and cross-occlusion mo-
+tion continuity. P1 lacks valid predictions on Frames 129–135
+and 159–163, receiving new tracker IDs upon each reappear-
+ance; the agent links the three fragments into one identity and
+discards invalid filler values over missing intervals.
+At Frame 248, P0’s left wrist and P1’s right wrist detections
+lie within ∼5 px (confidences 0.81 and 0.78), but overlapping
+sleeves make ownership ambiguous, so the agent excludes
+both detections from direct fitting. In the same frame, P0’s
+forward-swinging right wrist remains clearly identifiable. On
+Frames 251 and 254, its initial projection drifts to the lower-left
+of the visible cuff while the shoulder matches the silhouette;
+local optimization therefore unlocks only the right shoulder
+and right elbow rotations, fixing body shape, root motion, and
+all other joints.
+(2) Adaptive Temporal Segmentation. Tracing right-wrist
+motion forward and backward yields the refinement interval
+Frames 243–262 for P0’s right arm. Frames 245, 251, 257,
+and 260 serve as fitting anchors, while Frames 248 and 254 are
+held out for verification. Target deltas decay smoothly to zero
+at both endpoints to preserve continuity with the surrounding
+swing. P1’s left-wrist discrepancy is handled independently
+over Frames 85–95 with Frames 87, 89, and 92 held out.
+(3) Candidate Motion Generation. The solver generates four
+candidates via Eq. (A1): (i) strong shoulder regularization ad-
+justing mainly the elbow; (ii) joint shoulder–elbow adjustment
+preserving the initial wrist-to-shoulder relative depth; and (iii–
+iv) two depth variants shifting the wrist ∼7 cm closer to or
+farther from the camera.
+(4) Segment-Wise Verification and Selection. Table A2 com-
+pares P0’s right-wrist reprojection errors on the two holdout
+frames under the original inference intrinsics. Relaxing mainly
+the elbow still leaves a 22.12 px error on Frame 254, whereas
+joint shoulder–elbow optimization lowers it to 2.38 px.
+Table A2. Holdout verification of P0’s right wrist in
+courtyard_dancing_01. Errors are in original image pixels; means are
+computed from unrounded values. The shaded row marks the selected
+candidate.
+Candidate
+Frame 248
+Frame 254
+Mean↓
+Raw prediction
+9.44
+23.18
+16.31
+Elbow-dominant edit
+6.19
+22.12
+14.16
+Shoulder–elbow, depth retained
+8.96
+2.38
+5.67
+Wrist shifted nearer
+6.05
+5.05
+5.55
+Wrist shifted farther
+7.96
+7.94
+7.95
+Shifting the wrist nearer lowers the mean by 0.12 px but
+raises Frame 254 error back to 5.05 px, with neither sustained
+contact nor independent depth cues supporting the depth shift.
+The agent therefore adopts the depth-preserving shoulder–
+elbow candidate, changing wrist-to-shoulder relative depth
+by under 1 mm on average while lowering holdout reprojec-
+tion error from 16.31 to 5.67 px. P1’s left-wrist holdout error
+similarly drops from 26.7 to 20.5 px. These figures measure
+local 2D reprojection consistency under the original inference
+camera.
+G.2 World Trajectory and Foot Contact Under a
+Moving Support
+Input and Initial Prediction. We examine EMDB-2 sequence
+P8_64_outdoor_skateboard (1,704 frames), in which
+a moving camera follows the subject mounting a skateboard,
+gliding, turning back, and dismounting. This case study uses
+independently recalibrated camera parameters and the corre-
+sponding raw GVHMR prediction, reported separately from
+the ground-truth-intrinsics setting in Table 5.
+(1) Constraint and Parameter Selection. Across Frames 179,
+269, 359, and 444, the subject passes trees, pillars, and benches,
+yet the raw prediction records only ∼0.22 m of net horizontal
+displacement over Frames 48–444. Inspecting world trajectory
+and support reference frames jointly, the agent recognizes that
+during gliding the feet remain nearly stationary relative to the
+board while the board moves continuously across the pavement;
+locking supporting feet to static ground destroys the board-
+carried displacement.
+The agent authorizes trial candidates over world root trans-
+lation, heading, and support elevation while fixing body shape,
+protecting gliding displacement, genuine board turns, and post-
+dismount steps in Mkeep
+k
+. The contact reference switches from
+pavement (pre-mount and post-dismount) to the skateboard
+deck (during gliding).
+(2) Adaptive Temporal Segmentation. The agent segments
+the trajectory by landmark passages, board turns, and camera
+motion (Table A3). Ray estimates from the on-board ankle
+indicate that the subject reaches the turnaround near Frame 965
+(reconstructed pelvis furthest around Frame 969), whereas
+14
+
+
+the camera operator turns back around Frame 999, enabling
+separate handling of subject and camera turns.
+Table A3. Refinement plan for P8_64_outdoor_skateboard. World
+trajectory intervals follow landmarks and turns; left/right foot support spans
+are determined separately.
+Frame Span Visible Event
+Refinement Strategy
+0–47
+Standing & mounting
+Anchor origin, preserve CoM shift
+48–444
+Passing pillars &
+benches
+Recover glide direction & scale
+445–959
+Gliding to turnaround
+Constrain long path via landmarks
+960–1031
+Crouching & turning
+board
+Decouple subject vs. camera turn
+1032–1080 Rapid camera pan
+Bridge via reliable end back-
+grounds
+1081–1650 Landmarks reappear
+Verify return heading & scale
+1651–1703 Decelerating & dis-
+mount
+Restore ground contact & stride
+(3) Candidate Motion Generation. Background tracking re-
+covers camera motion and fits the pavement plane using 8,068
+inliers. Combining fixed-shape sole positions with visible
+wheel and deck geometry yields an estimated deck height of
+∼9 cm above the pavement.
+Alongside the raw trajectory, the solver estimates slowly
+varying heading drift via Eq. (A4), integrates global and piece-
+wise heading candidates via Eq. (3), and computes metric-
+translation candidates via Eqs. (A2) and (A3). Heading refine-
+ment alone leaves net displacement through Frame 999 at only
+1.15–1.18 m. Under the initial deck-height hypothesis, scaling
+scene size by −6%, 0%, and +6% yields net displacements
+of 30.99, 32.85, and 34.72 m along −X; refining deck height
+yields a final outbound displacement of 32.44 m.
+Table A4 compares per-segment displacements against vi-
+sual landmarks: outbound and return signs oppose cleanly,
+and post-dismount steps already match the video. The agent
+adopts the scene-supported metric trajectory without stacking
+redundant heading corrections, then generates HTD-Refine,
+stationary-root, and end-effector IK candidates.
+Table A4. World X-axis displacement per segment in
+P8_64_outdoor_skateboard (in meters). Adjacent segments share
+boundary frames; signs indicate travel direction.
+Frame Span
+Raw ∆X
+Refined ∆X
+Scene Observation
+48–444
++0.08
+−13.90
+Passing trees, pillars, benches
+444–672
++0.25
+−8.49
+Passing drain & building facade
+672–959
++0.55
+−10.33
+Approaching turnaround point
+1081–1356
+−0.83
++10.23
+Outbound facade reappears
+1356–1650
+−0.16
++9.56
+Passing benches again
+1651–1703
++0.84
++0.82
+Normal post-dismount stride
+(4) Verification and Selective Rollback. Inspecting replays
+and landmark ordering, the agent observes that net displace-
+ment through Frame 999 is 32.82 m after HTD-Refine but
+collapses to 0.71 m if Eq. (A5) is applied globally. Ground
+locking is therefore rolled back over gliding segments to pre-
+serve board-carried translation, while valid ground-contact
+edits and leg-chain adjustments are retained during pavement
+contact and blended across Frames 61–88 and 1656–1669.
+During Frames 39–64, the right foot remains on the pave-
+ment while the left foot mounts the board. Adjusting root
+height alone via Eq. (A6) leaves a 21.53 mm mean absolute
+height error on the left foot relative to the deck versus only
+1.81 mm on the right foot relative to the pavement. To protect
+the right foot, the agent unlocks only the left hip, knee, and
+ankle rotations via Eq. (A7). Smoothly applying a small adjust-
+ment across Frames 35–77 lowers left-foot error to 11.20 mm
+while keeping right-foot error at 1.82 mm. Left knee and an-
+kle reprojection error increases slightly from 8.64 to 10.09 px
+(versus 12.31 px for a stronger edit), so the mild candidate is
+retained. All height errors are measured against the estimated
+local support surfaces.
+Quantitative Evaluation. Table A5 reports full-sequence re-
+sults after composition and fixed-strength smoothing (Eq. (A8)).
+W-MPJPE100 and RTE drop by 88.2% and 93.1%, respectively,
+while FS increases from 3.978 to 4.855 mm/frame.
+The
+ground-referenced FS metric does not measure slip relative to
+the moving deck.
+Table A5. Quantitative evaluation on P8_64_outdoor_skateboard
+(1,704 frames). Jitter scaling follows Table 1. Lower is better; bold marks the
+better result.
+Metric
+GVHMR Raw
+HMR-GPT
+W-MPJPE100 (mm)
+1588.47
+186.92
+WA-MPJPE100 (mm)
+801.67
+60.65
+RTE (%)
+12.290
+0.854
+Jitter
+17.722
+2.248
+FS (mm/frame)
+3.978
+4.855
+PA-MPJPE (mm)
+45.28
+40.79
+MPJPE (mm)
+84.13
+79.74
+PVE (mm)
+96.89
+90.72
+15

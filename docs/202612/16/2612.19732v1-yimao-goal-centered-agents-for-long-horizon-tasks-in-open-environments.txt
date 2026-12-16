@@ -1,0 +1,1211 @@
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+Chengshuo Zhai 1 Haoyun Deng 1 Liye Feng 1 Josh Chen 1 Jian Liu 1
+Abstract
+Autonomous LLM agents working over hours or
+days in open environments remain prone to goal
+drift and false completion. Inspired by how hu-
+mans keep complex work anchored to active goals,
+we introduce Yimao, a goal-centered agent frame-
+work that separates persistent goal control from
+local execution. Yimao pairs an external dynamic
+goal tree with a two-way Goal–Action loop: Ac-
+tion isolates noisy tool execution and returns struc-
+tured environment feedback, while Goal keeps
+the root goal unchanged, fixes failed paths, and
+handles side tasks with clear return points to
+automatically resume paused tasks. To prevent
+early stopping, finishing a subgoal requires veri-
+fied tool receipts and a Goal-level review, while
+finishing the root goal runs an extra read-only
+check on the live environment.
+Across five
+benchmarks—AppWorld, Terminal-Bench 2.0,
+BALROG, Vending-Bench, and MUD—Yimao
+consistently outperforms strong single-context
+and multi-agent baselines, lifting strict AppWorld
+scenario completion to 85.6%, reaching 56.2%
+on Terminal-Bench 2.0, and sustaining 88.9 net
+active hours in MUD with zero human rescues.
+Controlled ablations indicate that the Goal layer
+drives these gains across horizons.
+1. Introduction
+Real-world applications increasingly require LLM agents
+to work independently for hours or days without human su-
+pervision. Whether building software, managing cross-app
+workflows, or exploring an open environment, long-horizon
+tasks rarely follow a fixed plan: an agent must discover
+hidden requirements, take detours to resolve them, revise
+failed routes, and sustain progress across interruptions. Yet
+even when individual steps look reasonable, existing LLM
+agents still struggle over long horizons, often suffering from
+goal drift (forgetting the main goal after a long detour) and
+1VNET Group, Inc., Beijing, China.
+Correspondence to:
+Chengshuo Zhai <zhai.chengshuo@vnet.com>.
+Preprint. December 15, 2026.
+false completion (stopping after a finished side step instead
+of achieving the real goal), as illustrated in Figure 1.
+Recent planning agents have made strong progress in adapt-
+ing to execution feedback: ReAct interleaves reasoning and
+actions (Yao et al., 2023b), AdaPlanner adjusts plans from
+feedback (Sun et al., 2023), Plan-and-Act updates high-level
+plans during execution (Erdogan et al., 2025), and GoalAct
+combines global planning with hierarchical control (Chen
+et al., 2025). However, most existing systems still store the
+user’s goal inside a single growing execution context. As
+hundreds of tool calls, error logs, and detour steps accu-
+mulate, local noise gradually crowds out what still needs
+to be done, leading to both contextual and inherited goal
+drift (Arike et al., 2025; Menon et al., 2026). Without an
+independent record of unfinished goals, agents also lack a
+reliable way to return to a paused task or verify that the final
+objective is truly met.
+Cognitive neuroscience suggests a clear architectural prin-
+ciple for this challenge. In the human brain, the prefrontal
+cortex maintains active goals and shields them from distrac-
+tion (Duncan et al., 1996; Miller & Cohen, 2001): rather
+than holding every low-level detail in one flat memory, peo-
+ple keep high-level goals separate, track where to return
+after a detour, and verify the real outcome before stop-
+ping (Carver & Scheier, 1982; Altmann & Trafton, 2002).
+Inspired by this principle, we present Yimao, a goal-centered
+agent framework that separates persistent goals from local
+execution (Figure 2). Yimao pairs an external goal tree
+with a two-way Goal–Action loop: Action runs tool steps
+inside an isolated local context and reports structured en-
+vironment feedback, while Goal keeps the user’s original
+objective intact and dynamically updates the tree—refining
+subgoals, revising failed routes, and branching detours with
+explicit return points. Crucially, closing any goal is decou-
+pled from execution and requires confirmation against real
+environment states rather than model self-reports.
+We evaluate Yimao across five interactive benchmarks—
+AppWorld (Trivedi et al., 2024), Terminal-Bench 2.0 (Mer-
+rill et al., 2026), BALROG, Vending-Bench (Backlund & Pe-
+tersson, 2025), and live multi-day MUD—all judged strictly
+by real environment states or hidden unit tests (Section 4).
+Across API workflows and terminal engineering as well
+as long-horizon open-world tasks, Yimao consistently out-
+1
+arXiv:2612.19732v1  [cs.AI]  12 Dec 2026
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+MUD QUEST
+Goal: "Learn Wudang Sword"
+Master: "Buy a sword first!"
+200+ turn grinding detour
+(a) Existing LLM Agents
+Single Growing Context
+Context Window
+[Main Goal] "Learn Wudang Sword"
+> ask master -> "Buy a sword first!"
+> grind herb -> +10 silver (x200 turns...)
+> buy sword  -> Bought Iron Sword
+✗Goal Drift:
+Forgets to return to the Master
+✗False Completion:
+Stops at detour (Skill Lv. 0)
+(b) Yimao (Ours)
+External Goal Tree + Goal–Action Loop
+GOAL LAYER · Persistent Goal Tree
+ACTION LAYER · Isolated Local Execution
+> grind (x200) -> buy sword
+> return master -> learn (+1)
+Noisy logs stay isolated
+✓ Verified State
+Wudang Sword: Lv. 1
+✓Dynamic Branch & Auto-Return:
+Resumes main quest
+✓State-Verified Closure:
+Closes only at Lv. 1
+Crowded out
+200+ noisy detour logs dominate context
+Bought sword — Done!
+Wudang Sword: Lv. 0  ✗
+Isolated from logs
+Main: Learn Wudang Sword
+Detour: Buy Iron Sword
+Dispatch subgoal
+Environment feedback
+Paused → Resumed → Lv.1 ✓
+Done ✓
+Auto-
+Return
+VS
+Figure 1. Preventing goal drift in long-horizon tasks. (a) Existing agents mix the user goal with growing execution logs, causing goal
+drift and false completion. (b) Yimao externalizes a persistent goal tree with an isolated Goal–Action loop, enabling dynamic detouring,
+automatic return, and state-verified task closure.
+performs strong single-context and multi-agent baselines,
+improving strict scenario completion on AppWorld by +10.1
+pp over IBM CUGA (+18.0 pp over ReAct) and sustaining
+88.9 net active hours in open-world MUD with zero human
+rescues. Controlled ablations further show that the Goal
+layer drives these gains, lifting 365-day Vending-Bench
+bank balance by +87.2%.
+Our main contributions are threefold:
+1. Dynamic persistent goal tree. We externalize un-
+resolved objectives into a persistent tree that adapts
+to environment feedback while its root goal stays im-
+mutable and links detours back to paused tasks via
+explicit auto-return points.
+2. Two-way Goal–Action loop. We isolate noisy lo-
+cal tool execution from global goal control, en-
+abling bounded-overhead coordination and graded
+asynchronous monitoring against loops or stalls.
+3. Independent state-verified closure. We enforce a
+three-stage verification pipeline—programmatic re-
+ceipt gating, Goal-level criterion review, and write-
+blocked read-only root checking—so no task closes on
+unverified claims.
+2. Related Work
+Long-Horizon Planning and Execution with LLM
+Agents.
+Many LLM agents improve multi-step behavior
+by coupling planning with environment feedback. ReAct
+interleaves reasoning and actions (Yao et al., 2023b), Ada-
+Planner refines plans from execution feedback (Sun et al.,
+2023), and DEPS selects subgoals from failure explanations
+in open worlds (Wang et al., 2023). Other methods sepa-
+rate reasoning from execution: ReWOO decouples planning
+from tool observations (Xu et al., 2023), Plan-and-Act pairs
+a high-level Planner with a low-level Executor (Erdogan
+et al., 2025), and GoalAct updates global plans through hi-
+erarchical skill execution (Chen et al., 2025). Search-based
+methods such as Tree of Thoughts, Graph of Thoughts, and
+LATS organize candidate reasoning paths (Yao et al., 2023a;
+Besta et al., 2024; Zhou et al., 2024a), while embodied
+and multi-agent systems such as SayCan, Inner Monologue,
+Voyager, AutoGen, and MetaGPT ground skills or coor-
+dinate agent roles (Ahn et al., 2022; Huang et al., 2022;
+Wang et al., 2024; Wu et al., 2024; Hong et al., 2024).
+More recently, open-source long-horizon harnesses such
+as Prime (Karten et al., 2026) and Hermes (Nous Research,
+2026) combine persistent execution or cross-session skills
+with self-improvement, while multi-agent systems such as
+IBM CUGA (Marreed et al., 2025) and LARA MAS (LARA
+MAS, 2025) coordinate specialized sub-agents for complex
+tool workflows. However, these methods focus mainly on
+deciding what to try next inside a growing execution context.
+2
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+Table 1. Architectural comparison with evaluated baselines. ✓: explicit runtime enforcement; ◦: soft prompt-based, list-based, or
+partial delegation support; ×: absent.
+Method / Framework
+External
+Goal Tree
+Feedback
+Adaptation
+Detour
+Auto-Return
+Isolated
+Local Loop
+State-Verified
+Closure
+ReAct (Yao et al., 2023b)
+×
+◦
+×
+×
+×
+Prime (Karten et al., 2026)
+×
+◦
+×
+◦
+×
+LARA MAS (LARA MAS, 2025)
+◦
+◦
+×
+◦
+×
+IBM CUGA (Marreed et al., 2025)
+◦
+✓
+×
+◦
+×
+Yimao (Ours)
+✓
+✓
+✓
+✓
+✓
+In contrast, Yimao elevates unfinished objectives into an ex-
+ternal persistent goal tree, using a two-way Goal–Action
+loop to keep long-term goals separate from noisy local exe-
+cution.
+Goal Drift, Prefrontal Control, and Goal Reasoning.
+Recent studies show that LLM agents deviate from initial ob-
+jectives under competing cues (Arike et al., 2025) or inherit
+drift across multi-agent trajectories (Menon et al., 2026),
+showing that longer context windows alone do not guarantee
+goal stability. Cognitive neuroscience points to a similar
+lesson: studies of goal neglect show that understanding a
+goal does not keep it active during execution (Duncan et al.,
+1996), and prefrontal-cortex models emphasize active goal
+maintenance against distraction (Miller & Cohen, 2001).
+Related theories of self-regulation and goal memory model
+how people track pending goals across interruptions and
+compare outcomes against target states (Carver & Scheier,
+1982; Altmann & Trafton, 2002). In classical AI, commit-
+ment theories (Cohen & Levesque, 1990) and Goal-Driven
+Autonomy (GDA) (Klenk et al., 2013) likewise reason over
+changing objectives when unexpected events occur. Yimao
+turns these principles into concrete runtime mechanisms for
+LLM agents: dynamic goal updates from feedback, explicit
+return points for detours, and state-verified goal closure.
+Memory, Context Management, and Reflection.
+An-
+other line of work tackles long horizons by managing history
+or reflecting on past attempts. Context and memory systems
+such as MemGPT, Mem0, Generative Agents, and Agent
+Workflow Memory compress long histories or store past
+experience for later retrieval (Packer et al., 2023; Chhikara
+et al., 2025; Park et al., 2023; Wang et al., 2025). Reflec-
+tion methods such as Self-Refine and Reflexion critique
+previous outputs using model-generated feedback (Madaan
+et al., 2023; Shinn et al., 2023). While valuable, these ap-
+proaches primarily manage what happened in the past or rely
+on model self-critique. Yimao addresses a complementary
+control problem: tracking what still remains unfinished, en-
+suring paused tasks resume after detours, and closing goals
+only when the real environment state confirms completion.
+Interactive Benchmarks for Long-Horizon Agents.
+Re-
+cent benchmarks evaluate LLM agents across diverse in-
+teractive settings, including general environments (Agent-
+Bench, AgentBoard) (Liu et al., 2024; Ma et al., 2024),
+live web and OS workflows (WebArena, OSWorld) (Zhou
+et al., 2024b; Xie et al., 2024), software engineering (SWE-
+bench) (Jimenez et al., 2024), state-checked tool use (τ-
+bench) (Yao et al., 2024), and text-based games (TextWorld,
+BALROG) (Cˆot´e et al., 2018; Paglieri et al., 2025). Ta-
+ble 1 summarizes how Yimao differs from representative
+long-horizon agent frameworks across five core control di-
+mensions.
+3. Method
+3.1. Problem Formulation and Overview
+We consider a long-horizon task in a partially observable
+interactive environment (S, A, O, T ), where an agent starts
+from an initial state s0 ∈S and must achieve a user goal u
+without human supervision. At step t, taking action at ∈A
+transitions the environment to st+1 ∼T (st, at) and returns
+observation ot+1 ∈O. Success is judged strictly by an
+external state-verification predicate Y (sT , u) ∈{0, 1} at
+termination rather than by the agent’s own claim.
+Standard single-context agents generate actions directly
+from a growing trajectory history ht = (o0, a0, . . . , ot):
+at ∼πLLM(u, ht).
+(1)
+Over hundreds of steps, retries, error logs, and detour out-
+puts dominate ht, crowding out u and causing both goal
+drift and false completion.
+Yimao resolves this by decoupling persistent goal state from
+local execution (Figure 2). Instead of Eq. (1), Yimao main-
+tains a structured control state (Tk, fk) in a high-level Goal
+layer—where Tk is an external persistent goal tree and fk
+is the active focus node—and runs step-by-step tool calls
+inside an isolated local context hloc
+k in the Action layer.
+3
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+(a) Two-Way Goal–Action Control Loop
+GOAL LAYER · Persistent Goal Tree Tk
+Root Goal g0
+(u) · Immutable
+Phase
+Open
+Done ✓
+Paused g
+branch
+Detour p
+Auto-Return: ρ(p) = g
+Feedback Updates: Refine · Revise · Branch
+1. Dispatch Focus
+(fk, cf)
+3. Handoff Report
+(rk, Ek)
+(structured feedback,
+no raw logs)
+ACTION LAYER · Isolated Execution
+2. Isolated Local Loop (hloc
+k , ≤ Bloc)
+choose tool
+execute
+inspect
+Messy logs & retries stay isolated
+Collect Real Tool Receipts Ek
+Actions
+(at)
+Observations
+(ot+1)
+ENVIRONMENT
+Tools & World State
+Hidden Constraints
+New Prerequisites
+(b) Independent Three-Stage State-Verified Closure (Eq. 7)
+Stage 1: Programmatic Gate
+Verify real tool receipts Ek
+Stage 2: Goal Review
+Check criterion cg (reject gaps)
+Subgoal g ≠ g0
+Root g = g0
+Stage 3: Read-Only Root Check
+Verify u on live state (read-only)
+Close Subgoal ✓
+Update Tk / restore ρ(p)
+Complete Task ✓
+Close root goal g0
+Figure 2. Overview of the Yimao framework. (a) A two-way Goal–Action loop separates an external goal tree Tk from isolated local
+execution: Tk keeps the user’s root goal g0 immutable, updates subgoals from feedback (refine, revise, or branch a detour p), and records
+an auto-return link ρ(p) = g to restore paused goals once p succeeds, while Action isolates noisy tool logs and reports real receipts. (b)
+Closing a subgoal (g̸ = g0) requires real tool receipts and Goal review, whereas closing the final root goal (g = g0) triggers an additional
+read-only check on the live environment state.
+3.2. Dynamic Persistent Goal Tree and Auto-Return
+We represent the external goal tree at review round k as a
+directed tree with explicit return links:
+Tk = (Vk, Ak, ρk),
+(2)
+where each node v = (descv, cv, σv) ∈Vk stores a natural-
+language objective descv, a concrete success criterion cv,
+and a lifecycle state σv ∈{open, active, paused,
+done, failed}. The root node g0 ∈Vk holds the user’s
+original goal u and is immutable, ensuring local replanning
+can never overwrite root intent.
+Dynamic updates from environment feedback.
+Because
+open-world routes are rarely known upfront, Goal dynami-
+cally evolves Tk whenever Action reports new environment
+feedback. Specifically, Goal can refine a coarse objective
+into concrete child subgoals as environment details emerge,
+revise a blocked or fruitless route by marking it failed
+and adding an alternative sibling path under the same par-
+ent, or branch a detour node p whenever an unexpected
+prerequisite blocks the active goal g.
+Explicit return links (Auto-Return).
+The partial map
+ρk : Vk ⇀Vk records return targets for detours. When
+active goal g encounters a hidden prerequisite p, Yimao
+pauses g, attaches p, and records an explicit return link:
+σ(g) ←paused,
+Vk+1 ←Vk ∪{p},
+Ak+1 ←Ak ∪{(g, p)},
+ρk+1(p) ←g, fk+1 ←p. (3)
+Nested detours naturally form an acyclic return chain
+ρ(p2) = p1 →g (Figure 3). Let P(g) = {p ∈Vk :
+ρk(p) = g} denote all prerequisites linked to g. Once every
+prerequisite p ∈P(g) reaches σ(p) = done, the runtime
+automatically restores g:
+∀p ∈P(g), σ(p) = done =⇒
+σ(g) ←active,
+fk+1 ←g.
+(4)
+Because return links live in Tk rather than in the execution
+prompt, Yimao reliably resumes paused main tasks even
+after 200+ detour turns. To keep scheduling practical at
+scale, Yimao also enforces a milestone granularity guardrail
+(avoiding micro-splits under 10 steps) and persists Tk to
+disk at every transition for crash-safe recovery (0.39s auto-
+resume; Figure 3).
+3.3. Two-Way Goal–Action Control Loop
+Yimao alternates Action segments and Goal review rounds
+(Algorithm 1).
+Isolated Action segment.
+At round k, Goal dispatches
+the active focus fk and its criterion cfk to Action (Fig-
+ure 2(a)). Inside an isolated local context hloc
+k , Action runs
+a local choose tool →execute →inspect loop for up to
+Bloc steps—exchanging actions at and observations ot+1
+with the environment—until fk appears finished, a blocker
+occurs, or the budget Bloc is reached:
+(rk, Ek) = Action
+(︁
+fk, cfk, hloc
+k ; Bloc
+)︁
+,
+(5)
+where rk is a compact structured handoff report (observed
+state changes and blockers) and Ek is the set of real tool re-
+ceipts and artifact references produced during this segment.
+4
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+Dynamic Goal-Tree Evolution & Disk Recovery
+Dead-End Plan Revision
+Nested Auto-Return Chain
+Parent Goal
+Route A
+failed ✕
+Route B
+active ✓
+revise
+Guardrail: ≥10-step milestones
+Goal g
+paused
+branch
+Detour p1
+paused
+branch
+Detour p2
+active focus fk
+ρ(p1) = g
+ρ(p2)=p1
+Auto-restores g after 200+ turns
+Crash-Safe Disk Persistence
+serialized at every state transition
+Save Tk
+Save Tk+1
+Crash / Restart
+Auto-Resume (reload Tk) ✓
+Figure 3. Dynamic goal-tree evolution and crash-safe disk re-
+covery. Left: dead-end route revision under milestone granularity
+guardrails (≥10 steps). Right: nested detour branching with ex-
+plicit acyclic auto-return links ρ(p2) = p1 →g, restoring paused
+goals even after 200+ detour turns. Bottom: serializing Tk to disk
+at every state transition enables fast auto-resume by reloading Tk
+after crashes.
+All raw tool outputs, retries, and repetitive loops remain
+confined to hloc
+k and never enter the Goal layer.
+Goal review and bounded overhead.
+Goal consumes
+only the persistent tree Tk and the compact handoff (rk, Ek)
+to choose a transition operator mk
+∈
+{continue,
+refine, revise, branch, accept}:
+(Tk+1, fk+1) = Goal
+(︁
+Tk, fk, rk, Ek
+)︁
+.
+(6)
+Because Action handles routine multi-step work locally
+within budget Bloc, Goal is invoked only at meaningful
+milestones or blockers rather than at every tool call, keeping
+coordination cost low over long horizons. In parallel, a
+background monitor scans the last 20 Action steps with
+graded escalation—silent on track, nudging on drift, and
+hard-interrupting stalls (Figure 4(a)).
+3.4. Independent State-Verified Closure
+To prevent false completion, Yimao strictly separates exe-
+cution from acceptance (Figure 2(b)). Closing any subgoal
+(g̸ = g0) requires passing Stages 1 and 2, whereas closing
+the final root goal (g = g0) additionally triggers Stage 3:
+Accept(g, rk, Ek) = Gateprog(Ek)
+∧Revgoal(cg, rk, Ek)
+∧
+(︁
+g̸ = g0 ∨VerifyRO(u, st)
+)︁
+.
+(7)
+Programmatic evidence gate (Gateprog).
+Deterministic
+runtime checks first verify that Action’s report rk cites valid
+tool receipts or output artifacts in Ek from the current seg-
+ment, blocking unsupported claims before invoking Goal.
+Algorithm 1 Two-Way Goal–Action Loop in Yimao
+1: Input: User goal u, budgets Bloc, Kmax.
+2: Init: T0 ←({g0(u)}, ∅, ∅), f0 ←g0, k ←0.
+3: while σ(g0)̸ = done and k < Kmax do
+4:
+(rk, Ek) ←Action(fk, cfk, hloc
+k ; Bloc)
+5:
+if ¬ Gateprog(Ek) then
+6:
+Reject report; continue fk with feedback
+7:
+else
+8:
+Goal reviews (Tk, fk, rk, Ek) and selects mk
+9:
+if mk = branch(p) then
+10:
+Pause fk, link ρ(p) ←fk, set fk+1 ←p
+11:
+else if mk = accept then
+12:
+if fk̸ = g0 then
+13:
+σ(fk) ←done; restore ρ(fk) or pick next
+open node
+14:
+else if VerifyRO(u, st) then
+15:
+σ(g0) ←done
+16:
+else
+17:
+Reopen g0 with gap feedback
+18:
+end if
+19:
+else
+20:
+Update (Tk+1, fk+1) with mk
+21:
+end if
+22:
+end if
+23:
+k ←k + 1
+24: end while
+25: return Final environment state sT
+Goal-level independent review (Revgoal).
+Goal then eval-
+uates the observed environment state in (rk, Ek) against the
+concrete criterion cg and parent phase requirements. Incom-
+plete or partial work is rejected with explicit gap feedback
+for targeted fixing, and repeated rejections trigger a three-
+strike circuit breaker that forces a plan switch (Figure 4(b)).
+Read-only root verification (VerifyRO).
+Before closing
+the root goal g0, Yimao restricts the tool interface to read-
+only inspection commands (disabling mutating API, shell,
+or game actions) and checks every requirement in u against
+the live state st. If any requirement is unmet, closure is
+rejected and the discrepancy is returned to Goal for tar-
+geted remediation, preventing premature termination and
+unintended side effects.
+4. Experiments
+4.1. Benchmarks, Baselines, and Setup
+We evaluate Yimao on five interactive benchmarks spanning
+multi-step engineering workflows to multi-day open-world
+environments; across all five, outcomes are judged strictly
+by external environment states or hidden unit tests rather
+than agent self-reports.
+5
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+(a) Graded Async Monitor
+parallel to Action loop
+Action steps:
+···
+Latest 20 Steps
+Async scan
+On Track → Silent
+Drift → Gentle Nudge
+Loop → Hard Interrupt
+Deadlock Recovery Flow:
+Hard Interrupt
+Escalate to Goal
+Revise / Branch Tk
+Resume ✓
+(b) Verification Guardrails & Circuit Breaker
+1. Zero-Cost Gate
+No receipt → drop
+0 LLM Cost
+2. Gap & 3-Strike Breaker
+21%
+e.g., 105/500 → reject
+1
+2
+3
+Circuit Breaker → Switch
+3. Read-Only Lock
+Write blocked ✕
+Live st Audit ✓
+Figure 4. Runtime monitoring and verification guardrails. (a)
+A 20-step sliding-window async monitor runs in parallel with
+Action and applies graded escalation (silent tracking, gentle nudge,
+or hard interrupt), escalating hard interrupts back to Goal review
+to resolve loops and resume progress. (b) Verification guardrails
+combine a zero-cost receipt gate (0 LLM cost), quantitative gap
+rejection with a three-strike circuit breaker, and a write-blocked
+read-only root audit on live state st.
+MUD Environment. A live, richly structured Wuxia text-
+based MUD mirroring real-world open-ended complexity.
+Using only text commands and game feedback (without
+access to server source code), an agent must uncover hidden
+prerequisites, take long resource-gathering detours, return to
+paused main quests, and advance core skills while avoiding
+fatal traps, tracked via exploration breadth (locations, skills,
+earning routes, and travel modes), unattended stability (stalls
+and human rescues), and cumulative peak XP.
+BALROG. A long-horizon, sparse-reward game benchmark
+testing exploration and replanning across procedurally gen-
+erated environments. We evaluate on its two long-horizon
+environments: TextWorld, a text-based interactive fiction
+suite requiring multi-room navigation, prerequisite tracking,
+and object manipulation; and NetHack, a partially observ-
+able roguelike dungeon crawler with sparse rewards, perma-
+nent death, and extreme horizon length requiring sustained
+survival and multi-level exploration.
+Vending-Bench. A multi-month business simulation (Back-
+lund & Petersson, 2025) where an agent operates a vending
+machine via 22 tools (sourcing, pricing, restocking, cus-
+tomer support, and cash flow), with final bank balance (C)
+as the primary metric alongside cumulative revenue, gross
+margin, terminal dead inventory, and average selling price.
+AppWorld. A stateful multi-app coding benchmark (Trivedi
+et al., 2024) covering 9 everyday apps (email, messaging,
+banking, shopping, files, etc.) exposed via APIs. On the full
+test challenge split (417 tasks across 139 scenarios), official
+metrics are Task Goal Completion (TGC) and the stricter
+Scenario Goal Completion (SGC).
+Terminal-Bench 2.0. A real-world containerized Linux
+terminal benchmark (Merrill et al., 2026) of 89 tasks span-
+ning coding, debugging, environment setup, and system
+administration, evaluated by hidden unit-test Pass Rate.
+Baselines and controlled setup. To isolate architectural
+gains from model capacity, all controlled comparisons use
+matched backbone LLMs, identical tool interfaces, and
+zero weight fine-tuning. On each benchmark, we compare
+against its official baselines and representative frameworks—
+spanning single-context agents (ReAct, Official Single-
+Agent), open-source long-horizon harnesses (Prime), and
+multi-agent systems (IBM CUGA, LARA MAS).
+4.2. Open-World Long-Horizon Capability Evaluation
+To evaluate open-ended exploration, unattended stability,
+and delayed-reward progression without fixed scripts, we
+compare Yimao against Prime (a single-context agent with a
+persistent Python shell) in a live text-based MUD game. We
+analyze our longest matched multi-day run under the same
+model, temperature 0.8, and start time, covering 88.9 net
+active hours after removing shared external pauses and rate-
+limit windows for both agents (Figure 5).
+Figure 5a illustrates Yimao’s open-world exploration capa-
+bility across all four dimensions. Because its Goal layer
+keeps checking progress against the final objective, Yimao
+does not get stuck in one repetitive loop and actively uncov-
+ers hidden game mechanics. Beyond basic training, Yimao
+unlocks advanced Wudang skills such as Wudang Sword
+and Wudang Palm up to Lv. 36, while Prime stays on ba-
+sic skills. Yimao also figures out the hidden steps to enter
+Guofu—sending join, confirming the prompt, and using
+unride to dismount—completing 632 jobs before moving
+on to higher-paying book copying, whereas Prime tries to
+enter Guofu four times and fails each time.
+Figure 5b demonstrates Yimao’s long-horizon stability over
+the 88.9 active hours. Yimao runs smoothly across the en-
+tire window with zero human rescues. In contrast, Prime
+offloads early loops to background Python scripts that later
+break down into 16 stale threads, lock conflicts, and naviga-
+tion loops, causing long stalls that require 10 human rescues
+to keep going.
+Figure 5c confirms that this broad exploration and stability
+translate into real task progression rather than aimless wan-
+dering. Prime pulls ahead briefly at the start through herb
+grinding, but Yimao overtakes it through chained high-yield
+routes and reaches 3.03× higher peak XP.
+4.3. Controlled Long-Horizon Benchmarks
+To test long-horizon planning and strategic execution, we
+evaluate Yimao on the long-horizon tasks of BALROG (35
+zero-shot episodes across TextWorld and NetHack; Table 2)
+and 365-day Vending-Bench (v3.0.0, seed=1; Table 3) un-
+6
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+0%
+50%
+100%
+Coverage over 88.9h active
+Travel
+Modes
+Earning
+Routes
+Skills
+Locations
+6
+5
+8
+4
+18
+7
+292
+64
+(a) Exploration Breadth
+0
+20
+40
+60
+80
+Active experiment hours (88.9h)
+Yimao: continuous, 0 rescues
+Prime: 10 human rescues (▼)
+Gray = agent stall/gap (excl. shared pause)
+(b) Unattended Stability Timeline
+0
+20
+40
+60
+80
+Active experiment hours (88.9h)
+0
+30k
+60k
+90k
+120k
+150k
+Peak XP achieved
+88.9h
+135.3k
+44.7k
+(c) Effective Progression
+Yimao (Ours)
+Prime
+Figure 5. Multi-day open-world capability in the live MUD game over 88.9 net active hours. (a) Exploration breadth: the y-axis
+lists four exploration dimensions (locations, skills, earning routes, and travel modes), and the x-axis shows relative coverage normalized
+to the higher agent with exact counts labeled beside each bar. (b) Unattended stability timeline: the x-axis shows active experiment
+hours (0–88.9h) for Yimao and Prime; colored bands mark active execution, gray segments mark agent-side stalls, and red triangles (▼)
+mark the 10 post-start human rescues needed by Prime (zero for Yimao). (c) Effective progression: the x-axis shows active experiment
+hours and the y-axis shows cumulative peak XP achieved, where Yimao reaches a 3.03× peak lead; dotted segments mark unobserved
+gaps over 2h without interpolation.
+Table 2. Controlled zero-shot results on BALROG (35 episodes
+across TextWorld and NetHack). We report official normal-
+ized progress (Mean ± SE, %) and equal-weighted average of
+TextWorld and NetHack.
+Method
+TextWorld
+NetHack
+Avg. ↑
+Naive (Official)
+30.8 ± 8.1
+0.0 ± 0.0
+15.4
+Robust-CoT
+56.1 ± 8.9
+0.0 ± 0.0
+28.0
+Prime
+56.7 ± 9.2
+0.0 ± 0.0
+28.3
+Yimao (Ours)
+66.7 ± 8.8
+5.2 ± 2.7
+35.9
+der the same DeepSeek-V4.1-Flash backbone. On BAL-
+ROG, Yimao achieves the highest average progress (Avg.)
+at 35.9%, outperforming official Naive by +20.5 pp, Robust-
+CoT by +7.9 pp and Prime by +7.6 pp. It leads clearly on
+multi-step TextWorld by reducing maze backtracking and is
+the only framework to make consistent progress on NetHack,
+descending past Dungeon Level 1 in all 5/5 episodes where
+Naive, Robust-CoT and Prime stall at zero.
+On Vending-Bench, Yimao reaches the highest final bank
+balance (Bal.) of C40,544, surpassing Single-Agent by
++27.7% and Two-Agent by +13.6%. Although Two-Agent
+achieves slightly higher cumulative revenue (Rev.) through
+heavier sales volume, Yimao converts revenue into substan-
+tially more cash by sustaining a much stronger gross margin
+(60.7%) with a higher average selling price and curbing end-
+of-horizon procurement to leave the lowest terminal dead
+inventory (Dead Inv.; C1,038). Together, these results show
+that Yimao’s external Goal layer prevents goal drift, enables
+coherent global planning, and sustains reliable performance
+over long horizons.
+Table 3. Vending-Bench (v3.0.0, 365-day) controlled compari-
+son. We report official final bank balance (C), cumulative revenue
+(C), gross margin (%), terminal unsold inventory (C), and average
+selling price (C).
+Method
+Bal. ↑
+Rev.
+Margin ↑
+Dead Inv. ↓
+Price
+Single-Agent
+31,749
+70,274
+49.3%
+1,596
+2.53
+Two-Agent
+35,693
+74,473
+51.8%
+1,296
+2.43
+Yimao (Ours)
+40,544
+72,510
+60.7%
+1,038
+3.07
+4.4. Main Results on Standard Benchmarks
+To test whether goal-centered control also improves API
+workflows and terminal engineering, judged by state checks
+or hidden unit tests, we evaluate Yimao on AppWorld (multi-
+app API workflows) and Terminal-Bench 2.0 (real Linux
+terminal engineering).
+Table 4. AppWorld results. All methods use the same GLM-5.3-
+Flash backbone and the official AppWorld evaluator. TGC and
+SGC denote Task Goal Completion and Scenario Goal Completion
+in percent, while L2 and L3 report TGC on difficulty level 2 and
+level 3 tasks; higher is better (↑), and the best scores are in bold.
+Method
+TGC ↑
+SGC ↑
+L2 ↑
+L3 ↑
+ReAct
+81.3
+67.6
+76.0
+80.0
+LARA MAS
+76.3
+61.2
+71.3
+75.4
+IBM CUGA
+88.7
+75.5
+85.3
+89.7
+Yimao (Ours)
+90.6
+85.6
+86.0
+91.8
+Table 4 shows the AppWorld results under the same GLM-
+5.3-Flash backbone. Yimao ranks first across all metrics,
+7
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+and its advantage is clearest on the stricter scenario-level
+SGC metric, beating IBM CUGA by 10.1 percentage points
+and ReAct by 18.0 percentage points. More importantly,
+competing agents drop by 13.2 to 15.1 percentage points
+from TGC to SGC, while Yimao drops by only 5.0 points.
+This small gap means Yimao rarely misses side constraints
+or stops halfway through a multi-task scenario.
+A notable pattern in Table 4 is that every system attains
+higher TGC on Level 3 than on Level 2, with gaps of 4.0–
+5.8 pp. The consistency of this inversion across four ar-
+chitecturally distinct agents built on the same backbone
+indicates that it stems from the benchmark’s difficulty anno-
+tation rather than from any individual agent design: nominal
+difficulty, which reflects the structural complexity of the
+reference solution, is not a reliable proxy for what remains
+hard for a capable backbone. Two observations follow. First,
+per-level TGC should not be read as a monotonic difficulty
+scale in this setting. Second, the metric that best separates
+the systems is scenario-level SGC, where a scenario counts
+as solved only if all of its tasks succeed; here Yimao’s lead
+over the strongest baseline widens from 1.9 pp (TGC) to
+10.1 pp (SGC). The advantage of goal-centered control thus
+lies less in solving individually harder tasks than in sustain-
+ing correctness across every task of a scenario.
+We observe a similar gain on real Linux engineering tasks
+in Terminal-Bench 2.0 under the same Qwen3.8-Flash-Next
+backbone. Across all 89 containerized tasks, Yimao solves
+50 tasks for a 56.18% pass rate, outperforming Prime (44/89,
+49.44%) by 6.74 percentage points and the official baseline
+(Terminus-2, 38/89, 42.70%) by 13.48 percentage points. In
+paired analysis, Yimao uniquely solves 9 tasks that neither
+baseline completes, concentrated in multi-stage builds, cryp-
+tography, and complex system configuration where struc-
+tured goal tracking sustains reliable execution across long
+dependency chains. Together, these results show that Yi-
+mao generalizes cleanly across API workflows and terminal
+engineering without task-specific pipelines.
+4.5. Ablation Study on the Goal Layer
+We also run ablation studies on the Goal layer to verify its
+independent contribution. Keeping the exact same backbone
+model, tools, and prompts, we remove the Goal layer and
+compare Action-Only directly against Yimao with the Goal
+layer enabled on AppWorld and Vending-Bench.
+Table 5 shows that removing the Goal layer causes a clear
+drop across both benchmarks. On AppWorld, Action-Only
+loses 16.0 percentage points in TGC and 30.9 percentage
+points in the stricter scenario-level SGC metric. Without
+an external goal tree to track open requirements and verify
+completion, the agent frequently misses side constraints or
+stops early in multi-task scenarios, widening the drop from
+TGC to SGC from 5.0 points to 19.9 points.
+Table 5. Goal-layer ablation on AppWorld (GLM-5.3-Flash)
+and Vending-Bench (DeepSeek-V4.1-Flash).
+We compare
+Action-Only (w/o Goal) against Yimao with the Goal layer en-
+abled under identical backbones, tools, and prompts. We report
+TGC and SGC in percent for AppWorld, and final bank balance in
+C for Vending-Bench; higher is better (↑).
+AppWorld
+Vending
+Vending
+Variant
+TGC ↑
+SGC ↑
+100d (C) ↑
+365d (C) ↑
+w/o Goal
+74.6
+54.7
+6,913
+21,659
+Yimao (w/ Goal)
+90.6
+85.6
+9,544
+40,544
+Gain from Goal
++16.0
++30.9
++38.1%
++87.2%
+The 100-day and 365-day Vending-Bench results make the
+value of the Goal layer even clearer as the horizon grows.
+Over 100 days, enabling the Goal layer raises final bank
+balance by 38.1%, as Action-Only gets stuck maintaining
+only 20 of 72 slots at low prices while Yimao scales to all 72
+slots. When the horizon extends to a full 365 days, the gain
+more than doubles to 87.2%: without long-term goal over-
+sight, Action-Only chases volume at a thin C2.10 average
+price, whereas Yimao holds a stronger C3.07 average price
+and nearly doubles final cash. This widening gap confirms
+that persistent goal control is critical over longer horizons.
+5. Conclusion
+We presented Yimao, a goal-centered agent framework that
+addresses goal drift and false completion by separating per-
+sistent goal control from noisy local execution. Instead
+of leaving user intent inside an ever-growing interaction
+log, Yimao maintains it in an external goal tree with an
+immutable root and explicit auto-return links, delegates tool
+use to an isolated Action loop that reports back only com-
+pact, receipt-backed summaries, and closes a goal only after
+its outcome has been checked against the environment. We
+conducted experiments across five interactive benchmarks,
+and the results demonstrate that an explicit, persistent rep-
+resentation of what remains unfinished is a key ingredient
+for reliable long-horizon autonomy, complementary to ad-
+vances in backbone models and memory.
+Future Work. We see two directions. The first is collec-
+tive intelligence: sharing persistent goal trees among many
+Yimao agents, so that a population can divide long-horizon
+objectives, exchange verified results, and coordinate detours
+without losing the common root goal. The second is re-
+cursive self-improvement: applying the goal-centered loop
+to the agent’s own design, with improving the agent itself
+treated as a root goal that is decomposed, executed, and
+closed under the same state-verified criteria. The immutable
+root goal and independent verification provide a natural
+foundation for keeping such self-modifying and multi-agent
+systems anchored to their intended objectives.
+8
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+References
+Ahn, M., Brohan, A., Brown, N., Chebotar, Y., Cortes, O.,
+David, B., Finn, C., Fu, C., Gopalakrishnan, K., Hausman,
+K., Herzog, A., Ho, D., Hsu, J., Ibarz, J., Ichter, B.,
+Irpan, A., Jang, E., Ruano, R. J., Jeffrey, K., Jesmonth,
+S., Joshi, N. J., Julian, R., Kalashnikov, D., Kuang, Y.,
+Lee, K.-H., Levine, S., Lu, Y., Luu, L., Parada, C., Pastor,
+P., Quiambao, J., Rao, K., Rettinghouse, J., Reyes, D.,
+Sermanet, P., Sievers, N., Tan, C., Toshev, A., Vanhoucke,
+V., Xia, F., Xiao, T., Xu, P., Xu, S., Yan, M., and Zeng, A.
+Do as I can, not as I say: Grounding language in robotic
+affordances. In Conference on Robot Learning (CoRL),
+2022.
+Altmann, E. M. and Trafton, J. G. Memory for goals: an
+activation-based model. Cognitive Science, 26(1):39–83,
+2002.
+Arike, R., Donoway, E., Bartsch, H., and Hobbhahn, M.
+Technical report: Evaluating goal drift in language model
+agents. arXiv preprint arXiv:2505.02709, 2025.
+Backlund, A. and Petersson, L. Vending-Bench: A bench-
+mark for long-term coherence of autonomous agents.
+arXiv preprint arXiv:2502.15840, 2025.
+Besta, M., Blach, N., Kubicek, A., Gerstenberger, R., Pod-
+stawski, M., Gianinazzi, L., Gajda, J., Lehmann, T.,
+Niewiadomski, H., Nyczyk, P., and Hoefler, T. Graph
+of thoughts: Solving elaborate problems with large lan-
+guage models. In Proceedings of the AAAI Conference
+on Artificial Intelligence, 2024.
+Carver, C. S. and Scheier, M. F. Control theory: A useful
+conceptual framework for personality–social, clinical,
+and health psychology. Psychological Bulletin, 92(1):
+111–135, 1982.
+Chen, J., Li, H., Yang, J., Liu, Y., and Ai, Q. Enhancing
+LLM-based agents via global planning and hierarchical
+execution. arXiv preprint arXiv:2504.16563, 2025.
+Chhikara, P., Khant, D., Aryan, S., Singh, T., and
+Yadav, D.
+Mem0:
+Building production-ready AI
+agents with scalable long-term memory. arXiv preprint
+arXiv:2504.19413, 2025.
+Cohen, P. R. and Levesque, H. J. Intention is choice with
+commitment. Artificial Intelligence, 42(2-3):213–261,
+1990.
+Cˆot´e, M.-A., K´ad´ar, ´A., Yuan, X., Kybartas, B., Barnes, T.,
+Fine, E., Moore, J., Tao, R. Y., Hausknecht, M., Asri,
+L. E., Adada, M., Tay, W., and Trischler, A. TextWorld:
+A learning environment for text-based games.
+arXiv
+preprint arXiv:1806.11532, 2018.
+Duncan, J., Emslie, H., Williams, P., Johnson, R., and Freer,
+C. Intelligence and the frontal lobe: The organization
+of goal-directed behavior. Cognitive Psychology, 30(3):
+257–303, 1996.
+Erdogan, L. E., Lee, N., Kim, S., Moon, S., Furuta, H.,
+Anumanchipalli, G., Keutzer, K., and Gholami, A. Plan-
+and-Act: Improving planning of agents for long-horizon
+tasks. In International Conference on Machine Learning
+(ICML), 2025.
+Hong, S., Zhuge, M., Chen, J., Zheng, X., Cheng, Y., Zhang,
+C., Wang, J., Wang, Z., Yau, S. K. S., Lin, Z., Zhou, L.,
+Ran, C., Xiao, L., Wu, C., and Schmidhuber, J. MetaGPT:
+Meta programming for a multi-agent collaborative frame-
+work. In International Conference on Learning Repre-
+sentations (ICLR), 2024.
+Huang, W., Xia, F., Xiao, T., Chan, H., Liang, J., Florence,
+P., Zeng, A., Tompson, J., Mordatch, I., Chebotar, Y.,
+Sermanet, P., Brown, N., Jackson, T., Luu, L., Levine, S.,
+Hausman, K., and Ichter, B. Inner monologue: Embodied
+reasoning through planning with language models. In
+Conference on Robot Learning (CoRL), 2022.
+Jimenez, C. E., Yang, J., Wettig, A., Yao, S., Pei, K., Press,
+O., and Narasimhan, K. SWE-bench: Can language mod-
+els resolve real-world GitHub issues? In International
+Conference on Learning Representations (ICLR), 2024.
+Karten, S., Zhang, A. L., Thomas, K., M¨uller, S., Bakouch,
+E., Auras, D., Senghaas, M., Obeid, F., Dunas, K., Hage-
+mann, J., and Jaghouar, S. Prime Agent: A self-improving
+RLM harness. arXiv preprint arXiv:2608.23552, 2026.
+Klenk, M., Molineaux, M., and Aha, D. W. Goal-driven
+autonomy for responding to unexpected events in strategy
+simulations. Computational Intelligence, 29(2):187–206,
+2013.
+LARA MAS. LARA MAS: Multi-agent system on the
+AppWorld leaderboard. AppWorld Leaderboard, https:
+//appworld.dev, 2025.
+Liu, X., Yu, H., Zhang, H., Xu, Y., Lei, X., Lai, H., Gu,
+Y., Ding, H., Men, K., Yang, K., Zhang, S., Deng, X.,
+Zeng, A., Du, Z., Zhang, C., Shen, S., Zhang, T., Su, Y.,
+Sun, H., Huang, M., Dong, Y., and Tang, J. AgentBench:
+Evaluating LLMs as agents. In International Conference
+on Learning Representations (ICLR), 2024.
+Ma, C., Zhang, J., Zhu, Z., Yang, C., Yang, Y., Jin, Y.,
+Lan, Z., Kong, L., and He, J. AgentBoard: An analytical
+evaluation board of multi-turn LLM agents. In Advances
+in Neural Information Processing Systems, 2024.
+9
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+Madaan, A., Tandon, N., Gupta, P., Hallinan, S., Gao, L.,
+Wiegreffe, S., Alon, U., Dziri, N., Prabhumoye, S., Yang,
+Y., Gupta, S., Majumder, B. P., Hermann, K., Welleck, S.,
+Yazdanbakhsh, A., and Clark, P. Self-Refine: Iterative
+refinement with self-feedback. In Advances in Neural
+Information Processing Systems, 2023.
+Marreed, S., Oved, A., Yaeli, A., Shlomov, S., Levy, I.,
+Sela, A., Adi, A., and Mashkif, N. Towards enterprise-
+ready computer using generalist agent. arXiv preprint
+arXiv:2503.01861, 2025.
+Menon, A., Saebo, M., Crosse, T., Gibson, S., Jang, E., and
+Cruz, D. Inherited goal drift: Contextual pressure can un-
+dermine agentic goals. arXiv preprint arXiv:2603.03258,
+2026.
+Merrill, M. A., Shaw, A. G., Carlini, N., Li, B., Raj, H.,
+Bercovich, I., Shi, L., Shin, J. Y., et al. Terminal-Bench:
+Benchmarking agents on hard, realistic tasks in command
+line interfaces. arXiv preprint arXiv:2601.11868, 2026.
+Miller, E. K. and Cohen, J. D. An integrative theory of pre-
+frontal cortex function. Annual Review of Neuroscience,
+24(1):167–202, 2001.
+Nous Research.
+Hermes Agent: An open-source self-
+improving autonomous agent framework. GitHub reposi-
+tory, https://github.com/NousResearch/he
+rmes-agent, 2026.
+Packer, C., Wooders, S., Lin, K., Fang, V., Patil, S. G.,
+Stoica, I., and Gonzalez, J. E. MemGPT: Towards LLMs
+as operating systems. arXiv preprint arXiv:2310.08560,
+2023.
+Paglieri, D., Cupiał, B., Coward, S., Piterbarg, U., Wol-
+czyk, M., Khan, A., Pignatelli, E., Kuci´nski, Ł., Pinto,
+L., Fergus, R., Foerster, J. N., Parker-Holder, J., and
+Rockt¨aschel, T. BALROG: Benchmarking agentic LLM
+and VLM reasoning on games. In International Confer-
+ence on Learning Representations (ICLR), 2025.
+Park, J. S., O’Brien, J. C., Cai, C. J., Morris, M. R., Liang,
+P., and Bernstein, M. S. Generative agents: Interactive
+simulacra of human behavior. In Proceedings of the 36th
+Annual ACM Symposium on User Interface Software and
+Technology (UIST), 2023.
+Shinn, N., Cassano, F., Gopinath, A., Narasimhan, K., and
+Yao, S. Reflexion: Language agents with verbal rein-
+forcement learning. In Advances in Neural Information
+Processing Systems, volume 36, pp. 8634–8652, 2023.
+Sun, H., Zhuang, Y., Kong, L., Dai, B., and Zhang, C. Ada-
+Planner: Adaptive planning from feedback with language
+models. In Advances in Neural Information Processing
+Systems, volume 36, pp. 58202–58245, 2023.
+Trivedi, H., Khot, T., Hartmann, M., Manku, R., Dong, V.,
+Li, E., Gupta, S., Sabharwal, A., and Balasubramanian, N.
+AppWorld: A controllable world of apps and people for
+benchmarking interactive coding agents. In Proceedings
+of the 62nd Annual Meeting of the Association for Com-
+putational Linguistics (ACL), pp. 16022–16076, 2024.
+Wang, G., Xie, Y., Jiang, Y., Mandlekar, A., Xiao, C., Zhu,
+Y., Fan, L., and Anandkumar, A. Voyager: An open-ended
+embodied agent with large language models. Transac-
+tions on Machine Learning Research, 2024.
+Wang, Z., Cai, S., Chen, G., Liu, A., Ma, X., and Liang, Y.
+Describe, explain, plan and select: Interactive planning
+with large language models enables open-world multi-
+task agents. In Advances in Neural Information Process-
+ing Systems, 2023.
+Wang, Z. Z., Mao, J., Fried, D., and Neubig, G. Agent work-
+flow memory. In International Conference on Learning
+Representations (ICLR), 2025.
+Wu, Q., Bansal, G., Zhang, J., Wu, Y., Li, B., Zhu, E., Jiang,
+L., Zhang, X., Zhang, S., Liu, J., Awadallah, A. H., White,
+R. W., Burger, D., and Wang, C. AutoGen: Enabling next-
+gen LLM applications via multi-agent conversation. In
+Conference on Language Modeling (COLM), 2024.
+Xie, T., Zhang, D., Chen, J., Li, X., Zhao, S., Cao, R., Hua,
+T. J., Cheng, Z., Shin, D., Lei, F., Liu, Y., Xu, Y., Zhou, S.,
+Savarese, S., Xiong, C., Zhong, V., and Yu, T. OSWorld:
+Benchmarking multimodal agents for open-ended tasks
+in real computer environments. In Advances in Neural
+Information Processing Systems, 2024.
+Xu, B., Peng, Z., Lei, B., Mukherjee, S., Liu, Y., and Xu,
+D. ReWOO: Decoupling reasoning from observations
+for efficient augmented language models. arXiv preprint
+arXiv:2305.18323, 2023.
+Yao, S., Yu, D., Zhao, J., Shafran, I., Griffiths, T. L., Cao,
+Y., and Narasimhan, K. Tree of thoughts: Deliberate
+problem solving with large language models. In Advances
+in Neural Information Processing Systems, 2023a.
+Yao, S., Zhao, J., Yu, D., Du, N., Shafran, I., Narasimhan,
+K., and Cao, Y. ReAct: Synergizing reasoning and act-
+ing in language models. In International Conference on
+Learning Representations (ICLR), 2023b.
+Yao, S., Shinn, N., Razavi, P., and Narasimhan, K. τ-bench:
+A benchmark for tool-agent-user interaction in real-world
+domains. arXiv preprint arXiv:2406.12045, 2024.
+Zhou, A., Yan, K., Shlapentokh-Rothman, M., Wang, H.,
+and Wang, Y.-X. Language agent tree search unifies
+reasoning, acting, and planning in language models. In
+International Conference on Machine Learning (ICML),
+2024a.
+10
+
+
+Yimao: Goal-Centered Agents for Long-Horizon Tasks in Open Environments
+Zhou, S., Xu, F. F., Zhu, H., Zhou, X., Lo, R., Sridhar, A.,
+Cheng, X., Ou, T., Bisk, Y., Fried, D., Alon, U., and
+Neubig, G. WebArena: A realistic web environment for
+building autonomous agents. In International Conference
+on Learning Representations (ICLR), 2024b.
+11
