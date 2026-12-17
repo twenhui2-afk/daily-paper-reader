@@ -1,0 +1,2056 @@
+Lodger: Cutting the Memory Management Overhead of Shared Virtual Addressing
+Peizhe Liu
+The University of Texas at Austin
+Jovan Stojkovic
+The University of Texas at Austin
+Abstract
+With Shared Virtual Addressing (SVA), which is becoming
+the standard for accelerators and GPUs, a process binds its ad-
+dress space to a device, and the device then uses the process’s
+page table. However, we observe that SVA imposes large
+memory-management overheads with a single root cause: the
+host cannot see which pages a device uses. Thus, (i) every
+mapping change waits for a device invalidation, even for pages
+that the device never used, and (ii) page aging can swap out
+pages that the device is using. We present Lodger, a memory-
+management design for SVA, which gives the host a record of
+the pages that the device uses, so that only these pages incur in-
+validations, and page aging counts them as used. The IOMMU
+keeps the record as a bit for each page-table entry that it walks
+for the device. The challenge is that this bit must be set only
+for device translations, and cleared once the device holds no
+translation via the entry. Lodger-SW reuses the extended-
+accessed bit of Intel IOMMUs in software, and clears it on
+aging and along existing invalidations. Lodger-HW adds a
+hardware presence bit that any IOMMU sets when it hands
+out a translation, and clears once the translation is invalidated.
+On average, Lodger-SW outperforms Linux by 14.5% on an
+Intel server, and Lodger-HW outperforms Linux by 13.4% in
+emulation on an NVIDIA GH200.
+1
+Introduction
+Shared Virtual Addressing (SVA) is becoming the standard
+way for devices to access memory. With SVA, a process binds
+its address space to a device, and the device then accesses
+memory through the process’s page table, without pinned
+buffers or a separate I/O page table [78]. The I/O mem-
+ory management units (IOMMUs) of Intel [31], AMD [6],
+Arm [14], and RISC-V [75] all support SVA, and devices
+such as Intel’s Data Streaming Accelerator (DSA) [27] and
+the GPU of the NVIDIA GH200 [21] use it.
+Unfortunately, sharing the page table with a device has a
+cost. The IOMMU walks the page table for the device, and
+the device caches each translation in its own TLB. When
+the host changes the mapping of a page, it must send the
+device an invalidation to drop the old translation, and wait
+for its acknowledgment. Moreover, before the host reclaims
+memory, page aging must identify the cold pages [55], and it
+must account for the pages that the device uses. We call these
+two tasks device maintenance.
+Our analysis shows that the overheads of device mainte-
+nance stem from a single problem: the host cannot see which
+pages the device uses. The host can neither read the device
+TLB nor learn its contents from the IOMMU. Linux knows
+only whether a process is bound, so it treats binding as use,
+i.e., it assumes that the device may use any page of a bound
+process. This problem manifests in two ways.
+First, pages that the device has never used incur invalida-
+tions. For example, Redis servers that load Intel’s DSA Trans-
+parent Offload (DTO) library [28] are bound to DSA, so every
+copy-on-write and madvise waits for DSA to acknowledge
+an invalidation. As a result, on 32 cores, Redis runs at 67.9%
+of its unbound throughput during snapshots. Even with the
+device idle, binding slows page operations to as little as 18.0%
+of their unbound performance on an Intel server (mprotect)
+and 13.6% on an NVIDIA GH200 (mremap). Moreover, this
+cost grows with the number of bound processes, because they
+share the invalidation queues of the IOMMU. As Figure 1
+shows, the machine frees memory no faster beyond 8 bound
+processes, and 32 bound processes on the Intel server free
+memory at 4.4% of the unbound rate.
+Second, page aging cannot see the device. A device that
+hits in its TLB sets no accessed bit, so the pages that it is
+using appear cold, and Linux swaps them out. On the Intel
+server, a device that keeps using 4 GB of memory under a
+memory limit faults 4.5K times per second on swapped-out
+pages. Further, aging visits every page of a bound process
+for the IOMMU driver, although the driver keeps no record
+of device accesses. One aging pass over 64 GB takes 0.71 s
+instead of 0.37 s, and still 0.70 s after the process unbinds,
+because aging continues these visits until the process exits.
+To address this problem, we present Lodger, a memory-
+management design that gives the host a record of the pages
+1
+arXiv:2612.14113v1  [cs.OS]  9 Dec 2026
+
+
+that the device uses, and makes memory management fol-
+low this record. The host skips the invalidation for any page
+outside the record, and aging counts the pages in the record
+as used, without visiting pages for the IOMMU driver. The
+IOMMU can keep this record, because it walks the page table
+for every translation that the device holds, and can set a bit
+for each entry that it walks. However, this bit must satisfy two
+requirements. It must be device-only, i.e., set only by transla-
+tions for the device, and clearable, i.e., possible to clear once
+the device holds no translation through the entry.
+Lodger-SW meets both requirements on existing Intel hard-
+ware by modifying only the Linux kernel. Its record is the
+extended-accessed (EA) bit, which the Intel IOMMU can set
+in each entry that it walks for a device, and which the CPU
+never sets [31]. The challenge is to make this bit clearable,
+because the IOMMU never clears it, and each clear by soft-
+ware requires an invalidation. Hence, Lodger-SW clears EA
+bits only during aging and wherever the host already sends
+an invalidation, such as at fork.
+However, only the Intel IOMMU provides the EA bit, and
+only software can clear it. Lodger-HW is a hardware extension
+that removes both limitations. It adds a presence bit for each
+page-table entry, stored in a record page beside page-table
+pages. An IOMMU sets the presence bit before it hands out a
+translation, and clears the bit on its own once an invalidation
+of the translation completes. We model-check both designs
+in TLA+ and find no state in which an IOMMU or a device
+retains an old translation after a mapping change completes.
+We evaluate Lodger-SW on an Intel Xeon server with DSA
+and IAA accelerators [29], and Lodger-HW by emulation
+on an NVIDIA GH200. Lodger is very effective. On Intel,
+the geometric mean of 26 page operations rises from 48.9%
+of unbound Linux to 98.7% under Lodger-SW. Across nine
+applications, Lodger-SW outperforms Linux by 14.5% on
+average. On the GH200, the same 26 operations rise from
+52.2% of unbound performance under Linux to 94.8% under
+Lodger-HW. Across eight applications, Lodger-HW outper-
+forms Linux by 13.4% on average.
+This paper makes the following contributions:
+• A characterization of the memory-management cost of SVA
+on Intel and NVIDIA platforms, tracing the cost to a single
+problem: the host cannot see which pages a device uses.
+• Lodger-SW, a kernel-only design that uses the EA bit of
+the Intel IOMMU as a record of device use, with the first
+page aging designed for SVA.
+• Lodger-HW, a presence bit that any IOMMU sets and clears
+on its own, evaluated by emulation on an NVIDIA GH200.
+2
+The Cost of Treating Binding as Use
+This section describes how SVA shares the page table with a
+device, and then shows that the memory-management over-
+heads of SVA stem from a single problem, which no IOMMU
+solves today, and that this problem manifests across platforms.
+1
+2
+4
+8
+16
+32
+Processes
+100K
+1M
+10M
+Total madvise Rate
+(ops/s, log scale)
+Intel
+1
+2
+4
+8
+16
+32
+Processes
+GH200
+Linux
+Linux (Unbound)
+Figure 1: Total madvise rate of 1 to 32 processes. Beyond 8
+bound processes, the machine frees memory no faster.
+1. How SVA Shares the Page Table with a Device. A pro-
+cess binds a device when it opens the device or creates a
+context on it, usually via a vendor library. The IOMMU driver
+then assigns the address space of the process a process ad-
+dress space ID (PASID), and passes the root of its page table
+to the IOMMU, which from then on translates the requests
+of the device via this page table [6,14,31,75,78]. The pro-
+cess stays bound until it unbinds (e.g., by closing the device)
+or exits. As Figure 2 shows, on a miss in its TLB, the de-
+vice requests the translation from the IOMMU via Address
+Translation Services (ATS) [62]. The IOMMU walks the page
+table, sets the accessed bit of the leaf entry, which marks the
+page as recently used and which the CPU also sets, caches
+the translation in its I/O TLB (IOTLB), and returns it to the
+device.
+Because the device caches translations, every mapping
+change must invalidate them. The host first clears the page-
+table entries ( 1⃝), and then performs a TLB shootdown [17]
+and notifies the IOMMU driver. The driver queues invali-
+dations for the IOTLB and the device TLB at the IOMMU,
+followed by a wait command ( 2⃝). The device acknowledges
+each invalidation after it drops the old translation ( 3⃝). An in-
+validation completes when its wait command completes. Only
+then does the host finish the change ( 4⃝); otherwise, the de-
+vice could write to a freed page. Invalidations are needed for
+munmap, madvise, mremap, mprotect, fork, copy-on-write
+(COW), page migration, and reclaim. Moreover, freeing a
+page-table page invalidates the upper-level entry that points
+to it, and fork invalidates the entire address space.
+MMU
+Notifier
+IOMMU
+Driver
+Memory Manager
+Invalidation Queue
+IOTLB
+Page Walker
+Device TLB
+Engines
+Host
+IOMMU
+Device
+Page Table
+1
+2
+4
+3
+ATS
+Figure 2: Structure of Shared Virtual Addressing (SVA).
+2. Root Cause: Binding as Use. When the host changes the
+mapping of a page, it needs to know whether the device holds
+a translation for the page. However, the translation resides
+in the device TLB, which the host cannot read. None of the
+Intel [31], AMD [6], Arm [14], and RISC-V IOMMUs [75]
+lets the host query which translations a device holds, or learn
+2
+
+
+when the device drops one. The only sign of use that Linux
+reads from the page table, the accessed bit, cannot tell the
+host either, for two reasons. First, the CPU also sets the bit, so
+a set bit does not mean that the device used the page. Second,
+the IOMMU sets the bit only when it walks the page table,
+i.e., when the device obtains the translation. Afterward, the
+device uses its cached translation without setting the bit, so a
+clear bit does not mean that the device stopped using the page.
+Hence, Linux knows only whether a process is bound, and
+treats binding as use. It sends the device an invalidation for
+every mapping change in a bound process, and during aging,
+it visits every page of the process for the IOMMU driver.
+Bindings are broad and long-lived, while device use is sparse.
+Applications rarely program a device directly. Instead, they
+call vendor libraries, which bind the process when they are
+loaded or initialized. For example, Intel’s DSA Transparent
+Offload (DTO) library [28] intercepts standard memory func-
+tions, e.g., memcpy, and offloads them to DSA. DTO binds the
+process as soon as it is loaded, whether or not the process ever
+calls memcpy, and binds again in every child that the process
+forks. Intel’s Query Processing Library (QPL) [30] offloads
+compression and analytics operations, such as scans and fil-
+ters, to IAA. QPL binds the process when the application
+initializes its first job, before it submits any work. Similarly,
+on the GH200, a process binds the GPU as soon as it creates
+a GPU context [58]. Once bound, a process stays bound: no
+library unbinds while the device is idle, and the kernel has
+no mechanism to do so. Hence, a binding covers the entire
+address space, from initialization until the process exits.
+In contrast, device use is sparse. A device uses only the
+buffers that the process passes to it, and libraries often pass
+even fewer. For example, DTO offloads only the copies above
+a size threshold, and leaves smaller copies to the CPU [28].
+Thus, by treating binding as use, Linux assumes that the de-
+vice uses the entire address space for the entire lifetime of the
+process, although the device uses only a few buffers at a time.
+3. Invalidations for Pages the Device Never Used. The
+first manifestation of binding as use is that every mapping
+change in a bound process waits for a device invalidation,
+even for pages that the device has never used. To isolate
+this cost, we run each page operation in two configurations.
+In Linux, the process binds the device but submits no work
+to it, so the device holds no translation for any page of the
+process. In Linux (Unbound), the same process runs without
+the binding. Hence, the two configurations differ by the cost
+of invalidations that the device does not need. We measure an
+Intel server with DSA and an NVIDIA GH200 (§ 5.1 and 6.1).
+Every mapping change pays for an invalidation. Applications
+change mappings frequently. For example, memory allocators
+return freed memory to the kernel with munmap and madvise,
+runtimes change page permissions with mprotect, and large
+buffers grow or move with mremap. In a bound process, each
+of these calls ends with an invalidation and a wait for the
+device’s acknowledgment. Thus, unmapping a one-page file
+mapping takes 2.75 µs instead of 0.60 µs, i.e., the unneces-
+sary invalidation takes more than three times as long as the
+unmap itself. Across our 24 page operations with the device
+idle, mprotect suffers the most on the Intel server, dropping
+to 18.0% of its performance under Linux (Unbound), and
+mremap suffers the most on the GH200, dropping to 13.6%.
+Applications cannot avoid this cost by making fewer calls,
+because the kernel also changes mappings on its own, e.g., for
+copy-on-write after fork, page migration, and reclaim. More-
+over, the cost increases when the device is busy with other
+work. On the Intel server, a madvise that frees anonymous
+memory reaches 35.4% of its unbound performance when the
+device is idle, and only 25.3% when the device concurrently
+works on a buffer that the madvise does not touch.
+The cost grows with the number of bound processes. Processes
+that share no memory should scale with the number of cores.
+Figure 1 tests this: 1 to 32 processes repeatedly free their own
+anonymous memory with madvise, and we report the total
+rate across the machine. Without the binding, the rate grows
+25.98× from 1 to 32 processes on the Intel server and 14.41×
+on the GH200. With the binding, the rate stops growing at 8
+processes on both platforms, and at 32 processes reaches only
+4.4% and 12.3% of the unbound rate, respectively. The reason
+is that all bound processes share the invalidation queues of
+the IOMMU. A wait command completes only after every
+invalidation ahead of it, so each process also waits for the
+invalidations of the others. Hence, a shared hardware queue
+serializes processes that share no memory and whose pages
+the device never used, and adding cores adds no throughput.
+Impact on applications. We take Redis as an example. To
+save a snapshot, Redis forks a child that writes the dataset
+to disk, while the parent continues to serve reads and writes.
+Each write to a page that the parent still shares with the child
+triggers a copy-on-write, which changes a mapping, and the
+child calls madvise to free values that it has written. Redis
+spends CPU cycles copying large values in memory, and DTO
+offloads these copies to DSA without any change to Redis.
+However, once Redis loads DTO, it is bound to DSA, so every
+copy-on-write and madvise waits for DSA to acknowledge an
+invalidation, although DSA touches only the buffers of large
+copies. As a result, with 32 cores, we measure that Redis runs
+at 67.9% of its unbound throughput during snapshots.
+4. Page Aging is Blind to the Device. The second manifes-
+tation of binding as use is in page aging. When memory runs
+short, Linux reclaims pages, and aging decides which ones.
+Aging reads and clears the accessed bits of page-table entries
+in passes, and treats a page whose accessed bit was set since
+its previous pass as used, and any other page as cold. Hence,
+aging chooses well only if it sees the accesses to each page.
+Pages that the device is using appear cold. The IOMMU sets
+the accessed bit only when the device obtains a translation,
+and the device then uses its cached translation without re-
+setting the bit. Hence, once aging clears the bit, a page that
+the device keeps using looks cold, and reclaim can swap it out.
+3
+
+
+The device then faults on these pages, and each fault stalls
+the device until the host brings the page in. To measure this
+effect, we run a process with two working sets of 4 GB each,
+under a memory limit that cannot hold both. The CPU writes
+the first working set once and never accesses it again, and the
+device then uses it repeatedly. Meanwhile, the CPU writes the
+second working set, which fills memory and forces Linux to
+reclaim pages. Thus, only the device keeps the first working
+set in use, and aging should keep it in memory. However, the
+device faults on swapped-out pages 4.5K times per second on
+the Intel server and 9.9K times per second on the GH200.
+Aging visits every page for the IOMMU driver, even after
+unbinding. For a bound process, aging also performs extra,
+but unnecessary, work. KVM maps the memory of a virtual
+machine via its own page table [35], so it subscribes to the
+MMU notifier of the process [34], i.e., the kernel interface that
+reports page-table changes. Aging asks each subscriber, page
+by page, whether it accessed the page. The IOMMU driver
+also subscribes, but only to learn when to send invalidations.
+Aging cannot tell the two apart, so it visits every mapped
+page for the driver, which keeps no record of device accesses.
+Hence, one pass over 64 GB takes 0.71 s instead of 0.37 s on
+the Intel server, and 66 ms instead of 34 ms on the GH200.
+Aging keeps these visits until the process exits, so after un-
+binding, a pass still takes 0.70 s and 67 ms, respectively.
+5. Summary. The overheads of SVA share a single root cause:
+the host cannot see which pages a device uses, so Linux treats
+binding as use. Thus, (i) bound processes pay for invalidations
+of pages that the device never used, at a cost that grows with
+the number of bound processes, and (ii) page aging both swaps
+out pages that the device is using and wastes work on every
+page. To our knowledge, we are the first to observe these costs,
+and simple fixes do not remove them. Unbinding a device
+when it is idle does not help while it is in use, the accessed
+bit cannot distinguish the device from the CPU, and returning
+to pinned buffers and separate I/O page tables gives up the
+benefits of SVA. Instead, the host must learn which pages
+the device uses, which is challenging. Only the IOMMU
+can record device use, and the record must be device-only,
+clearable although each safe clear requires an invalidation,
+and safe to consult concurrently with mapping changes, as a
+missed entry lets the device write to a freed page.
+3
+Lodger: Device-Aware Memory Manage-
+ment for SVA
+We use the insights from § 2 to propose Lodger, which gives
+the host a record of the pages that the device uses, and makes
+memory management follow this record in both tasks of de-
+vice maintenance. When the host changes a mapping, it sends
+an invalidation only if the record contains the page. When the
+host ages pages, it counts a page in the record as used, and
+does not visit pages for the IOMMU driver. Hence, a page
+that the device has never used incurs no device maintenance,
+like a page of an unbound process.
+The record must capture every translation that the device
+obtains. The host cannot read the device TLB or observe the
+device getting a translation. The IOMMU walks the page table
+for every such translation. Hence, Lodger lets the IOMMU
+keep the record: as the IOMMU walks the page table for the
+device, it sets a bit for each entry that it walks. If the bit of an
+entry is clear, the device holds no translation via the entry, and
+the host can change the entry without notifying the device.
+Building the record on such a bit raises three challenges.
+C1: The bit must be device-only. Only translations for the
+device may set the bit. The accessed bit fails this requirement,
+because the CPU also sets it.
+C2: The bit must be clearable at low cost. Without clearing,
+pages that the device stopped using would count as used, and
+incur invalidations, forever. However, the device does not
+report when it drops a translation, so the host can clear a bit
+safely only together with an invalidation, which is the cost
+that Lodger aims to remove.
+C3: Skipping must be safe under concurrency. The IOMMU
+sets bits concurrently with the host. If the host reads a clear
+bit for an entry through which the IOMMU is handing out a
+translation, it skips a necessary invalidation, and the device
+can write to a freed page.
+Two Variants. Lodger needs a device-only bit that the
+IOMMU sets as it walks the page table. Whether such a
+bit exists depends on the IOMMU. Hence, Lodger comes in
+two variants. Both variants keep the same record and follow
+the same algorithms, and differ only in which bit forms the
+record and in who clears that bit. First, existing Intel IOM-
+MUs already provide such a bit, so Lodger can be deployed
+on them today with software changes alone. Lodger-SW is
+this software-only variant. It modifies the Linux kernel and
+meets C1 with the extended-accessed (EA) bit of the Intel
+IOMMU, C2 by clearing EA bits only where the host already
+pays for an invalidation or ages a page, and C3 with a simple
+rule for clears in progress. Second, the IOMMUs of AMD,
+Arm, and RISC-V provide no such bit. Hence, we also pro-
+pose Lodger-HW, a hardware variant for any IOMMU. It adds
+a presence bit that the IOMMU both sets and clears, so that
+clearing costs the host nothing, and meets C3 with an ordering
+protocol between the host and the IOMMU.
+3.1
+Lodger-SW: A Software-Only Variant for
+Existing Intel IOMMUs
+Lodger-SW improves efficiency on existing hardware by
+changing the OS kernel. It adds three mechanisms (Figure 3):
+it skips unnecessary invalidations, makes aging read the EA
+bit, and clears EA bits with few extra invalidations.
+A Device-Only Bit in Existing Hardware. Besides the ac-
+cessed bit, the Intel IOMMU defines an EA bit in each page-
+table entry [31]. Once software enables the EA bit for an
+address space, the IOMMU sets the EA bit in every entry that
+4
+
+
+Mapping
+Changes
+Skipping
+Invalidations
+Aging
+Clearing the
+EA Bit
+Invalidation
+Queue
+Page Walker
+Device TLB
+Host
+IOMMU
+Device
+Page
+Table A
+EA Bit
+1
+2
+3
+4
+5
+Figure 3: Structure of Lodger-SW. A is the accessed bit, and
+red marks what Lodger-SW adds or changes.
+it walks for the device, at every level, before it caches the
+translation or returns it to the device ( 1⃝). The CPU never
+sets the EA bit1, so the bit is device-only and meets C1. How-
+ever, Linux leaves the EA bit disabled for SVA. Lodger-SW
+enables the EA bit when a process binds a device, so that the
+IOMMU records every later device translation.
+Skipping Unnecessary Invalidations. The challenge in skip-
+ping is timing. Linux first clears a batch of entries and only
+then sends one invalidation for the range of the batch, by
+which time the old entries, and their EA bits, are gone. Hence,
+Lodger-SW reads the EA bit of each entry at the moment it
+clears the entry, and notes whether any bit in the batch is set
+( 2⃝). If no bit is set, the device holds no translation for the
+batch, so Lodger-SW neither sends an invalidation nor waits
+for an acknowledgment. Otherwise, it sends one invalidation
+for the range of the batch, as Linux does ( 3⃝). Lodger-SW
+always flushes the CPU TLBs as Linux does.
+Some invalidations cover more than one leaf entry, e.g.,
+when the host frees a page-table page, or when fork invalidates
+the entire address space. Lodger-SW need not read every leaf
+entry in such a range, as the IOMMU sets the EA bit of every
+upper-level entry before it caches that entry [31]. Hence, no
+translation passes through an upper-level entry whose EA bit
+is clear. When the host frees a page-table page, Lodger-SW
+reads only the EA bit of the entry that points to the page,
+sends no invalidation if the bit is clear, and invalidates the
+entire range that the page maps otherwise. Likewise, for an
+invalidation of the entire address space, Lodger-SW sends
+nothing if the EA bits of all top-level entries are clear.
+Aging. Aging misses the device because the device sets no
+accessed bit while it hits in its own TLB. The EA bit resides in
+the entry that aging already reads. Hence, Lodger-SW makes
+aging read both bits, and count a page as used if either bit is
+set ( 4⃝). As a result, aging no longer swaps out pages that
+the device uses only through its TLB, and learns of this use
+without querying any component. Lodger-SW also removes
+the wasted visits. For any subscriber, Linux visits the pages
+whose accessed bit is clear, while Lodger-SW visits them
+only for subscribers that can report accesses, such as KVM.
+Hence, aging no longer visits every page for the IOMMU
+1On x86, Linux keeps its userfaultfd write-protect flag in bit 10, where
+the IOMMU sets the EA bit, so Lodger-SW moves this flag to bit 57.
+driver, either while the process is bound or after it unbinds.
+Clearing the EA Bit. C2 is the key challenge of Lodger-SW.
+The IOMMU never clears the EA bit, and it does not learn
+when the device drops a translation. Hence, the EA bit of a
+page stays set after the device stops using it, and the page
+incurs invalidations forever. The host cannot simply clear the
+bit. If the device still held a translation through the entry, it
+would keep using the page without walking the page table,
+the IOMMU would never set the bit again, and the host would
+later skip a necessary invalidation. Thus, every clear needs an
+invalidation, so clearing bits periodically would reintroduce
+the cost that Lodger-SW intends to remove.
+Lodger-SW clears EA bits where the host already pays for
+an invalidation or where it must decide about a page anyway
+( 5⃝). First, some operations already rewrite entries and send
+an invalidation: fork, an mprotect that reduces permissions,
+and writeback. Lodger-SW clears the EA bits as these oper-
+ations rewrite the entries, so the clears ride on already sent
+invalidations. For example, when Redis forks to save a snap-
+shot, fork clears the EA bits of the parent as it write-protects
+the entries, so a later COW in the parent sends no invalidation.
+Second, aging always decides for each page. When the
+accessed bit of an entry is clear but its EA bit is set, the device
+may or may not still use the page. Lodger-SW keeps the page,
+clears the EA bit, and sends one invalidation for each page-
+table page in which it cleared bits. If the device still uses the
+page, its next access makes the IOMMU walk the page table
+and set the EA bit again ( 1⃝). Otherwise, the page becomes
+cold, and later changes to its mapping send no invalidation.
+Thus, aging adds at most one invalidation per page-table page
+in each pass, and only for pages that the device used.
+Lodger-SW clears the EA bits of upper-level entries in the
+same two cases. Fork clears those of the top-level entries.
+When aging clears the leaf EA bits in a page-table page, it
+also clears the EA bit of the entry that points to the page, and
+its invalidation covers the entire range of that entry.
+Safety. Clearing opens a window that C3 must close. A clear
+completes only when its invalidation completes on every
+IOMMU, and until then, a device can still hold a transla-
+tion through an entry whose EA bit is already clear. Hence,
+while a process has a clear in progress, Lodger-SW sends
+the invalidation for every batch of the process, as Linux does.
+With this rule, Lodger-SW maintains the invariant that, while
+a process has no clear in progress, no IOMMU or device holds
+a translation through an entry whose EA bit is clear.
+Cost. Lodger-SW adds two costs to memory management:
+the reads of EA bits and the clears of EA bits during aging. A
+read is cheap, because the EA bit resides in the entry that the
+host is already changing or reading.
+5
+
+
+3.2
+Lodger-HW: A Hardware Variant for Any
+IOMMU
+Lodger-SW shows that a record of device use removes the
+overheads of SVA, but the EA bit limits it in two ways. First,
+only the Intel IOMMU provides the EA bit, and the IOMMUs
+of AMD, Arm, and RISC-V set only an accessed bit, which
+fails C1. Second, the IOMMU never clears the EA bit, so the
+host must clear it with invalidations, and can do so only at the
+few points where it already pays for one or ages a page.
+Lodger-HW (Figure 4) removes both limitations with a
+presence bit that any IOMMU can maintain. The insight is
+that the IOMMU already observes both ends of the life of a
+translation in the device: it hands out the translation, and it
+waits for invalidations that end it. Hence, the IOMMU can
+set the bit when a translation begins and clear it when the
+translation ends, without help from the host, devices, or PCIe.
+The Presence Bit. As the IOMMU walks the page table for a
+device, it sets the presence bit of each entry before it reads the
+entry, at every level ( 1⃝), and hence before it caches the trans-
+lation or returns it to the device. Once every device behind the
+IOMMU has acknowledged the invalidations that cover the
+translation, the IOMMU clears the bit ( 2⃝). An upper-level
+entry may lead to many translations, so only an invalidation
+of its entire range clears its bit. If a device drops a transla-
+tion on its own, the IOMMU does not learn of it, and the bit
+stays set until the next invalidation that covers the translation.
+This choice is conservative: the host may send an unnecessary
+invalidation, but never skips a necessary one. If the device
+uses the page again after its bit is cleared, the IOMMU walks
+the page table and sets the bit again ( 1⃝). Hence, Lodger-HW
+maintains the invariant that, if the presence bit of an entry is
+clear, neither the IOMMU nor the devices behind it hold a
+translation through the entry (§ 4), and the host can change
+the entry without notifying them.
+Record Pages. Two constraints determine where the presence
+bits reside. First, the host must be able to read a bit after it
+changes or clears the entry, because Linux sends the invalida-
+tion after it clears a batch. Second, each IOMMU must record
+its own translations, so that the host can invalidate only at
+the IOMMUs that need it. A single bit inside the entry meets
+neither constraint. Hence, Lodger-HW stores the presence
+bits outside the page table, in record pages. The host pairs
+each page-table page with a record page and allocates the two
+together, and both the host and the IOMMU locate the record
+page from the address of the page-table page. A record page
+contains one row of presence bits for each IOMMU, with one
+bit for each entry of the page-table page, and each IOMMU
+writes only its own row. A record page cannot be added to an
+existing page-table page, and any process can bind a device,
+so every page-table page of every process has a record page.
+Races. The IOMMU updates presence bits concurrently with
+the host. Two races could make the host skip a necessary
+invalidation, and invalidations of the entire address space
+Mapping
+Changes
+Skipping
+Invalidations
+Aging
+Invalidation
+Queue
+Page Walker
+Device TLB
+Host
+IOMMU
+Device
+Page
+Table A
+Record
+Page
+This IOMMU
+Other IOMMUs
+1
+2
+3
+4
+5
+Figure 4: Structure of Lodger-HW. Red marks what changes
+from Figure 3.
+could make clearing expensive. Lodger-HW handles all three.
+First, the host could read a clear bit while the IOMMU
+walks the old entry. To order these accesses, the IOMMU sets
+the bit before it reads the entry ( 1⃝), and the host changes the
+entry before it reads the rows ( 3⃝). Each side writes its own
+state before it reads the state of the other side, so if the host
+does not see the bit, the IOMMU reads the new entry.
+Second, an invalidation could clear the bit of a translation
+that the IOMMU hands out while the invalidation is in flight.
+The new translation would then survive with a clear bit. Hence,
+if the IOMMU walks an entry while an invalidation that covers
+the entry is in flight, it marks the entry in its own in-flight
+row of the record page, and does not clear the presence bit of
+a marked entry when that invalidation completes. If several
+such invalidations are in flight together, the IOMMU retains
+the mark until the last of them completes.
+Third, an invalidation of the entire address space, e.g., the
+one from fork, would require the IOMMU to clear its row in
+every record page of the process. Instead, each row carries an
+epoch, and each IOMMU keeps one epoch for each address
+space. Epochs reside in memory that the host allocates at
+binding, so it reads them with ordinary loads. When an inval-
+idation of the entire address space completes, the IOMMU
+advances its epoch for the address space, and every row with
+an older epoch reads as empty. A row that the IOMMU writes
+while such invalidations are in flight takes the epoch that fol-
+lows the last of them, so it does not read as empty afterward.
+Using the Presence Bit. The host follows the rules of § 3.1
+for skipping invalidations and for aging, with three simplifi-
+cations. First, because the presence bits survive the change of
+an entry, the host reads the rows once per batch, just before
+the invalidation, instead of as it clears each entry ( 3⃝). Sec-
+ond, if a bit is set, the host sends the invalidation only to the
+IOMMUs whose rows have the bit set ( 4⃝). If no bit is set, the
+host does not interact with any IOMMU. Third, the host never
+clears a bit. When aging reads an entry whose accessed bit
+is clear and whose presence bit is set ( 5⃝), it keeps the page
+for another pass and, like Lodger-SW, sends one invalidation
+for each page-table page in which it finds such entries. The
+IOMMU clears the bits when the invalidation completes, as it
+does for the invalidations of fork, mprotect, and writeback.
+Hence, Lodger-HW needs no rule for clears in progress.
+6
+
+
+Table 1: Microbenchmarks.
+Microbenchmark
+Description
+munmap-1, munmap-10
+LEBench [74] maps 1 or 10 pages of a file, accesses them, and unmaps them; reports the time per call.
+madv-file, madv-anon, madv-shared
+tlb_flush1–3 of will-it-scale [94] repeatedly write one page of a private file mapping, anonymous memory, or a shared
+file mapping, discard the page with MADV_DONTNEED, and read it back; reports operations per second.
+madv-free
+Our variant of tlb_flush2 discards the anonymous memory with MADV_FREE instead; reports operations per second.
+mprotect
+libMicro [99] switches two pages between read-write and no access; reports the time per call.
+mremap
+The kernel selftest mremap_test [82] moves mappings to new addresses; reports the sum of its per-test times.
+msync
+vm-scalability [89] writes a mapped file and synchronizes it back; reports throughput.
+fork, fork-big, fork-huge
+LEBench forks a process with 0, 6,000, or 12,000 additional regions mapped; reports the time per fork.
+COW
+vm-scalability forks, and the child binds the device and writes the anonymous memory inherited from the parent
+sequentially, which triggers copy-on-write (COW); reports throughput.
+migrate
+The usemem tool of vm-scalability allocates memory, and migratepages [36] moves it back and forth between the two
+processors; reports pages per second from the kernel’s migration counter.
+KSM-merge, KSM-unmerge
+The kernel selftest ksm_tests [81] merges identical pages with kernel samepage merging (KSM) and unmerges them;
+reports MB per second.
+THP-split, THP-collapse
+Our microbenchmark changes the protection of one base page in each transparent huge page (THP) of a 1 GB region to
+split the huge pages, and collapses a 1 GB region of base pages into THPs; reports the time per huge page.
+swap-seq, swap-rand
+vm-scalability writes anonymous memory sequentially or randomly under a 16 GB limit; reports throughput.
+file-seq, file-rand
+vm-scalability reads a mapped file sequentially or randomly under a 16 GB limit; reports throughput.
+aging, aging-unbind
+The kernel ages 64 GB of anonymous memory of a bound process (after unbinding, aging-unbind); reports time per pass.
+madv-anon (Busy), COW (Busy)
+madv-anon and COW while the device works on a separate buffer.
+swap-device
+The device repeatedly uses a working set of W bytes that the CPU writes once and never accesses again, while the
+process writes another W bytes under a memory limit; reports device faults per second on swapped-out pages.
+Cost. On the host, Lodger-HW adds two costs: the record
+pages, which every process incurs, and the reads of rows. On
+the IOMMU, Lodger-HW sets the presence bit of an entry at
+most once between two invalidations that cover it, and adds
+nothing to translations that hit in the IOTLB.
+4
+Correctness
+We specify Lodger-SW and Lodger-HW in TLA+ [41] and
+check them with the TLC model checker [97]. TLC checks
+the invariant that each design relies on to skip invalidations
+(§ 3.1 and 3.2). It also checks that no IOMMU or device
+retains an old translation once a mapping change completes.
+Each specification models two devices behind one or two
+IOMMUs, an upper-level entry pointing to a page-table page
+with two leaf entries, and a host that unmaps pages, reduces
+permissions, ages pages, forks, and frees the page-table page.
+TLC explores 675M distinct states for Lodger-SW (up to
+three host operations, two IOMMUs), and 614M (up to three
+operations, one IOMMU) and 60M (up to two operations, two
+IOMMUs) for Lodger-HW, and finds no violation.
+5
+Evaluation of Lodger-SW
+Platform. We run the experiments on a server with two 32-
+core Xeon Gold 6548Y+ [32] processors and 256 GB of mem-
+ory. Each processor has one DSA [27] and one IAA [29], both
+using the Intel IOMMU [31]. The server runs Ubuntu 22.04
+and swaps to zswap [102]. Lodger-SW adds 1,404 lines of
+code to Linux 7.3.52, all in memory management except the
+11 lines in the Intel IOMMU driver that enable the EA bit.
+Configurations. Each experiment compares three configura-
+tions. Linux (Unbound) and Linux run unmodified Linux, and
+2We developed Lodger with the assistance of AI coding agents.
+the process binds the device only in Linux. In Lodger-SW, the
+same bound process runs on the Lodger-SW kernel. To test
+whether simpler fixes suffice, we also build four alternative
+approaches on Linux. Lazy Unbind unbinds the device after it
+has been idle for 1 s and binds it again on its next use. Group
+Invalidation lets concurrent invalidations share one wait for
+completion. A-Bit Gate skips the invalidation for an entry
+whose accessed bit is clear, as virtual pinning does for I/O
+page tables [98], and sends an invalidation when the kernel
+clears an accessed bit. No ATS disables ATS on the queues of
+DSA and IAA, so the devices cache no translations.
+Microbenchmarks. Table 1 lists the microbenchmarks. Un-
+less we vary the number of processes, each microbenchmark
+runs one instance, with each of its processes on its own core.
+The bound process opens a queue on each of the two DSAs,
+one per processor, but submits no work. Thus, except in the
+Busy microbenchmarks and swap-device, the device uses none
+of the pages of the process, and the measurements capture
+only the cost that binding adds to each operation.
+Applications. Table 2 lists applications. They run unmodified
+and bind DSA through DTO [28], except Apache+PHP and
+nginx+PHP-FPM, which bind IAA through zlib-accel [101].
+Each application runs on 1 to 32 cores of one processor, with
+one hardware thread per core, and its vendor library binds
+the devices of both processors. A single-threaded application
+runs one instance per core. The load generators run on the
+other processor. We disable automatic NUMA balancing. We
+run each experiment three times and report the mean.
+Memory Pressure. We limit the memory of each application
+at three levels of pressure (low, medium, and high). Across
+applications, the limits average 80%, 70%, and 60% of their
+peak footprint without a limit. These runs use 32 cores.
+7
+
+
+Table 2: Applications on the Intel server.
+Application
+Description
+Apache+PHP [12]
+Apache runs PHP [65] through mod_php, which requires prefork, and IAA compresses the PHP output; reports requests per second
+of wrk [96] with 400 connections (90% fetch 1,000 static pages of 10 KB and 10% fetch 200K PHP pages cached in APCu [13]).
+nginx+PHP-FPM [22,57]
+The workload of Apache+PHP, served by nginx and PHP-FPM; reports requests per second.
+Redis (Snapshot) [72]
+Writes at full rate and saves a snapshot every minute; reports throughput during snapshots, with 262K values of 4 KB and 100
+connections of memtier [54] per instance.
+Redis (AOF Rewrite)
+Writes at full rate, rewriting the append-only file every minute; reports throughput during rewrites; 8.4M values of 32 B per instance.
+Redis (Full Sync)
+All replicas restart and their primaries run full syncs under the writes of Redis (Snapshot); reports throughput during syncs.
+Valkey [86]
+The workload of Redis (Snapshot); reports throughput during snapshots.
+Memcached [53]
+One process with a thread per core serves one write per ten reads from memtier; reports throughput; 262K values of 4 KB per core.
+PostgreSQL [67]
+TPC-B-like [84] transactions of pgbench [64] at scale 130 with two connections per core and synchronous_commit off; reports
+transactions per second.
+DuckDB [69]
+The 22 queries of TPC-H [85] at scale 100; reports the total time.
+MonetDB [25]
+The 22 queries of TPC-H at scale 20; reports the total time.
+DESeq2 [47]
+Differential expression analysis of RNA-seq data with forked parallel workers; reports time of DESeq(); 60K genes, 200 samples.
+munmap-1
+munmap-10
+madv-file
+madv-anon
+madv-anon (Busy)
+madv-shared
+madv-free
+mprotect
+mremap
+msync
+fork
+fork-big
+fork-huge
+COW
+COW (Busy)
+migrate
+KSM-merge
+KSM-unmerge
+THP-split
+THP-collapse
+swap-seq
+swap-rand
+file-seq
+file-rand
+aging
+aging-unbind
+Geomean
+0
+0.5
+1
+Normalized
+Performance
+Linux
+Linux (Unbound)
+Lodger-SW
+Figure 5: Performance of the 26 microbenchmarks on the Intel server, normalized to Linux (Unbound).
+5.1
+Microbenchmarks
+Page Operations. Figure 5 shows the performance of the
+26 microbenchmarks. Under Linux, the binding alone halves
+their geometric mean, to 48.9% of Linux (Unbound), while
+Lodger-SW reaches 98.7%. Short operations suffer the most,
+because an invalidation takes 2.2 µs regardless of the number
+of pages that it covers: mprotect takes 0.49 µs under Linux (Un-
+bound), and falls to 18.0% under Linux. A busy device ac-
+knowledges an invalidation later, so madv-anon falls from
+35.4% with the device idle to 25.3% with it busy. Under Linux,
+an aging pass takes 0.71 s instead of 0.37 s, and still 0.70 s
+after unbinding (aging-unbind). Lodger-SW sends no inval-
+idation for pages that the device never used, and visits no
+pages for the IOMMU driver, so an aging pass takes 0.38 s in
+both cases.
+Scalability. Figure 7 shows the throughput of madv-anon and
+COW with 1 to 32 bound processes. Under Linux, throughput
+stops growing at 8 processes, because all bound processes
+wait on the same invalidation queues. With 32 processes and
+the devices idle, Linux reaches only 4.4% of Linux (Unbound)
+in madv-anon and 10.3% in COW. Lodger-SW sends no in-
+validations, so it remains above 98.7% of Linux (Unbound) at
+every process count with the devices idle, and above 87.3%
+with them busy.
+Alternative Approaches. Figure 7 also shows the four al-
+ternative approaches, none of which matches Lodger-SW in
+all cases. Lazy Unbind matches Linux (Unbound) while the
+device is idle, but Linux once it is busy. Group Invalidation
+shares the waits, and No ATS keeps translations out of the de-
+512 MB
+2 GB
+4 GB
+Working Set W
+0
+5K
+10K
+15K
+Device Faults
+per Second
+3.3K
+2.9K
+4.5K
+0
+0
+0
+Intel
+512 MB
+2 GB
+4 GB
+Working Set W
+12.8K
+11.3K
+9.9K
+0
+0
+0
+GH200
+Linux
+Lodger
+Figure 6: Faults per second of the device on swapped-out
+pages in swap-device on the Intel server and the GH200.
+vice TLB, but both still send an invalidation for every mapping
+change. Hence, with 32 processes, both reach at most 4.4%
+of Linux (Unbound) in madv-anon and 10.2% in COW. A-Bit
+Gate helps only for pages that the CPU has not accessed. It
+matches Linux in madv-anon, because the CPU has accessed
+every discarded page, and stays within 2.0 percentage points
+of Lodger-SW in COW, because fork creates each entry of the
+child with its accessed bit clear.
+Device Faults. Figure 6 shows the device faults on swapped-
+out pages in swap-device. Under Linux, aging misses the
+device, which faults 2.9K to 4.5K times per second. Under
+Lodger-SW, aging reads the EA bit and keeps these pages, so
+the device never faults.
+5.2
+Applications
+Figure 8 shows the performance of the applications on 1 to
+32 cores. The geometric-mean gain of Lodger-SW over Linux
+grows from 1.5% on 1 core to 11.7% on 32 cores, because
+an application pays for its binding on every mapping change
+of its bound processes, and as the core count grows, more
+8
+
+
+1
+2
+4
+8
+16 32
+Processes
+0
+0.5
+1
+Normalized
+Throughput
+madv-anon
+1
+2
+4
+8
+16 32
+Processes
+madv-anon (Busy)
+1
+2
+4
+8
+16 32
+Processes
+COW
+1
+2
+4
+8
+16 32
+Processes
+COW (Busy)
+1
+2
+4
+8
+16 32
+Processes
+Geomean
+Linux
+Lazy Unbind
+Group Invalidation
+A-Bit Gate
+No ATS
+Linux (Unbound)
+Lodger-SW
+Figure 7: Throughput of madv-anon and COW with 1 to 32 bound processes on the Intel server, normalized to Linux (Unbound).
+0.5
+1
+1.5
+Normalized
+Performance
+Apache+PHP
+nginx+PHP-FPM
+Redis (Snapshot)
+Redis (AOF Rewrite)
+Redis (Full Sync)
+Valkey
+1
+2
+4
+8 16 32
+Cores
+0.5
+1
+1.5
+Memcached
+1
+2
+4
+8 16 32
+Cores
+PostgreSQL
+1
+2
+4
+8 16 32
+Cores
+DuckDB
+1
+2
+4
+8 16 32
+Cores
+MonetDB
+1
+2
+4
+8 16 32
+Cores
+DESeq2
+1
+2
+4
+8 16 32
+Cores
+Geomean
+Linux
+Linux (Unbound)
+Lodger-SW
+Figure 8: Performance of applications on 1 to 32 cores on the Intel server, normalized to Linux (Unbound).
+of these processes share the invalidation queues. The largest
+speedup is 1.48×, in Redis (Snapshot) on 32 cores. DTO
+binds both the server and its snapshot child, so under Linux,
+every COW of the server and every madvise of the child
+sends an invalidation. On 32 cores, these invalidations arrive
+faster than the queues complete them, while Lodger-SW sends
+none of them. In contrast, nginx+PHP-FPM, Memcached,
+PostgreSQL, DuckDB, and MonetDB rarely change their map-
+pings, so Linux and Lodger-SW perform the same. Finally,
+Apache+PHP and nginx+PHP-FPM exceed Linux (Unbound)
+in both bound configurations, because IAA compresses their
+PHP output, which Linux (Unbound) compresses on the CPU.
+5.3
+Memory Pressure
+Figure 9 shows the performance of the applications on 32
+cores at the three levels of memory pressure. Lodger-SW out-
+performs Linux on average by 31.3%, 41.2%, and 44.2% un-
+der low, medium, and high pressure, because Linux sends an
+invalidation for every page that it reclaims from a bound pro-
+cess. The largest speedup is 2.17×, in Apache+PHP under
+medium pressure. Its server processes share the APCu cache,
+and reclaim unmaps a shared page from every process that
+maps it. nginx+PHP-FPM, PostgreSQL, and MonetDB gain
+significantly only under pressure, so their gains come from
+reclaim. In contrast, DuckDB keeps its buffer pool within
+80% of the limit, so reclaim takes almost only cached file
+pages that no process maps. Under high pressure, Lodger-SW
+reaches at least 95.1% of Linux (Unbound) under the same
+limit for every application. Overall, across all core counts and
+limits, Lodger-SW outperforms Linux by 14.5% on average.
+5.4
+Cost of Lodger-SW
+Lodger-SW adds two sources of overhead: the host reads the
+EA bit of each entry that it changes in a bound process, and
+aging clears the EA bits of pages that the device used.
+EA-Bit Reads. We run madv-anon in a bound process with
+the device idle, so the host reads the EA bits but sends no
+invalidation. The reads add 6 ns to the 1.5 µs of one madv-
+anon operation, i.e., 0.4%, because the EA bit resides in the
+entry that the host is already changing.
+EA-Bit Clears. To measure the clears, we time eight consecu-
+tive aging passes over 64 GB of memory that the CPU writes
+and the device then writes again. The first pass finds the ac-
+cessed bits set, so it clears no EA bits. The second pass finds
+the accessed bits clear, and clears the EA bits of 16.8M entries
+with 32,770 invalidations, one per page-table page. Over the
+eight passes, aging takes 2.99 s. In an unbound process, in
+which the CPU performs both writes, it takes 2.69 s. Thus, the
+clears add 0.30 s, i.e., 11.1%. This cost pays off: for a page
+that the device no longer uses, the clear lets every later change
+of its mapping skip the invalidation that slows a one-page
+munmap to 21.9% of its performance under Linux (Unbound).
+6
+Evaluation of Lodger-HW
+Platform. We run the experiments on a GH200 [21]. Its Grace
+CPU has 72 Neoverse V2 cores and 480 GB of LPDDR5X
+memory, its H100 GPU has 96 GB of HBM3, and its IOMMU
+is an Arm SMMUv3 [14, 77]. The machine runs Ubuntu
+24.04 with its NVIDIA-optimized Linux 7.0 kernel [26,46],
+NVIDIA driver 580.178.04, and 64 KB pages, configured as
+NVIDIA’s tuning guide for Grace recommends [60]. The host
+side of Lodger-HW adds 460 lines of code to this kernel, in
+9
+
+
+0
+0.5
+1
+1.5
+Normalized
+Performance
+Apache+PHP
+nginx+PHP-FPM
+Redis (Snapshot)
+Redis (AOF Rewrite)
+Redis (Full Sync)
+Valkey
+None Low Med. High
+Memory Pressure
+0
+0.5
+1
+1.5
+Memcached
+None Low Med. High
+Memory Pressure
+PostgreSQL
+None Low Med. High
+Memory Pressure
+DuckDB
+None Low Med. High
+Memory Pressure
+MonetDB
+None Low Med. High
+Memory Pressure
+DESeq2
+None Low Med. High
+Memory Pressure
+Geomean
+Linux
+Linux (Unbound)
+Lodger-SW
+Figure 9: Performance at three levels of memory pressure on the Intel server, normalized to Linux (Unbound) without a limit.
+Table 3: Applications on the GH200.
+Application
+Description
+MuST [91]
+Materials simulation of the CoCrFeMnNi alloy in which SCILIB-Accel [45] offloads the matrix operations to the GPU, with
+each page of a matrix migrated to HBM3 before its first use on the GPU; reports the time per migrated page.
+DeepSpeed [70]
+ZeRO-Offload [73] training of Qwen3-14B [68] that keeps the optimizer state in pageable host memory; reports the CPU time
+that the GPU driver’s migration thread spends per migration batch when training begins.
+HF Transformers [95]
+First generation with Qwen3-14B and a static cache; reports the compilation time that PyTorch [10] measures.
+Diffusers [90]
+First image of Stable Diffusion XL [66] after regional compilation; reports the compilation time that PyTorch measures.
+vLLM [39]
+Cold start of the vLLM engine with Qwen3-14B and the default configuration; reports the compilation time that vLLM measures.
+nnU-Net [33]
+Start of training with the default trainer on the heart dataset of the Medical Segmentation Decathlon [11] at 3D full resolution;
+reports the compilation time that PyTorch measures.
+TensorRT-LLM (Prefill) [79]
+Qwen3-14B requests with long inputs and short outputs under piecewise CUDA graphs [83]; reports the host time of a prefill
+step with 8,192 input and 16 output tokens at 32 concurrent requests.
+TensorRT-LLM (Decode)
+Qwen3-14B requests at a concurrency that falls between two batch sizes with captured CUDA graphs; reports the time per
+output token with 1,024 input and 256 output tokens at 48 concurrent requests.
+RAPIDS-singlecell [20]
+Out-of-core processing of 1.3M cells [1] up to principal component analysis; reports the total time.
+memory management and in the Arm IOMMU driver.
+Emulation. The host side of Lodger-HW runs as designed: it
+allocates record pages, reads their rows, and skips the same
+invalidations that it would skip with a hardware presence bit.
+We emulate how the IOMMU sets and clears the presence bit.
+The IOMMU driver makes the GPU fault when it uses a page
+whose presence bit is clear, and sets the bit in the record page
+before the GPU proceeds. When an invalidation that covers
+the page completes, the driver clears the bit. This emulation
+relies on the GPU and its driver to recover from these faults.
+Other devices either cannot recover from such faults or would
+need their drivers changed. An IOMMU with Lodger-HW sets
+the bit on its page walk without such a fault, so the emulation
+underestimates the performance of Lodger-HW.
+Workloads. The microbenchmarks follow Table 1 on 64 KB
+pages, and the migrate microbenchmark moves memory be-
+tween the CPU memory and the HBM3. Of the four alterna-
+tive approaches, we run Group Invalidation and A-Bit Gate.
+Lazy Unbind never unbinds, since a process stays bound while
+it holds a GPU context, and it holds its context for the whole
+run. No ATS does not apply, as disabling ATS disables SVA
+on this machine. Table 3 lists applications. They need the
+GPU, so they have no Linux (Unbound) run, and their figures
+are normalized to Linux. Each application runs on 1 to 32
+Grace cores. MuST runs 1, 2, 4, and 8 ranks of 1 thread, and
+8 ranks of 2 and 4 threads.
+6.1
+Microbenchmarks
+Page Operations. Figure 10 shows the same 26 microbench-
+marks on the GH200. As with Intel, the binding alone halves
+their geometric mean under Linux, to 52.2% of Linux (Un-
+bound), while Lodger-HW reaches 94.8%. The operations
+that suffer the most depend on the IOMMU and the device.
+mremap falls to 13.6% under Linux, because this SMMU has
+no range invalidation, and Linux sends one command for each
+64 KB page that mremap moves. A busy GPU acknowledges
+an invalidation later, so madv-anon falls from 45.9% with the
+device idle to 10.1% with it busy. Lodger-HW reaches 94.6%
+to 101.6% in every microbenchmark except fork. In fork,
+both bound configurations are slower than Linux (Unbound),
+because the process carries a GPU context, which adds 85
+regions and fork copies each of them. Still, Lodger-HW out-
+performs Linux by 16.2% in this microbenchmark.
+Scalability. Figure 11 shows the same two microbenchmarks
+as Figure 7. The shared invalidation queues limit Linux:
+with 32 processes, it reaches 12.3% of Linux (Unbound) in
+madv-anon with the device idle, and only 1.8% with it busy.
+Lodger-HW sends no invalidation, so its advantage grows as
+more processes share the queues: its geometric-mean speedup
+over Linux in the two microbenchmarks, idle and busy, rises
+from 2.65× with 1 process to 10.16× with 32.
+Alternative Approaches. Group Invalidation (Figure 11)
+10
+
+
+munmap-1
+munmap-10
+madv-file
+madv-anon
+madv-anon (Busy)
+madv-shared
+madv-free
+mprotect
+mremap
+msync
+fork
+fork-big
+fork-huge
+COW
+COW (Busy)
+migrate
+KSM-merge
+KSM-unmerge
+THP-split
+THP-collapse
+swap-seq
+swap-rand
+file-seq
+file-rand
+aging
+aging-unbind
+Geomean
+0
+0.5
+1
+Normalized
+Performance
+Linux
+Linux (Unbound)
+Lodger-HW
+Figure 10: Performance of the 26 microbenchmarks on the GH200, normalized to Linux (Unbound).
+1
+2
+4
+8
+16 32
+Processes
+0
+0.5
+1
+Normalized
+Throughput
+madv-anon
+1
+2
+4
+8
+16 32
+Processes
+madv-anon (Busy)
+1
+2
+4
+8
+16 32
+Processes
+COW
+1
+2
+4
+8
+16 32
+Processes
+COW (Busy)
+1
+2
+4
+8
+16 32
+Processes
+Geomean
+Linux
+Group Invalidation
+A-Bit Gate
+Linux (Unbound)
+Lodger-HW
+Figure 11: Throughput of madv-anon and COW with 1 to 32 bound processes on the GH200, normalized to Linux (Unbound).
+shares the waits but still sends every invalidation, so with
+32 processes and the device idle, it reaches only 15.3% in
+madv-anon. A-Bit Gate matches Linux, as on this processor
+the accessed bit of every entry that a COW replaces is already
+set: the accessed bit is no substitute for a device-only record.
+Device Faults. In swap-device (Figure 6), the GPU faults
+9.9K to 12.8K times per second under Linux, and never un-
+der Lodger-HW, because its aging reads the presence bit and
+keeps these pages.
+6.2
+Applications
+Figure 12 shows the performance of the applications on 1
+to 32 cores, normalized to Linux. Lodger-HW outperforms
+Linux at every core count, with a geometric-mean gain of
+8.4% to 18.2%. MuST gains the most, 1.34× to 2.96×. Each
+page migrates to the GPU’s HBM3 before the GPU first uses
+it, so the GPU holds no translation for the old mapping, and
+Lodger-HW skips the invalidation that Linux sends. More-
+over, the invalidations of MuST’s ranks share the invalidation
+queues, so the gain is largest with 8 ranks. Other applications
+average 5.3% to 5.9%. RAPIDS-singlecell gains the least, as
+invalidations take only 1.9% of its run time under Linux.
+6.3
+Memory Pressure
+Figure 13 shows the performance of the applications on 32
+cores at the three levels of memory pressure. Lodger-HW
+outperforms Linux on average by 21.2%, 14.9%, and 14.1%
+under low, medium, and high pressure. The gain is largest
+under low pressure mainly because MuST gains 3.94×, as
+reclaim adds its invalidations to those of the 8 ranks. Under
+high pressure, the gain of MuST drops to 1.96×, because
+reclaim also swaps out pages that the GPU has used, and
+Lodger-HW must invalidate them. The other applications gain
+1.4% to 12.5%. Overall, across all core counts and limits,
+Lodger-HW outperforms Linux by 13.4% on average.
+6.4
+Cost of Lodger-HW
+The host side of Lodger-HW adds two overheads: it allocates
+a record page with every page-table page, and it reads rows of
+presence bits when it changes the entries of a bound process.
+Record Pages. Every process incurs the cost of record pages,
+whether or not it binds a device. Record pages double the
+memory used by the page tables. With 64 KB pages, a full
+page-table page maps 512 MB, so its record page adds 0.012%
+to the mapped memory. With 4 KB pages, it adds 0.2%.
+The host allocates and zeroes a record page whenever it
+creates a page-table page. To measure this cost, we run two
+operations in an unbound process on the Lodger-HW ker-
+nel and on unmodified Linux: fork, which creates page-table
+pages, and madv-anon, which does not. Record pages add
+8.1 µs to the 52.3 µs of one fork, i.e., 15.5%, and add no mea-
+surable time to madv-anon. In a bound process, Lodger-HW
+still outperforms Linux by 16.2% in fork (§ 6.1).
+Row Reads. When the host changes the entries of a bound
+process, it reads one row per IOMMU for each page-table
+page. We run madv-anon in a bound process. The device
+remains idle, so the host reads the rows and sends no invali-
+dation. The reads add 17 ns to the 3.1 µs of one madv-anon
+operation, i.e., 0.5%. A row may be absent from the CPU
+cache. To measure this case, we evict the rows from the cache
+before each operation and subtract the time of the eviction
+alone. In madv-anon, such a read takes 210 ns, so when every
+row misses, the reads add 0.22 µs to each operation, i.e., 7.3%.
+In comparison, binding under Linux more than doubles the
+time of this operation (§ 6.1).
+Presence-Bit Clears. Lodger-HW uses the same aging rules
+as Lodger-SW and sends the same invalidations. The IOMMU
+clears the presence bits when these invalidations complete, so
+the host avoids the clearing cost of Lodger-SW.
+11
+
+
+0.75
+1
+1.25
+Normalized
+Performance
+MuST
+DeepSpeed
+HF Transformers
+Diffusers
+vLLM
+1
+2
+4
+8
+16 32
+Cores
+0.75
+1
+1.25
+nnU-Net
+1
+2
+4
+8
+16 32
+Cores
+TensorRT-LLM (Prefill)
+1
+2
+4
+8
+16 32
+Cores
+TensorRT-LLM (Decode)
+1
+2
+4
+8
+16 32
+Cores
+RAPIDS-singlecell
+1
+2
+4
+8
+16 32
+Cores
+Geomean
+Linux
+Lodger-HW
+Figure 12: Performance of applications on 1 to 32 cores on the GH200, normalized to Linux.
+0
+0.5
+1
+Normalized
+Performance
+MuST
+DeepSpeed
+HF Transformers
+Diffusers
+vLLM
+None Low
+Med. High
+Memory Pressure
+0
+0.5
+1
+nnU-Net
+None Low
+Med. High
+Memory Pressure
+TensorRT-LLM (Prefill)
+None Low
+Med. High
+Memory Pressure
+TensorRT-LLM (Decode)
+None Low
+Med. High
+Memory Pressure
+RAPIDS-singlecell
+None Low
+Med. High
+Memory Pressure
+Geomean
+Linux
+Lodger-HW
+Figure 13: Performance at three levels of memory pressure on the GH200, normalized to Linux without a limit.
+7
+Related Work
+IOMMU Overhead. Without SVA, a driver maps the memory
+accessed by its device into an I/O page table. Prior work
+measures the IOMMU overhead [3,8,16] and reduces it by
+speeding up the allocation of I/O virtual addresses [49,63],
+replacing the I/O page table with a flat, circular table [48],
+permanently mapping buffers [50,51], partitioning translation
+caches and prefetching translations [42], and lowering the
+cost of each IOTLB miss [76]. With SVA, a device uses a
+process’s page table directly and requires no I/O page-table
+mappings; Lodger reduces the cost of device maintenance.
+Shared Address Spaces. Unlike SVA, on-demand paging
+for network controllers [43] and Linux HMM [24] give the
+device its own page table, which a driver populates on de-
+vice page faults. Prior work examines the performance of
+DSA [38,92], of the memory that the CPU and GPU share
+on the GH200 [77], of page fault handling in GPU unified
+memory [5,19], and of address translation, page faults, and
+TLB shootdowns on a GPU [87]. We measure the overhead
+that SVA binding adds to a process’s memory management.
+TLB Shootdowns. After a mapping change, the host must
+invalidate the TLBs that cache the old translation. Prior work
+notifies only the TLBs that may do so. For CPUs, it identi-
+fies these TLBs using per-core page tables [18], the accessed
+bit [7], or a shared TLB directory in hardware [88]. For de-
+vices, virtual pinning migrates a pinned DMA page without
+an invalidation if the accessed bit of its I/O page-table entry is
+clear [98]. At page faults, IDYLL’s driver tracks which GPUs
+map each page, so a migration notifies only those GPUs [44].
+Border Control [59] and ShareMMU [4] track which untrusted
+accelerators have fetched the translation of each page, and
+ShareMMU’s IOMMU forwards an invalidation only to these
+accelerators. Other work delays or speeds up shootdowns for
+CPUs [9,37], or delays them for GPU device memory [100].
+None of these techniques allows the host to skip invalidations
+under SVA, whereas with Lodger the host sends no invalida-
+tion for a page that the device has not used.
+Page Access Tracking. Systems for memory reclaim and
+tiering track CPU accesses to distinguish hot pages from
+cold pages, using page-table accessed bits [40,56,61], page
+faults [2,52], or sampled processor events [71]. coIOMMU,
+VPRI, and VIO avoid pinning all the memory of a virtual
+machine by learning which pages its passthrough devices use
+for I/O [23, 80, 93]. ObservUVM uses the access counters
+built into GPUs to guide eviction and prefetching in GPU
+unified memory [15]. Lodger gives the host a record of the
+pages that the device uses, and bases aging for SVA on this
+record.
+8
+Conclusion
+With SVA, the host cannot see which pages a device uses, so
+Linux treats binding as use, and every page of a bound pro-
+cess incurs the cost of device maintenance on every mapping
+change and during reclaim. Lodger gives the host a record of
+the pages that a device uses, and memory management fol-
+lows this record. Lodger-SW builds the record from the EA
+bit of the Intel IOMMU by changing only the Linux kernel,
+and Lodger-HW adds a presence bit that every IOMMU can
+12
+
+
+maintain. On an Intel server, Lodger-SW improves the per-
+formance over Linux by 14.5% on average. On an NVIDIA
+GH200, an emulated Lodger-HW improves the performance
+over Linux by 13.4% on average.
+References
+[1] 1.3 Million Brain Cells from E18 Mice. https://www.
+10xgenomics.com/datasets/1-3-million-bra
+in-cells-from-e-18-mice-2-standard-1-3-0,
+2017.
+[2] Neha Agarwal and Thomas F. Wenisch. Thermostat:
+Application-transparent Page Management for Two-
+tiered Main Memory.
+In Proceedings of the 22nd
+International Conference on Architectural Support
+for Programming Languages and Operating Systems
+(ASPLOS ’17), 2017.
+[3] Saksham Agarwal, Rachit Agarwal, Behnam Montaz-
+eri, Masoud Moshref, Khaled Elmeleegy, Luigi Rizzo,
+Marc Asher de Kruijf, Gautam Kumar, Sylvia Rat-
+nasamy, David Culler, and Amin Vahdat. Understand-
+ing Host Interconnect Congestion. In Proceedings of
+the 21st ACM Workshop on Hot Topics in Networks
+(HotNets ’22), 2022.
+[4] Faiz Alam, Mohamed Tarek Ibn Ziad, Yuanchao Xu,
+Abdulrahman Mahmoud, Greg Byrd, and Aamer Jaleel.
+ShareMMU: Supporting Secure Address Translation
+Sharing among Untrusted Accelerators. In Proceed-
+ings of the 59th IEEE/ACM International Symposium
+on Microarchitecture (MICRO ’26), 2026.
+[5] Tyler Allen and Rong Ge. In-Depth Analyses of Uni-
+fied Virtual Memory System for GPU Accelerated
+Computing. In Proceedings of the International Con-
+ference for High Performance Computing, Networking,
+Storage and Analysis (SC ’21), 2021.
+[6] AMD I/O Virtualization Technology (IOMMU) Spec-
+ification. Revision 3.11. https://docs.amd.com/a
+pi/khub/documents/2oKZlc87KNCKiT3B~xJjHg/c
+ontent, 2026.
+[7] Nadav Amit. Optimizing the TLB Shootdown Algo-
+rithm with Page Access Tracking.
+In Proceedings
+of the 2017 USENIX Annual Technical Conference
+(USENIX ATC ’17), 2017.
+[8] Nadav Amit, Muli Ben-Yehuda, and Ben-Ami Yassour.
+IOMMU: Strategies for Mitigating the IOTLB Bottle-
+neck. In Proceedings of the 6th Annual Workshop on
+the Interaction between Operating Systems and Com-
+puter Architecture (WIOSCA ’10), 2011.
+[9] Nadav Amit, Amy Tai, and Michael Wei.
+Don’t
+shoot down TLB shootdowns!
+In Proceedings of
+the 15th European Conference on Computer Systems
+(EuroSys ’20), 2020.
+[10] Jason Ansel, Edward Yang, Horace He, Natalia
+Gimelshein, Animesh Jain, Michael Voznesensky, Bin
+Bao, Peter Bell, David Berard, Evgeni Burovski, Geeta
+Chauhan, Anjali Chourdia, Will Constable, Alban Des-
+maison, Zachary DeVito, Elias Ellison, Will Feng,
+Jiong Gong, Michael Gschwind, Brian Hirsh, Sher-
+lock Huang, Kshiteej Kalambarkar, Laurent Kirsch,
+Michael Lazos, Mario Lezcano, Yanbo Liang, Jason
+Liang, Yinghai Lu, CK Luk, Bert Maher, Yunjie Pan,
+Christian Puhrsch, Matthias Reso, Mark Saroufim, Mar-
+cos Yukio Siraichi, Helen Suk, Michael Suo, Phil Tillet,
+Eikan Wang, Xiaodong Wang, William Wen, Shunting
+Zhang, Xu Zhao, Keren Zhou, Richard Zou, Ajit Math-
+ews, Gregory Chanan, Peng Wu, and Soumith Chin-
+tala. PyTorch 2: Faster Machine Learning Through
+Dynamic Python Bytecode Transformation and Graph
+Compilation. In Proceedings of the 29th ACM Inter-
+national Conference on Architectural Support for Pro-
+gramming Languages and Operating Systems, Volume
+2 (ASPLOS ’24), 2024.
+[11] Michela Antonelli, Annika Reinke, Spyridon Bakas,
+Keyvan Farahani, Annette Kopp-Schneider, Bennett A.
+Landman, Geert Litjens, Bjoern Menze, Olaf Ron-
+neberger, Ronald M. Summers, Bram van Ginneken,
+Michel Bilello, Patrick Bilic, Patrick F. Christ, Richard
+K. G. Do, Marc J. Gollub, Stephan H. Heck-
+ers, Henkjan Huisman, William R. Jarnagin, Mau-
+reen K. McHugo, Sandy Napel, Jennifer S. Golia Per-
+nicka, Kawal Rhode, Catalina Tobon-Gomez, Eugene
+Vorontsov, James A. Meakin, Sebastien Ourselin,
+Manuel Wiesenfarth, Pablo Arbeláez, Byeonguk Bae,
+Sihong Chen, Laura Daza, Jianjiang Feng, Baochun
+He, Fabian Isensee, Yuanfeng Ji, Fucang Jia, Ildoo
+Kim, Klaus Maier-Hein, Dorit Merhof, Akshay Pai,
+Beomhee Park, Mathias Perslev, Ramin Rezaiifar,
+Oliver Rippel, Ignacio Sarasua, Wei Shen, Jaemin Son,
+Christian Wachinger, Liansheng Wang, Yan Wang,
+Yingda Xia, Daguang Xu, Zhanwei Xu, Yefeng Zheng,
+Amber L. Simpson, Lena Maier-Hein, and M. Jorge
+Cardoso. The Medical Segmentation Decathlon. Na-
+ture Communications, 13:4128, 2022.
+[12] Apache HTTP Server. https://httpd.apache.org
+/.
+[13] APC User Cache. https://www.php.net/manual
+/en/book.apcu.php.
+[14] Arm System Memory Management Unit Architecture
+Specification. SMMU architecture version 3, Docu-
+13
+
+
+ment version H.a. https://support.arm.com/docu
+mentation/ihi0070/ha, 2026.
+[15] Pratheek B, Khushit Shah, and Arkaprava Basu.
+Observability-aided GPU Memory Oversubscription.
+In Proceedings of the ACM/IEEE 53rd Annual In-
+ternational Symposium on Computer Architecture
+(ISCA ’26), 2026.
+[16] Muli Ben-Yehuda, Jimi Xenidis, Michal Ostrowski,
+Karl
+Rister, Alexis
+Bruemmer, and
+Leendert
+Van Doorn. The Price of Safety: Evaluating IOMMU
+Performance. In Proceedings of the Linux Symposium,
+Volume 1 (OLS ’07), 2007.
+[17] David L. Black, Richard F. Rashid, David B. Golub,
+Charles R. Hill, and Robert V. Baron.
+Translation
+Lookaside Buffer Consistency: A Software Approach.
+In Proceedings of the 3rd International Conference
+on Architectural Support for Programming Languages
+and Operating Systems (ASPLOS ’89), 1989.
+[18] Austin T. Clements, M. Frans Kaashoek, and Nick-
+olai Zeldovich. RadixVM: Scalable address spaces
+for multithreaded applications. In Proceedings of the
+8th ACM European Conference on Computer Systems
+(EuroSys ’13), 2013.
+[19] Bennett Cooper, Thomas R. W. Scogland, and Rong Ge.
+Shared Virtual Memory: Its Design and Performance
+Implications for Diverse Applications. In Proceedings
+of the 38th ACM International Conference on Super-
+computing (ICS ’24), 2024.
+[20] Severin Dicks, Lukas Heumos, Lilly May, Sara
+Jimenez, Philipp Angerer, Ilan Gold, Isaac Virshup,
+Felix Fischer, Michelle Gill, Melanie Boerries, Corey J
+Nolet, Tiffany J. Chen, and Fabian J. Theis. GPU-
+accelerated single-cell analysis at scale with rapids-
+singlecell. arXiv preprint arXiv:2603.02402, 2026.
+[21] Jonathon Evans, Michael Andersch, Vikram Sethi,
+Gonzalo Brito, and Vishal Mehta.
+NVIDIA Grace
+Hopper Superchip Architecture In-Depth.
+https:
+//developer.nvidia.com/blog/nvidia-grace
+-hopper-superchip-architecture-in-depth/,
+2022.
+[22] FastCGI Process Manager (FPM). https://www.ph
+p.net/manual/en/install.fpm.php.
+[23] Kaijie Guo, Dingji Li, Ben Luo, Yibin Shen, Kaihuan
+Peng, Ning Luo, Shengdong Dai, Chen Liang, Jian-
+ming Song, Hang Yang, Xiantao Zhang, and Zeyu Mi.
+VPRI: Efficient I/O Page Fault Handling via Software-
+Hardware Co-Design for IaaS Clouds. In Proceedings
+of the 30th ACM Symposium on Operating Systems
+Principles (SOSP ’24), 2024.
+[24] Heterogeneous Memory Management (HMM). https:
+//www.kernel.org/doc/html/v7.3/mm/hmm.ht
+ml.
+[25] Stratos Idreos, Fabian Groffen, Niels Nes, Stefan Mane-
+gold, Sjoerd Mullender, and Martin Kersten. Mon-
+etDB: Two Decades of Research in Column-oriented
+Database Architectures. Bulletin of the Technical Com-
+mittee on Data Engineering, 35(1):40–45, 2012.
+[26] Installing the Ubuntu Server. https://docs.nvidi
+a.com/dccpu/ubuntu-install-guide/install
+-the-ubuntu-server.html.
+[27] Intel Data Streaming Accelerator Architecture Speci-
+fication. Revision 3.0. https://www.intel.com/co
+ntent/www/us/en/content-details/857060/in
+tel-data-streaming-accelerator-architect
+ure-specification.html, 2025.
+[28] Intel DSA Transparent Offload Library. https://gi
+thub.com/intel/DTO.
+[29] Intel In-Memory Analytics Accelerator (Intel IAA) Ar-
+chitecture Specification. Revision 3.1. https://ww
+w.intel.com/content/www/us/en/content-det
+ails/721858/intel-in-memory-analytics-acc
+elerator-architecture-specification.html,
+2026.
+[30] Intel Query Processing Library (Intel QPL). https:
+//github.com/intel/qpl.
+[31] Intel Virtualization Technology for Directed I/O Archi-
+tecture Specification. Revision 5.20. https://www.
+intel.com/content/www/us/en/content-detai
+ls/919688/intel-virtualization-technolog
+y-for-directed-i-o-architecture-specifica
+tion.html, 2026.
+[32] Intel Xeon Gold 6548Y+ Processor. https://www.
+intel.com/content/www/us/en/products/sku/2
+37564/intel-xeon-gold-6548y-processor-60m
+-cache-2-50-ghz/specifications.html, 2023.
+[33] Fabian Isensee, Paul F. Jaeger, Simon A. A. Kohl, Jens
+Petersen, and Klaus H. Maier-Hein. nnU-Net: a self-
+configuring method for deep learning-based biomedi-
+cal image segmentation. Nature Methods, 18(2):203–
+211, 2021.
+[34] Avi Kivity and Yaniv Kamay. virt/kvm/kvm_main.c.
+https://git.kernel.org/pub/scm/linux/kerne
+l/git/torvalds/linux.git/tree/virt/kvm/kvm
+_main.c?h=v7.3.
+[35] Avi Kivity, Yaniv Kamay, Dor Laor, Uri Lublin, and
+Anthony Liguori. kvm: the Linux Virtual Machine
+14
+
+
+Monitor. In Proceedings of the Linux Symposium, Vol-
+ume 1 (OLS ’07), 2007.
+[36] Andi Kleen. numactl. https://github.com/numac
+tl/numactl.
+[37] Mohan Kumar, Steffen Maass, Sanidhya Kashyap, Ján
+Veselý, Zi Yan, Taesoo Kim, Abhishek Bhattacharjee,
+and Tushar Krishna. LATR: Lazy Translation Coher-
+ence. In Proceedings of the 23rd International Confer-
+ence on Architectural Support for Programming Lan-
+guages and Operating Systems (ASPLOS ’18), 2018.
+[38] Reese Kuper, Ipoom Jeong, Yifan Yuan, Ren Wang,
+Narayan Ranganathan, Nikhil Rao, Jiayu Hu, Sanjay
+Kumar, Philip Lantz, and Nam Sung Kim. A Quan-
+titative Analysis and Guidelines of Data Streaming
+Accelerator in Modern Intel Xeon Scalable Proces-
+sors. In Proceedings of the 29th ACM International
+Conference on Architectural Support for Program-
+ming Languages and Operating Systems, Volume 2
+(ASPLOS ’24), 2024.
+[39] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying
+Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gon-
+zalez, Hao Zhang, and Ion Stoica. Efficient Memory
+Management for Large Language Model Serving with
+PagedAttention. In Proceedings of the 29th ACM Sym-
+posium on Operating Systems Principles (SOSP ’23),
+2023.
+[40] Andres Lagar-Cavilla, Junwhan Ahn, Suleiman Souh-
+lal, Neha Agarwal, Radoslaw Burny, Shakeel Butt,
+Jichuan Chang, Ashwin Chaugule, Nan Deng, Junaid
+Shahid, Greg Thelen, Kamil Adam Yurtsever, Yu Zhao,
+and Parthasarathy Ranganathan.
+Software-Defined
+Far Memory in Warehouse-Scale Computers. In Pro-
+ceedings of the 24th International Conference on Ar-
+chitectural Support for Programming Languages and
+Operating Systems (ASPLOS ’19), 2019.
+[41] Leslie Lamport. Specifying Systems: The TLA+ Lan-
+guage and Tools for Hardware and Software Engineers.
+Addison-Wesley Professional, first edition, 2002.
+[42] Alexey Lavrov and David Wentzlaff.
+HyperTRIO:
+Hyper-Tenant Translation of I/O Addresses. In Pro-
+ceedings of the ACM/IEEE 47th Annual International
+Symposium on Computer Architecture (ISCA ’20),
+2020.
+[43] Ilya Lesokhin, Haggai Eran, Shachar Raindel, Guy
+Shapiro, Sagi Grimberg, Liran Liss, Muli Ben-Yehuda,
+Nadav Amit, and Dan Tsafrir.
+Page Fault Support
+for Network Controllers. In Proceedings of the 22nd
+International Conference on Architectural Support
+for Programming Languages and Operating Systems
+(ASPLOS ’17), 2017.
+[44] Bingyao Li, Yanan Guo, Yueqi Wang, Aamer Jaleel,
+Jun Yang, and Xulong Tang.
+IDYLL: Enhancing
+Page Translation in Multi-GPUs via Light Weight
+PTE Invalidations. In Proceedings of the 56th Annual
+IEEE/ACM International Symposium on Microarchi-
+tecture (MICRO ’23), 2023.
+[45] Junjie Li, Yinzhi Wang, Xiao Liang, and Hang Liu.
+Automatic BLAS Offloading on Unified Memory Ar-
+chitecture: A Study on NVIDIA Grace-Hopper. In Pro-
+ceedings of the Practice and Experience in Advanced
+Research Computing (PEARC ’24), 2024.
+[46] linux-nvidia-7.0. https://launchpad.net/ubuntu
+/+source/linux-nvidia-7.0.
+[47] Michael I Love, Wolfgang Huber, and Simon Anders.
+Moderated estimation of fold change and dispersion
+for RNA-seq data with DESeq2. Genome Biology,
+15(12):550, 2014.
+[48] Moshe Malka, Nadav Amit, Muli Ben-Yehuda, and
+Dan Tsafrir.
+rIOMMU: Efficient IOMMU for I/O
+Devices that Employ Ring Buffers. In Proceedings
+of the 20th International Conference on Architectural
+Support for Programming Languages and Operating
+Systems (ASPLOS ’15), 2015.
+[49] Moshe Malka, Nadav Amit, and Dan Tsafrir. Efficient
+Intra-Operating System Protection Against Harmful
+DMAs.
+In Proceedings of the 13th USENIX Con-
+ference on File and Storage Technologies (FAST ’15),
+2015.
+[50] Alex Markuze, Adam Morrison, and Dan Tsafrir. True
+IOMMU Protection from DMA Attacks: When Copy
+is Faster than Zero Copy.
+In Proceedings of the
+21st International Conference on Architectural Support
+for Programming Languages and Operating Systems
+(ASPLOS ’16), 2016.
+[51] Alex Markuze, Igor Smolyar, Adam Morrison, and
+Dan Tsafrir. DAMN: Overhead-Free IOMMU Pro-
+tection for Networking. In Proceedings of the 23rd
+International Conference on Architectural Support
+for Programming Languages and Operating Systems
+(ASPLOS ’18), 2018.
+[52] Hasan Al Maruf, Hao Wang, Abhishek Dhanotia, Jo-
+hannes Weiner, Niket Agarwal, Pallab Bhattacharya,
+Chris Petersen, Mosharaf Chowdhury, Shobhit Kanau-
+jia, and Prakash Chauhan.
+TPP: Transparent Page
+Placement for CXL-Enabled Tiered-Memory. In Pro-
+ceedings of the 28th ACM International Conference on
+Architectural Support for Programming Languages and
+Operating Systems, Volume 3 (ASPLOS ’23), 2023.
+15
+
+
+[53] Memcached. https://memcached.org/.
+[54] memtier_benchmark. https://github.com/redis
+/memtier_benchmark.
+[55] Multi-Gen LRU. https://www.kernel.org/doc/h
+tml/v7.3/mm/multigen_lru.html.
+[56] Alan Nair, Sandeep Kumar, Aravinda Prasad, Ying
+Huang, Andy Rudoff, and Sreenivas Subramoney. Tele-
+scope: Telemetry for Gargantuan Memory Footprint
+Applications. In Proceedings of the 2024 USENIX An-
+nual Technical Conference (USENIX ATC ’24), 2024.
+[57] nginx. https://nginx.org/.
+[58] NVIDIA Linux Open GPU Kernel Module Source.
+https://github.com/NVIDIA/open-gpu-kerne
+l-modules/tree/580.178.04, 2026.
+[59] Lena E. Olson, Jason Power, Mark D. Hill, and
+David A. Wood.
+Border Control: Sandboxing Ac-
+celerators.
+In Proceedings of the 48th Annual
+IEEE/ACM International Symposium on Microarchi-
+tecture (MICRO ’15), 2015.
+[60] Operating System Settings. https://docs.nvidia.
+com/dccpu/grace-perf-tuning-guide/os-set
+tings.html.
+[61] SeongJae Park, Yunjae Lee, and Heon Y. Yeom. Pro-
+filing Dynamic Data Access Patterns with Controlled
+Overhead and Quality. In Proceedings of the 20th In-
+ternational Middleware Conference Industrial Track
+(Middleware ’19), 2019.
+[62] PCI Express Base Specification. Revision 7.1. https:
+//pcisig.com/specification/pci-express-b
+ase-specification-revision-71, 2026.
+[63] Omer Peleg, Adam Morrison, Benjamin Serebrin, and
+Dan Tsafrir. Utilizing the IOMMU Scalably. In Pro-
+ceedings of the 2015 USENIX Annual Technical Con-
+ference (USENIX ATC ’15), 2015.
+[64] pgbench. https://www.postgresql.org/docs/14
+/pgbench.html.
+[65] PHP. https://www.php.net/.
+[66] Dustin Podell, Zion English, Kyle Lacey, Andreas
+Blattmann, Tim Dockhorn, Jonas Müller, Joe Penna,
+and Robin Rombach. SDXL: Improving Latent Diffu-
+sion Models for High-Resolution Image Synthesis. In
+Proceedings of the International Conference on Learn-
+ing Representations (ICLR ’24), 2024.
+[67] PostgreSQL. https://www.postgresql.org/.
+[68] Qwen Team. Qwen3 Technical Report. arXiv preprint
+arXiv:2505.09388, 2025.
+[69] Mark Raasveldt and Hannes Mühleisen. DuckDB: an
+Embeddable Analytical Database. In Proceedings of
+the 2019 International Conference on Management of
+Data (SIGMOD ’19), 2019.
+[70] Jeff Rasley, Samyam Rajbhandari, Olatunji Ruwase,
+and Yuxiong He. DeepSpeed: System Optimizations
+Enable Training Deep Learning Models with Over 100
+Billion Parameters. In Proceedings of the 26th ACM
+SIGKDD International Conference on Knowledge Dis-
+covery & Data Mining (KDD ’20), 2020.
+[71] Amanda Raybuck, Tim Stamler, Wei Zhang, Mattan
+Erez, and Simon Peter. HeMem: Scalable Tiered Mem-
+ory Management for Big Data Applications and Real
+NVM. In Proceedings of the 28th ACM Symposium on
+Operating Systems Principles (SOSP ’21), 2021.
+[72] Redis. https://redis.io/.
+[73] Jie Ren, Samyam Rajbhandari, Reza Yazdani Am-
+inabadi, Olatunji Ruwase, Shuangyan Yang, Minjia
+Zhang, Dong Li, and Yuxiong He. ZeRO-Offload: De-
+mocratizing Billion-Scale Model Training. In Proceed-
+ings of the 2021 USENIX Annual Technical Conference
+(USENIX ATC ’21), 2021.
+[74] Xiang (Jenny) Ren, Kirk Rodrigues, Luyuan Chen,
+Camilo Vega, Michael Stumm, and Ding Yuan. An
+Analysis of Performance Evolution of Linux’s Core
+Operations. In Proceedings of the 27th ACM Sym-
+posium on Operating Systems Principles (SOSP ’19),
+2019.
+[75] RISC-V IOMMU Architecture Specification. Version
+v1.0.1, Release 20260222. https://github.com/r
+iscv-non-isa/riscv-iommu/releases/tag/20
+260222, 2026.
+[76] Benny Rubin, Saksham Agarwal, Qizhe Cai, and
+Rachit Agarwal. Fast & Safe IO Memory Protection.
+In Proceedings of the 30th ACM Symposium on Oper-
+ating Systems Principles (SOSP ’24), 2024.
+[77] Gabin Schieffer, Jacob Wahlgren, Jie Ren, Jennifer Faj,
+and Ivy Peng. Harnessing Integrated CPU-GPU Sys-
+tem Memory for HPC: a first look into Grace Hopper.
+In Proceedings of the 53rd International Conference
+on Parallel Processing (ICPP ’24), 2024.
+[78] Shared Virtual Addressing (SVA) with ENQCMD. ht
+tps://www.kernel.org/doc/html/v7.3/arch/x8
+6/sva.html.
+16
+
+
+[79] TensorRT LLM. https://github.com/NVIDIA/Te
+nsorRT-LLM.
+[80] Kun Tian, Yu Zhang, Luwei Kang, Yan Zhao, and
+Yaozu Dong. coIOMMU: A Virtual IOMMU with
+Cooperative DMA Buffer Tracking for Efficient Mem-
+ory Management in Direct I/O.
+In Proceedings
+of the 2020 USENIX Annual Technical Conference
+(USENIX ATC ’20), 2020.
+[81] tools/testing/selftests/mm/ksm_tests.c.
+https://git.kernel.org/pub/scm/linux/kerne
+l/git/torvalds/linux.git/tree/tools/testin
+g/selftests/mm/ksm_tests.c?h=v7.3.
+[82] tools/testing/selftests/mm/mremap_test.c.
+https://git.kernel.org/pub/scm/linux/kerne
+l/git/torvalds/linux.git/tree/tools/testin
+g/selftests/mm/mremap_test.c?h=v7.3.
+[83] Torch Compile & Prefill CUDA Graph. https://nv
+idia.github.io/TensorRT-LLM/1.3.0/feature
+s/torch_compile_and_piecewise_cuda_graph.h
+tml.
+[84] TPC BENCHMARK B Standard Specification. Revi-
+sion 2.0. https://www.tpc.org/tpcb/spec/tpcb
+_current.pdf, 1994.
+[85] TPC BENCHMARK H (Decision Support) Standard
+Specification. Revision 3.0.1. https://www.tpc.or
+g/TPC_Documents_Current_Versions/pdf/TPC
+-H_v3.0.1.pdf, 2022.
+[86] Valkey. https://github.com/valkey-io/valkey.
+[87] Jan Vesely, Arkaprava Basu, Mark Oskin, Gabriel H.
+Loh, and Abhishek Bhattacharjee. Observations and
+Opportunities in Architecting Shared Virtual Memory
+for Heterogeneous Systems. In Proceedings of the
+IEEE International Symposium on Performance Analy-
+sis of Systems and Software (ISPASS ’16), 2016.
+[88] Carlos Villavieja, Vasileios Karakostas, Lluis Vilanova,
+Yoav Etsion, Alex Ramirez, Avi Mendelson, Nacho
+Navarro, Adrián Cristal, and Osman S. Unsal. DiDi:
+Mitigating The Performance Impact of TLB Shoot-
+downs Using A Shared TLB Directory. In Proceedings
+of the International Conference on Parallel Architec-
+tures and Compilation Techniques (PACT ’11), 2011.
+[89] vm-scalability. https://git.kernel.org/pub/scm
+/linux/kernel/git/wfg/vm-scalability.git/.
+[90] Patrick von Platen, Suraj Patil, Anton Lozhkov, Pe-
+dro Cuenca, Nathan Lambert, Kashif Rasul, Mishig
+Davaadorj, Dhruv Nair, Sayak Paul, William Berman,
+Yiyi Xu, Steven Liu, and Thomas Wolf. Diffusers:
+State-of-the-art diffusion models. https://github
+.com/huggingface/diffusers, 2022.
+[91] Yang Wang, G. M. Stocks, W. A. Shelton, D. M. C.
+Nicholson, Z. Szotek, and W. M.
+Temmerman.
+Order-N Multiple Scattering Approach to Electronic
+Structure Calculations.
+Physical Review Letters,
+75(15):2867–2870, 1995.
+[92] Yuansen Wang, Teng Ma, Yuanhui Luo, Dongbiao He,
+Zheng Liu, and Yunpeng Chai. LightDSA: Enabling
+Efficient DSA Through Hardware-Aware Transparent
+Optimization. In Proceedings of the 21st European
+Conference on Computer Systems (EuroSys ’26), 2026.
+[93] Yun Wang, Liang Chen, Jie Ji, Xianting Tian, Ben Luo,
+Zhixiang Wei, Zhibai Huang, Kailiang Xu, Kaihuan
+Peng, Kaijie Guo, Ning Luo, Guangjian Wang, Sheng-
+dong Dai, Yibin Shen, Jiesheng Wu, and Zhengwei
+Qi. To PRI or Not To PRI, That’s the question. In
+Proceedings of the 19th USENIX Symposium on Oper-
+ating Systems Design and Implementation (OSDI ’25),
+2025.
+[94] will-it-scale. https://github.com/antonblanch
+ard/will-it-scale.
+[95] Thomas Wolf, Lysandre Debut, Victor Sanh, Julien
+Chaumond, Clement Delangue, Anthony Moi, Pier-
+ric Cistac, Tim Rault, Rémi Louf, Morgan Funtowicz,
+Joe Davison, Sam Shleifer, Patrick von Platen, Clara
+Ma, Yacine Jernite, Julien Plu, Canwen Xu, Teven
+Le Scao, Sylvain Gugger, Mariama Drame, Quentin
+Lhoest, and Alexander M. Rush. Transformers: State-
+of-the-Art Natural Language Processing. In Proceed-
+ings of the 2020 Conference on Empirical Methods in
+Natural Language Processing: System Demonstrations
+(EMNLP ’20), 2020.
+[96] wrk. https://github.com/wg/wrk.
+[97] Yuan Yu, Panagiotis Manolios, and Leslie Lamport.
+Model Checking TLA+ Specifications. In Proceedings
+of the 10th IFIP WG10.5 Advanced Research Working
+Conference on Correct Hardware Design and Verifica-
+tion Methods (CHARME ’99), 1999.
+[98] David Zalman, Nizan Kafman-Raz, Omer Daube, and
+Nadav Amit. How to Move an Immovable Page. In Pro-
+ceedings of the 32nd ACM International Conference on
+Architectural Support for Programming Languages and
+Operating Systems, Volume 1 (ASPLOS ’27), 2026.
+[99] Ryan Zezeski. libMicro. https://github.com/rze
+zeski/libMicro.
+17
+
+
+[100] Yangyu Zhang, Lei Chen, Chunwei Xia, Shuaijiang
+Li, Shuoming Zhang, Zhicheng Li, Qianqi Sun, Jiawei
+Xiao, Ruiyuan Xu, Ao Chen, Guangli Li, Xiaobing
+Feng, Huimin Cui, Chenxi Wang, and Jiacheng Zhao.
+MoonBright: A GPU Memory Allocator with Device-
+Side Page Table Materialization and Deferred TLB
+Coherence. In Proceedings of the 20th USENIX Sym-
+posium on Operating Systems Design and Implementa-
+tion (OSDI ’26), 2026.
+[101] zlib-accel. https://github.com/intel/zlib-acc
+el.
+[102] zswap. https://www.kernel.org/doc/html/v7.3
+/admin-guide/mm/zswap.html.
+18

@@ -1,0 +1,1922 @@
+Nested Virtualization for Arm CCA
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+1National Taiwan University
+2Graz University of Technology
+{r12944035, r12922160, shihwei}@csie.ntu.edu.tw, li-chung.chiang@tugraz.at
+Abstract
+The confidential virtual machine (CVM) ecosystem for Arm is frag-
+mented between legacy systems built on Arm’s Virtualization Ex-
+tensions (VE), such as the pKVM hypervisor framework, and the
+newer Arm Confidential Compute Architecture (CCA), which lever-
+ages emerging hardware-rooted features. These systems are archi-
+tecturally incompatible because they rely on disparate hardware
+primitives and software interfaces. This lack of interoperability
+limits deployability and migration of established confidential work-
+loads across Arm hardware. We present CCAnest, a new system
+that enables execution of Arm’s legacy VE-based hypervisors di-
+rectly on emerging CCA hardware, bridging the compatibility gap.
+CCAnest uses nested virtualization to efficiently expose VE to a
+hypervisor running within a Realm, allowing it to execute and host
+its VMs directly. CCAnest inherits CCA’s design principles and pre-
+serves a small attack surface through hardware-assisted memory
+shadowing. To our knowledge, CCAnest is the first system to run
+unmodified hypervisors within Arm CCA Realms. It transparently
+hosts unmodified multiprocessor hypervisors, including pKVM and
+mainline KVM, allowing them to run and migrate their VMs within
+the Arm CCA environment.
+CCS Concepts
+• Software and its engineering →Virtual machines; • Security
+and privacy →Virtualization and security.
+Keywords
+Arm CCA, confidential computing, nested virtualization
+1
+Introduction
+The widespread deployment of Virtual Machines (VMs) in multi-
+tenant, shared infrastructures has elevated critical security con-
+cerns. A malicious actor with control of the hypervisor can com-
+promise the integrity and confidentiality of all workloads run-
+ning in hosted VMs. To mitigate this threat, Confidential Virtual
+Machines (CVMs) have been introduced. CVMs utilize hardware-
+rooted trusted execution environments to isolate their guest user’s
+code and data from the privileged hypervisor host, including the
+underlying host operating system kernel (e.g., Linux).
+Driven by the rapid adoption of Arm-based hardware, various
+CVM frameworks have emerged for the Arm ecosystem [17, 26,
+34, 35]. Due to the lack of hardware-based CVM support, earlier
+frameworks relied on legacy Arm Virtualization Extensions (VE)
+to protect CVMs from the host hypervisor. For instance, the pKVM
+hypervisor framework [26] retrofits KVM to deploy CVMs, denoted
+protected VMs (pVMs), that are isolated from the host Linux.
+On the other hand, Arm recently introduced the Confidential
+Compute Architecture (CCA) in Armv9.2-A to provide hardware-
+enforced CVM support via Realm Management Extension (RME).
+RME introduces a dedicated security state—the Realm world—where
+a trusted firmware component, the Realm Management Monitor
+(RMM), works alongside with an EL3 monitor to enforce protection
+of CVMs, denoted Realms. The commodity KVM [3, 36] has since
+been extended to host Realms on CCA hardware.
+The two CVM frameworks for Arm diverge fundamentally across
+their entire stack. pKVM and CCA rely on distinct hardware iso-
+lation mechanisms and expose incompatible interfaces to the host
+and guest, lacking direct interoperability: pVMs cannot execute on
+or migrate to CCA-enabled systems, and vice versa. pKVM is al-
+ready used in practice [7]. For example, the Android Virtualization
+Framework (AVF) [44] integrates pKVM to host pVMs. To support
+such deployments on CCA hardware, previous work [29] ports the
+software originally running within pVMs to execute inside CCA
+Realms. However, this approach neither addresses the heteroge-
+neous hypervisor designs and CVM abstractions across systems nor
+provides direct execution support for migrating pVMs to the Arm
+CCA platform. Existing pKVM deployments should run on CCA
+hardware without modifying the hypervisor or its pVMs. More
+broadly, users cannot run their own hypervisor [17, 34] inside a
+Realm today because CCA does not expose Arm VE to Realms.
+To address the compatibility challenges, we introduce CCAnest,
+an Arm CCA-based framework that bridges divergent hypervi-
+sor designs. Unlike previous approaches, CCAnest enables nested
+virtualization, allowing the direct execution of an unmodified, VE-
+dependent secure hypervisor, such as pKVM, within a Realm. This
+design enables the hypervisor to instantiate, manage, and run CVMs
+and support their migration from legacy Arm platforms to environ-
+ments that support Arm CCA. Unlike earlier work [48], which uses
+nested virtualization to expose the host’s confidential computing
+features to the guest, CCAnest instead virtualizes Arm VE artifacts,
+including the hypervisor mode (EL2), to Realms. To achieve effi-
+ciency, CCAnest leverages Arm’s hardware extensions for nested
+virtualization [10], which provide an optimized trap-and-emulate
+infrastructure. When executing in a virtualized EL2, it handles most
+of a Realm’s accesses to privileged system registers natively in an
+in-memory register file, while trapping a small subset of sensitive
+operations that require emulation.
+In commodity hypervisors such as KVM, all components support-
+ing nested virtualization reside in the host hypervisor and operate
+directly on guest CPU and memory state. This structure is incom-
+patible with Arm CCA and cannot be directly reused to support
+nested virtualization for Realms. CCA isolates each Realm’s private
+CPU and memory resources from the host. It confines operations
+that require access to those resources to the RMM, while delegating
+more complex functions, such as resource allocation and interrupt
+virtualization, to the untrusted host hypervisor.
+CCAnest builds on established mechanisms for nested CPU,
+memory, interrupt, and timer virtualization, and restructures them
+1
+arXiv:2612.14153v1  [cs.OS]  9 Dec 2026
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+along CCA’s trust boundary, retaining CCA’s security invariants
+and a small attack surface. CCAnest extends the RMM to provide
+the features that require access to a Realm’s private CPU and mem-
+ory. The RMM provides CPU virtualization, including instruction
+emulation, context switching, and exception injection. CCAnest
+employs a shadow paging scheme to fold the translations of the
+stage-2 page tables (S2PTs) managed by a guest hypervisor within
+a Realm, enabling its guests to access the machine’s physical mem-
+ory. CCAnest repurposes the Realm Translation Tables (RTTs), the
+S2PTs provided by Arm CCA for each Realm, as shadow page ta-
+bles, denoted shadow RTTs. CCAnest tasks the RMM to manage
+the mappings of shadow RTTs. Consistent with Arm CCA, CCAn-
+est relies on the host to provide nested virtualization functionality
+for interrupts and memory allocation. CCAnest multiplexes the
+virtualized interrupt states that a Realm’s hypervisor maintains for
+its guest onto the underlying hardware, thereby enabling efficient
+use of Arm’s hardware-assisted interrupt virtualization.
+To implement shadow paging, the RMM must reflect the S2PT
+translations built by guest hypervisors within Realms in the shadow
+RTTs. This poses a unique challenge to CCAnest’s design for Arm
+CCA. To minimize the attack surface in the original CCA, the RMM
+keeps its address space minimal, including only mappings of its
+code and data, but not Realm memory. To access Realm memory,
+the RMM must create temporary memory mappings and unmap
+them upon completion. CCAnest extends the RMM to provide a
+software page table walker (PTW) to synchronize mappings from
+the Realm guest to the shadow RTTs. Crucially, because the guest
+page tables and the RTT hierarchies are initially unmapped within
+the RMM’s address space, accessing them in the PTW triggers a
+cascade of page-mapping and unmapping operations, complicating
+design and degrading performance. To resolve this, the RMM’s
+PTW employs hardware-assisted memory shadowing. It uses Arm’s
+address translation (at) instruction to have the MMU traverse the
+RTT, without mapping any RTT page into the RMM’s address
+space. The instruction offers no mode that walks stage 2 alone;
+CCAnest obtains one by executing the two-stage form with stage-1
+translation disabled.
+To prototype CCAnest, we extended the RMM and the KVM
+host in Linux v6.16 to support nested virtualization in Realms.
+Unlike prior systems for nested virtualization on x86-based CVM
+platforms [20, 24, 48, 49], CCAnest supports running unmodified
+hypervisors within CVMs. In our implementation, an unmodified,
+trusted pKVM hypervisor runs within a Realm and transparently
+hosts multiple multiprocessor Linux-based pVMs. The implemen-
+tation also supports direct migration of pVMs to an Arm CCA
+environment. As in prior systems [20, 24, 48, 49], our prototype
+supports an alternative trust model in which both the guest hyper-
+visor and its host are fully trusted. Under this model, a mainline
+KVM hypervisor can run nested Linux VMs within a Realm.
+We evaluated the CCAnest prototype on emerging Arm hard-
+ware equipped with the nested virtualization extension and mea-
+sured the performance of nested guests across micro-level, server
+application, and multi-VM workloads with heterogeneous hypervi-
+sor/guest settings. In addition, building on the previous design [55,
+56], we extended pKVM to migrate a pVM from bare-metal pKVM
+into CCAnest (§6.5). To our knowledge, CCAnest is the first system
+to run unmodified hypervisors within Arm CCA Realms.
+2
+Background
+2.1
+Arm Virtualization Extensions
+Arm provides the hardware Virtualization Extensions (VE) to enable
+an unmodified guest OS running in VMs. Arm VE introduces a new
+CPU mode, Hyp (EL2), to run hypervisors. EL2 is more privileged
+than the existing kernel (EL1) and user (EL0) modes. To virtualize
+memory, Arm VE provides stage-2 page tables (S2PTs) to support
+nested paging. When VM is running, the hardware first walks the
+VM’s stage-1 page table (S1PT) to translate guest virtual addresses
+(gVA) to guest physical addresses (gPA), then traverses the S2PT to
+translate the gPA to host physical addresses (hPA). Arm features
+hardware-assisted interrupt virtualization via two Generic Inter-
+rupt Controller (GIC) interfaces. The hypervisor configures the GIC
+hypervisor interface to control and inject virtual interrupts into
+virtual machines (VMs). A virtual CPU interface enables guest VMs
+to perform interrupt acknowledgment (ACK) and end-of-interrupt
+(EOI) operations directly, eliminating the need to trap to the hy-
+pervisor. Arm VE provides two timers: virtual timers used by VMs
+and physical timers used by the hypervisor host. The hypervisor
+manages a VM’s timer states and injects virtual timer interrupts
+when the virtual timer expires.
+2.2
+Nested Virtualization
+Nested virtualization enables hypervisors to run another hypervisor
+within a VM, which, in turn, can run another VM. Conventionally,
+the hypervisor that runs on the hardware is called the host hyper-
+visor, or L0. The guest hypervisor is the hypervisor started by L0
+within the VM (L1). The VMs (or CVMs) created by the guest hy-
+pervisor (i.e., the L1 hypervisor) are generally referred to as nested
+VMs (L2). For simplicity, we use the terms L0, L1, L2 in the rest of
+the paper to refer to the respective principals. To efficiently support
+nested virtualization, modern solutions leverage hardware virtu-
+alization extensions by multiplexing nested hypervisors and their
+guests on a single physical host. The L0 hypervisors achieve this by
+virtualizing the hardware virtualization extensions, allowing the
+L1 to use them as if it were running directly on the hardware.
+Hardware Nested Virtualization Extensions for Arm. Since
+Armv8.3-A, Arm has extended the architecture to support running
+an unmodified hypervisor within a VM. The hardware extensions,
+denoted NV/NV1, virtualize the EL2 mode in addition to EL1 and
+EL0 on the CPU. It enables the hypervisor to execute both the
+guest’s virtual EL2 (vEL2) and EL1 (vEL1) on hardware EL1. Arm
+provides a trap-and-emulate mechanism that routes guest vEL2’s
+sensitive operations, such as accesses to EL2 system registers, to the
+L0 hypervisor for emulation. Trap-and-emulate causes significant
+performance overhead [38]. In Armv8.4-A, Arm provides the NV2
+extensions [10] to optimize performance for nested virtualization.
+NV2 redirects the vast majority of system register accesses executed
+by vEL2 to a special page in memory, the VNCR, to avoid trapping.
+Arm NV2 exploits an insight that the registers stored in the VNCR
+affect only the execution of vEL1. Instead of trapping individual
+instructions, it suffices to first cache the updates, then coalesce and
+reflect the states to the hardware only upon entering vEL1 from
+vEL2. Arm requires a subset of the vEL2 system register values to be
+loaded onto hardware EL1 to mimic the EL2 execution environment.
+For instance, the value stored in the TTBR0_EL2 register, which
+2
+
+
+Nested Virtualization for Arm CCA
+EL3
+EL2
+EL1
+EL0
+App
+OS Kernel
+Realm
+RMM
+Monitor
+App
+Arm CCA
+Host
+App
+VMM
+Linux/KVM
+Realm World
+Non-Secure (NS) World
+App
+OS Kernel
+pVM
+Monitor
+App
+pKVM Framework
+Host
+App
+VMM
+Linux/KVM
+Non-Secure (NS) World
+pKVM
+Figure 1: Arm CVMs based on Linux KVM
+specifies the root-level page table for EL2 mode, is loaded onto the
+hardware’s TTBR0_EL1. Arm traps guest access to those EL2 regis-
+ters and redirects it to their EL1 counterparts to emulate the artifact.
+Since EL1 is shared, the hardware routes events that cause a transi-
+tion between vEL1 and vEL2 to L0, allowing it to perform a context
+switch. The hardware support focuses on CPU virtualization; L0 is
+extended to serve memory and interrupt virtualization.
+2.3
+Arm-based Confidential Virtual Machines
+Earlier efforts [26, 32, 34, 35, 52] leverage the legacy Arm VE fea-
+tures to enable CVMs on Arm platforms in the Non-Secure (NS)
+world. Notably, the pKVM framework [26] extends the Linux KVM
+hypervisor to incorporate a trusted pKVM hypervisor to protect
+CVMs, denoted pVMs, from an untrusted host, which includes KVM
+and a full Linux kernel (see Figure 1). pKVM executes at EL2 within
+an isolated address space and deprivileges the host to run at EL1.
+pKVM protects the confidentiality and integrity of the pVM’s
+CPU and memory from the untrusted host. It interposes pVM exits
+to save the vCPU registers from hardware to private memory, which
+the host cannot access. Before entering the CVM, pKVM loads the
+saved vCPU registers onto the hardware. To protect pVMs’ memory,
+in addition to the S2PT it manages for each pVM, pKVM enables
+stage-2 paging when the host runs. pKVM unmaps its own and
+pVMs’ private memory from the host S2PT to prevent access. The
+pKVM framework delegates to the host complex features that do not
+require access to the pVM’s vCPU or memory, including scheduling,
+resource allocation, and device drivers.
+Arm CCA was recently introduced to host CVMs [36], called
+Realms. It provides the Realm Management Extension (RME), en-
+abling a trusted RMM to isolate Realms from the untrusted host that
+includes a hypervisor and a host kernel such as Linux. RME creates
+a new execution environment, the Realm world, in which Realms
+and the RMM run. The Realm world is isolated from the NS world,
+where the host executes. Both worlds include the three privilege
+levels: EL0, EL1, and EL2. As shown in Figure 1, the RMM runs in
+EL2 of the Realm world to interpose exits and enters to Realms,
+which run in EL0 and EL1, similar to pKVM. The RMM saves the
+Realm’s vCPU states into a private in-memory Realm Execution
+Context (REC) structure. The RMM exposes the Realm Manage-
+ment Interface (RMI) that enable the host to manage, schedule, and
+allocate memory to Realms.
+Arm CCA provides a hardware mechanism to enforce a memory
+access control policy for each 4 KB page, denoted granules. On
+every memory access, the hardware checks the Granule Protection
+Table (GPT), which is managed by the EL3 monitor, to determine
+granule ownership. The RMM notifies the EL3 monitor to update
+the GPT to ensure the host cannot access memory assigned to the
+Realm world. The RMM also maintains a dedicated S2PT for each
+Realm, known as the Realm Translation Table (RTT). Under Arm
+CCA, the host allocates Realm memory and RTTs, which the RMM
+then assigns to the Realm to block further host access.
+Arm CCA delegates interrupt virtualization to the host, which
+manages the high-level virtualization logic and virtual devices,
+which are later programmed into the GIC hardware. Arm CCA
+assigns a Realm with the EL1 virtual timer. The RMM forwards
+the timer register values to the host. If the host concludes that the
+timer has expired, it injects a virtual interrupt into the Realm by
+updating the List Registers (LRs) on the GIC.
+Summary. The two commodity Arm CVM frameworks, pKVM
+and CCA, use divergent designs dictated by their hardware invari-
+ants, resulting in incompatible CVM abstractions and execution
+environments (summarized in Figure 1). This architectural hetero-
+geneity prevents seamless execution and migration of CVMs across
+platforms. CCAnest addresses this challenge.
+3
+Threat Model and Assumptions
+We assume a strong adversary who has fully compromised the host
+software stack in the NS world, including the host OS and hyper-
+visor. This adversary may attempt to inspect or modify memory
+pages and register states belonging to Realms. We assume the Arm
+hardware with RME, the RMM, and the EL3 monitor of the CCAn-
+est are trusted and bug-free. The RMM protects the confidentiality
+and integrity of a Realm’s CPU and memory against host attack-
+ers. Consistent with Arm CCA, we also assume that Realms adopt
+end-to-end I/O encryption and consider attacks against availability,
+potentially committed by a host that manipulates scheduling and
+resource allocation, to be outside our threat model. Side channels,
+hardware attacks, and physical attacks are also considered out of
+scope. CCAnest faithfully reflects the trust model and security prop-
+erties (e.g., VM-host and cross-VM isolation) that a hypervisor TCB
+hosted within a Realm enforces. For a Realm hosting a secure hy-
+pervisor, like pKVM, we assume that the TCB of the virtualization
+stack executing within a Realm is trusted and isolate its CVMs from
+its untrusted host.
+4
+Design
+4.1
+CCAnest Design
+Starting with version v6.16, the mainline Linux KVM has been
+extended to enable nested virtualization on Arm. As illustrated in
+Figure 2 (a), the L0 KVM incorporates components that provide
+nested virtualization support for the CPU, memory, interrupts, and
+timers. No extension is needed for I/O, as the L1 manages it on
+behalf of the L2 guest. KVM leverages Arm’s nested virtualization
+extensions to simplify its design to virtualize Arm VE.
+KVM currently supports nested virtualization only for NS-world
+VMs, not for Realms. One design, illustrated in Figure 2 (b), ex-
+tends KVM’s existing host-side implementation to Realms. How-
+ever, nested CPU virtualization and shadow paging require direct
+access to a Realm’s private CPU and memory state. Granting the
+3
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+Nested
+Virtualization
+Features:
+CPU
+Memory
+(Shadow Paging)
+Interrupt
+Timer
+VM
+App
+App
+OS Kernel
+Hypervisor
+Host
+App
+VMM
+Linux/KVM
+IE
+SM
+EIJ
+PTM
+PTW
+PTA
+vGIC
+TM
+(a) KVM nested
+Realm
+App
+App
+OS Kernel
+Hypervisor
+RMM
+Host
+App
+VMM
+Linux/KVM
+IE
+SM
+EIJ
+PTM
+PTW
+PTA
+vGIC
+TM
+(b) Design 1: KVM nested + CCA
+Realm
+App
+App
+OS Kernel
+Hypervisor
+N-RMM
+IE
+SM
+EIJ
+PTM
+PTW
+Host
+App
+VMM
+Linux/KVM
+PTA
+vGIC
+TM
+(c) Design 2: CCAnest
+Figure 2: Design Comparison of Nested Virtualization for KVM on Arm. Component Definitions. IE: Instruction Emulation. SM:
+State Multiplexing. EIJ: Exception Injection. PTM: Shadow PT Manager. PTW: Shadow PT Walker. PTA: Shadow PT Allocator.
+vGIC: vGIC Emulation. TM: Nested Timer Virtualization.
+host such access would violate Realm isolation. Conversely, mov-
+ing the entire nested virtualization implementation into the RMM
+would conflict with CCA’s principle of keeping the RMM minimal.
+Figure 2(c) illustrates the architecture of CCAnest, which par-
+titions the components required for nested virtualization across
+CCA’s trust boundary. The RMM hosts the components that re-
+quire access to a Realm’s private state: instruction emulation, state
+multiplexing, exception injection, the Shadow PT Manager, and
+the Shadow PT Walker. The remaining components reside on the
+host: the Shadow PT Allocator, vGIC emulation, and nested timer
+virtualization. This partitioning introduces two CCA-specific chal-
+lenges. First, because the RMM does not maintain mappings of
+Realm memory, a software walk of an L1-managed S2PT requires
+repeated temporary mappings. Second, CCA assigns a single RTT
+to each Realm, whereas each L1-managed S2PT requires a distinct
+shadow RTT. §4.1.2 describes how CCAnest addresses both chal-
+lenges. The resulting architecture enables both commodity KVM
+and trusted hypervisors such as pKVM to run transparently as L1
+hypervisors within a Realm and host L2 guests.
+4.1.1
+CPU Virtualization. Currently, Arm CCA allows Realms to
+run in vEL0 and vEL1. It does not provide a vEL2, nor does it expose
+the Arm VE to Realms. CCAnest addresses the limitations. As Arm
+provides the hardware nested virtualization extensions to the Realm
+world, CCAnest leverages them to enable nested virtualization
+within Realms. Like KVM, the RMM in CCAnest multiplexes both
+vEL1 and vEL2 of a Realm on the hardware EL1. Unlike KVM,
+which routes VM exits to EL2 in the NS world, CCAnest dispatches
+VM exits to EL2 within the Realm world to the RMM. CCAnest
+utilizes Arm’s VNCR redirection support to optimize performance.
+CCAnest delegates VNCR allocation for each Realm vCPU to the
+host. The RMM transfers VNCRs to the Realm to prevent host access.
+CCAnest extends the RECs to store EL2 registers. Upon a Realm
+exit, the RMM identifies the exit reason and injects exceptions into
+a Realm if L1 handling is required. For instance, it injects an MMIO
+exception to L1 if it spots an MMIO exit caused by L2. The RMM
+emulates instructions that must be handled via trap-and-emulate,
+including those that transition between vEL1 and vEL2, as well as
+instructions that access system registers and require immediate
+effect.
+The hvc instruction is used by EL1 to make hypercalls that re-
+quest services from the hypervisor running in EL2. The RMM han-
+dles hvc by injecting a virtual hypercall into the Realm. This is
+achieved by setting the program counter to the hypercall exception
+vector specified by the L1 hypervisor and context switching from
+vEL1 to vEL2. On the other hand, the vEL2 executes the eret instruc-
+tion to conduct an exception return, such as to resume a VM after
+an hvc is handled. eret returns from EL2 to a lower privileged mode,
+e.g., EL1. The RMM traps the invocation of eret and emulates it by
+context switching hardware EL1 from vEL2 to the target mode and
+setting the program counter to the address specified in the Realm’s
+exception link register ELR_EL2.
+4.1.2
+Memory Virtualization. Executing an L2 within a Realm re-
+quires navigating three layers of address translation: first, the L2
+S1PT translates an L2 guest virtual address (gVA) to an L2 guest
+physical address (gPA); second, an L1-managed L2-S2PT translates
+that L2 gPA to an L1 gPA; and finally, the RMM-managed RTT
+translates the L1 gPA to the host physical address (hPA). Addition-
+ally, the L1 secure hypervisor manages an host S2PT that uses an
+identity map for host access control. This creates an architectural
+conflict with Arm CCA, which assigns each Realm to a single RTT
+that supports only two address translation layers.
+CCAnest employs a shadow paging scheme to concatenate the
+translation of L1-managed S2PTs with the RTT that the RMM man-
+ages for L1, into a single translation. In addition to the RTT orig-
+inally managed by the RMM for each Realm, CCAnest builds a
+shadow page table, denoted shadow RTT, for each S2PT that a
+L1 manages. When the shadow RTT is used in conjunction with
+an S1PT (e.g., L2’s S1PT), end-to-end address translations can be
+performed, from the L2 gVA to the hPA. The RMM context switches
+shadow RTTs to the hardware to reflect the intended memory trans-
+lation effects of a Realm. When the Realm traps due to eret, the RMM
+infers the value of the VTTBR_EL2 register from VNCR, where the
+base of the L1-managed S2PT is saved, and context switches the
+hardware’s VTTBR_EL2 to the respective shadow RTT.
+CCA splits page table management from resource allocation.
+CCAnest ensures consistency with CCA’s established design, pre-
+serving its security invariant and deployability. It extends the
+RMM to provide a Shadow PT Manager (PTM) and a software-based
+Shadow PT Walker (PTW) that require access to a Realm’s private
+memory, while offloading allocation of shadow RTT and memory
+to the host. The Shadow PTM manages mappings of shadow RTTs,
+while the Shadow PTW traverses the L1-managed S2PTs.
+Shadow Page Fault Handling. CCAnest extends the RMM to
+handle page faults triggered by shadow RTTs. When a page fault
+occurs during L2 execution, the RMM invokes the Shadow PTW
+to traverse the Realm’s L1-managed S2PT to acquire two pieces
+4
+
+
+Nested Virtualization for Arm CCA
+L2 gPA
+L1-managed
+S2PT
+L1 gPA
+L1-managed
+VTTBR_EL2
+Table
+Level 0 S2PT
+Level 1 S2PT
+base address
+Table
+Level 1 S2PT
+Continue to Translate:
+• Level 2 S2PT base address
+• Level 3 S2PT base address
+• target 4K page frame
+L1 gPA
+RMM-managed
+RTT
+hPA
+AT s12e1r
+Figure 3: Hardware-assisted shadow PTW using AT to trans-
+late L1 gPA of a 4-Level L1-managed S2PT
+of information: (1) faulting L1 gPA and (2) attributes, such as the
+permission setting. If the gPA is unmapped, the RMM injects a page
+fault into the Realm, prompting the L1 hypervisor to allocate a gPA
+and resolve the fault. When the L2 is resumed, since the address
+remains unmapped in the shadow RTT, a subsequent access traps
+to the RMM again. The RMM then invokes the Shadow PTW to
+acquire the newly allocated L1 gPA and forwards the fault to the
+host, which passes a granule for the mapping through an RMI. The
+RMM translates the L1 gPA to the hPA through the RTT, and builds
+the L2 gPA-to-hPA mapping in the shadow RTT only if the granule
+matches this hPA.
+The traversals of S2PTs, done by the Shadow PTW, pose unique
+challenges because the RMM, by default, cannot access Realm mem-
+ory, which is unmapped in the RMM’s address space. CCA adopts
+the least-privilege principle to reduce its attack surface. The RMM’s
+address space includes minimal persistent mappings for its code,
+data, and stack, which are essential for execution. At runtime, the
+RMM temporarily maps memory into its address space when needed
+and unmaps it when the mapping is no longer in use. This differs
+from legacy hypervisor designs that persistently map the entire
+physical memory to the virtual address space.
+One approach to address this challenge is to maintain a per-
+sistent mapping of all Realm memory within the RMM’s address
+space. However, this approach increases the RMM’s attack surface
+and conflicts with Arm CCA’s design principles. Alternatively, to
+preserve a small address space, the RMM can create a temporary
+mapping for the page table at each level during S2PT traversal
+and unmap it immediately after use. In the RMM, constructing
+each temporary mapping requires resolving the hPA of the L1-
+managed S2PTs, which are addressed in L1 gPAs. The RMM can
+traverse the RTT hierarchy to obtain the hPA corresponding to an
+L1-managed S2PT. However, the RTTs themselves are not mapped
+into the RMM’s address space. Consequently, to translate the L1
+gPA of an L1-managed S2PT at a given level, the RMM must first
+map all RTT entries at every level involved in the translation of that
+L1 gPA, and unmap them once the traversal is complete. By default,
+the RTT includes 4 levels. This means that locating the tables of a
+4-level L1-managed S2PT alone requires 16 map-unmaps of RTT
+pages. These frequent operations add performance overhead.
+Hardware-Assisted Memory Shadowing. We introduce a
+hardware-assisted memory shadowing scheme to optimize the cost
+in RTT traversals in building a Shadow PTW within the RMM.
+Arm’s at (address translation) instruction lets software ask the
+MMU to translate an input address for an intended read or write
+access, in either a single-stage or a two-stage mode. It reports
+the result in the PAR_EL1 register: the output address if the walk
+completes, or an error value otherwise.
+However, the at instruction does not support traversing a stan-
+dalone RTT, the RMM-managed S2PT; its single-stage translation
+mode supports traversal of an S1PT, but not an S2PT. It traverses
+S2PTs only in the two-stage translation mode, in which both the
+S1PT and the S2PT are traversed. CCAnest executes the two-stage
+mode with stage-1 translation disabled, so that the MMU walks the
+RTT alone. KVM’s nested virtualization support also executes at,
+but for a different purpose: it emulates an at instruction issued by a
+guest hypervisor [37]. CCAnest instead uses at inside the Shadow
+PTW to simplify its implementation.
+We use Arm’s at s12e1r instruction to translate an L1 gPA into a
+corresponding hPA as illustrated in Figure 3. Before executing the
+instruction, the RMM makes the following changes temporarily and
+restores the settings afterward. It first clears the TGE and sets E2H
+bits in the HCR_EL2 register such that the at instruction performs
+a two-stage address translation as if executing from EL1. It also sets
+the VM bit in HCR_EL2 to enable stage-2 translation. To support
+a stage-2-only traversal, the RMM explicitly clears the M bit in
+Arm’s SCTLR_EL1 register to disable paging for EL1 execution. This
+effectively bypasses stage-1 translation and proceeds with stage-2
+translation using the L1 gPA. The RMM also updates the hardware’s
+VTTBR_EL2 to point to the faulting Realm’s RMM-managed RTT,
+which translates the L1 gPA to the correct hPA. In CCAnest, the
+RMM ensures that the host cannot invalidate this translation while
+a shadow RTT still uses it.
+Each walk involves (1) saving and restoring three system reg-
+isters (HCR_EL2, SCTLR_EL1, and VTTBR_EL2) and (2) executing
+the at instruction. The RMM reserves a VMID that is assigned to
+no Realm for this walk, thus avoiding TLB conflicts while a Realm
+executes. The RMM invalidates the TLB entries of the reserved
+VMID on the local CPU after each walk. The at walk adds no cache
+footprint compared to a software walk.
+Shadow RTT Synchronization. CCAnest ensures that shadow
+RTTs accurately reflect S2PTs managed by the L1 hypervisor. The
+synchronization mechanism can be implemented using a memory
+trace [11, 27] by write-protecting the L2 S2PTs managed by the
+secure hypervisor. This, however, requires identifying pages used
+as S2PTs and handling write faults caused by page table updates,
+thereby adding performance overhead and development complexity.
+Instead, CCAnest adopts the same design as KVM, synchronizing
+shadow page tables after the L1 hypervisor invalidates the TLB
+following page table updates to ensure translation consistency.
+CCAnest traps TLB maintenance operations to the RMM to capture
+explicit updates to L2 S2PTs. The RMM handles the trap, recon-
+ciles the conflicting entries between a N-Realm CVM’s S2PT and
+the shadow RTT, and performs the intended TLB maintenance. As
+in KVM, we assume that L1 enforces the break-before-make se-
+quence [10] to invalidate old entries before making an update, such
+that the PTW receives synchronous results.
+VMID assignment. The RMM currently allocates a single VMID
+for a given Realm. However, because CCAnest supports multiple
+5
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+translation contexts within a single Realm, we extend the RMM
+to allocate a unique VMID to each shadow RTT. This approach
+leverages hardware-level TLB tagging to enforce strict isolation
+between entities.
+Stale shadow mappings. In CCA, the host can ask the RMM to
+unmap a page from the RTT of a running Realm (DATA_DESTROY
+in Table 1) without the Realm’s consent [9]. In CCAnest, a Realm
+has shadow RTTs in addition to its RTT, so such an RMI can leave
+them inconsistent: the RTT no longer maps the page, but a shadow
+RTT still does. The RMM therefore reference-counts the shadow
+RTT entries that map to each hPA, and rejects DATA_DESTROY for
+a page in the RTT unless the L1 hypervisor has released the page
+and its count is zero. The host thus cannot reclaim a page that an
+L2 guest still maps.
+4.1.3
+Interrupt Virtualization. To support nested virtualization,
+CCAnest builds on Arm CCA’s baseline interrupt virtualization
+function split, but extends the RMM to support hardware multi-
+plexing of GIC states between the L1 and L2. The RMM maintains
+a shadow GIC state in its private memory that keeps the configu-
+ration of the GIC hypervisor interface (e.g., LR, control registers),
+which the L1 hypervisor manages. When NV2 is enabled, L1’s read
+or write access to the hypervisor interface is redirected to the VNCR.
+Before executing an L2 guest, the RMM extracts the L1-configured
+GIC states from the VNCR to the shadow state and context switches
+to the GIC hardware. Conversely, when the L2 exits to L1, the RMM
+saves the GIC hardware state to the shadow states and restores the
+hardware with L1’s GIC state.
+When an interrupt intended for L1 occurs while the CPU exe-
+cutes at L2, writing the LRs at this point would incorrectly inject
+the interrupt into L2 rather than L1. To handle this scenario, in
+addition to updating the GIC, we leverage exception injection to
+resume execution in the L1 interrupt handler. This ensures that L1
+can handle its own interrupts properly.
+Timer Interrupt. In CCAnest, to support nested virtualization, we
+expose the EL1 physical timer, in addition to the EL1 virtual timer, to
+a Realm; the former is assigned to the L1, and the latter to the L2. We
+reuse KVM’s virtualization support for timers and employ the same
+mechanism and hardware GIC configuration as in the baseline CCA
+to virtualize interrupts for both timers. Specifically, the baseline
+RMM clears the HW bit and the physical INTID (pINTID) field in
+the LRs within the shadow state, making a Realm’s timer interrupt
+handling purely virtual, preventing a direct link between virtual
+and physical interrupts, and preserving CCA’s interrupt semantics.
+Figure 4 illustrates the workflow of timer interrupt handling and
+virtual interrupt injection for a Realm hosting a pKVM hypervisor
+at L1 and a pVM at L2. (1) A hardware timer interrupt occurs while
+executing in the L2, causing an exit to the RMM. (2) The RMM
+forwards the relevant timer register values to the host KVM. (3)
+KVM injects a virtual interrupt into pKVM by programming the
+hardware LRs. (4) The RMM updates the Realm’s execution context
+to vEL2 via exception injection. (5) The interrupt is observed by the
+L1 hypervisor when it resumes execution. (6) Upon receiving the
+interrupt, L1 injects a virtual interrupt into its L2 by programming
+LR values into the VNCR-backed LRs. (7) L1 then executes an eret
+instruction to return to pVM, which is trapped and emulated by the
+RMM. (8) During this transition, the RMM intercepts and adjusts
+pKVM
+Hypervisor
+RMM
+pVM
+EL2
+EL1
+KVM
+Realm World
+Non-secure World
+hw
+LR
+VNCR
+LR
+①
+②
+③
+④
+⑤
+⑦
+⑥
+⑧
+⑨
+Figure 4: Timer interrupt virtualization in CCAnest
+the LR values programmed by pKVM from the VNCR and installs
+the modified values into the hardware LRs. (9) Finally, when the
+L2 resumes execution, the updated LR values cause the virtual
+interrupt to be delivered, completing the interrupt injection path.
+5
+Implementation
+We prototyped CCAnest based on mainline Linux v6.16 and RMM
+cca/v4 [4]. Figure 5 shows the architecture of the CCAnest im-
+plementation, which currently supports executing an unmodified
+pKVM hypervisor, as well as KVM, within the Realm, to host pVMs
+and VMs, respectively. We ported the changes from Linaro-Linux [3]
+to mainline Linux v6.16 to enable Arm CCA on the host. We ex-
+tended the RMM to support all CCAnest features that require access
+to Realm’s private states, based on the proposed design, and exposed
+new RMIs (see Table 1) to the host Linux. We extended the host
+Linux to invoke these RMIs, enabling the creation and management
+of Realms with nested virtualization support.
+Arm CCA, by default, provides RMIs to the host to manage
+a single RTT per Realm. To enable the host to manage multiple
+RTTs per Realm, we introduced a new RMI, SRTT_CREATE to sup-
+port the creation of multiple shadow RTTs within a single Realm.
+SRTT_CREATE pre-allocates the root-level page table and a unique
+VMID for each shadow RTT. We further extended the RTT main-
+tenance RMIs (presented in Table 1) to allow the host to specify
+which shadow RTTs to target.
+Table 2 shows our CCAnest’s implementation effort, measured
+in LoC in RMM. Also, we changed 904 LoC in the L0 host Linux
+kernel to support the new RMM design, including RMI interface
+adaptation and RTT selection support. We use kvmtool to launch
+the L1 hypervisor as a Realm guest, along with its L2 guests. Launch-
+ing the L1 requires both CCA support [40] for Realm creation and
+nested virtualization support [64], including GIC maintenance IRQ
+support required by the guest hypervisor. Since the CCA support
+and nested virtualization support were implemented in separate
+downstream kvmtool branches, we integrated them into our final
+kvmtool implementation.
+Our implementation utilizes Arm’s nested virtualization exten-
+sions. The RMM sets three bits in the HCR_EL2, NV, NV1, and NV2
+registers to enable vEL2 mode over the hardware’s EL1. The NV bit
+traps sensitive instructions executed by pKVM to the RMM, allow-
+ing it to emulate their effects. The NV2 enables redirecting system
+register accesses made from vEL2 to the VNCR in memory to reduce
+6
+
+
+Nested Virtualization for Arm CCA
+Table 1: New and Extended RMIs
+RMI
+Status
+Description
+SRTT_CREATE
+New
+Initialize and allocate root table for a shadow RTT
+GRANULE_DELEGATE
+Extended
+Delegate a granule to a Realm and the assigned RTT
+GRANULE_UNDELEGATE
+Extended
+Undelegate a granule from a Realm and the assigned RTT
+DATA_CREATE_UNKNOWN
+Extended
+Map a private granule to gPA in an RTT
+DATA_DESTROY
+Extended
+Unmap a private granule from a gPA in an RTT
+RTT_MAP_UNPROTECTED
+Extended
+Map a shared granule to a gPA in a RTT
+RTT_UNMAP_UNPROTECTED
+Extended
+Unmap a shared granule to a gPA in an RTT
+RTT_CREATE
+Extended
+Create a non-leaf page table in an RTT
+RTT_DESTROY
+Extended
+Destroy a non-leaf page table in an RTT
+RTT_FOLD
+Extended
+Fold multiple RTT entries into their parent
+Table 2: Lines of code changed in CCAnest’s RMM
+Component
+LoC
+Component
+LoC
+Instruction Emulation (IE)
+777
+State Multiplexing (SM)
+1,121
+Exception Injection (EIJ)
+241
+Shadow PT Walker (PTW)
+601
+Shadow PT Manager (PTM)
+1,816
+Total
+4,556
+EL2
+EL1
+EL0
+pKVM
+Realm: pKVM
+RMM
+App
+Realm World
+Host
+App
+Linux/KVM
+NS World
+HLinux
+App
+App
+GLinux
+App
+KVM
+Realm: KVM
+App
+HLinux
+App
+App
+GLinux
+App
+pVM
+VM
+vEL2
+vEL1
+App
+Figure 5: CCAnest Implementation: H/GLinux: Host and
+Guest Linux (EL3 monitor is unchanged and omitted)
+trappings. We set the NV1 bit to enable a non-VHE environment
+to execute a secure hypervisor. Exposing VHE to Realms is out
+of scope of our work. CCAnest supports GICv3 and virtualizes its
+hypervisor interface, allowing the L1 hypervisor to leverage it to
+inject virtual interrupts into the L2 guest.
+Table 3: Trapped Instructions
+Category
+Operations / Registers
+MSR/MRS
+mair_el2,
+vbar_el2,
+amair_el2,
+sctlr_el2,
+cptr_el2, ttbr0_el2, tcr_el2, afsr0_el2, afsr1_el2,
+contextidr_el2, sp_el2, hpfar_el2
+TLB Maintenance
+S1PT mgmt: vmalle1, vae1, aside1, vaae1,
+vale1, vaale1; L2 VM S2PT: ipas2e1, alle1,
+vmalls12e1.
+vEL1/vEL2 Switch
+eret, hvc
+Table 3 shows the instructions executed by Realms that CCAnest
+traps and emulates in order to support nested virtualization. This
+includes MSR and MRS instructions for accessing system registers
+that have immediate effects on Realm execution in vEL2, TLB main-
+tenance instructions, and instructions that cause a vEL1/vEL2 mode
+switch. Aside from those we trap, most MSR/MRS instructions that
+access sensitive registers are redirected to the VNCR. We trap TLB
+maintenance instructions issued by the Realm in vEL2 to synchro-
+nize the S2PT updates with their respective shadow RTTs (see
+§4.1.2). We also trap vEL2’s use of TLB maintenance instructions
+on its own EL2 S1PT to emulate their impact in the RMM.
+6
+Evaluation
+We validated the functional correctness of our CCAnest prototype
+in an emulated, fully capable Arm CCA environment on QEMU [2],
+and evaluated CCAnest on Arm hardware with nested virtualization
+extensions, while mimicking CCA.
+Experimental Setup. Because Arm hardware with CCA support
+(FEAT_RME) remains unavailable, we adopt an established method-
+ology [14, 56] to compile and link our modified RMM directly to the
+Linux host. We do not use the approach proposed by OpenCCA [13]
+because it requires flashing custom firmware, which is currently
+infeasible on Arm hardware with nested virtualization extensions.
+As in previous work [14, 56], we run the RMM in the EL2 of the NS
+world and add a cost function to the respective paths to account
+for the round-trip world-switching cost between the host, the EL3
+monitor, and the RMM on an actual CCA platform. In addition, we
+instrument a cost function to account for the cost of GPT updates,
+which require the RMM to make an SMC to switch to the EL3 mon-
+itor and back. Due to the lack of hardware support for FEAT_MEC,
+all Realms’ memory remains unencrypted.
+Based on the aforementioned approach, we evaluated the CCAn-
+est prototype on an Nvidia Jetson Thor platform [19], which fea-
+tures a 14-core Armv9.2-A Neoverse V3AE processor (without
+FEAT_RME) equipped with Arm’s nested virtualization extensions,
+128 GB RAM providing 273 GB/s of bandwidth, a 1 TB NVMe SSD,
+and a 4x 25 GbE network interface card. We tested nested virtual-
+ization performance of mainline KVM in Linux v6.16, and CCAnest.
+For the guest hypervisor and non-nested setup, we used the down-
+stream pKVM [43] maintained by Google and the mainline KVM in
+Linux v6.16 to host pVMs and VMs, respectively. We use a patched
+kvmtool (see §5).
+We emulate the timer-masking effect on non-CCA hardware, as
+in previous work [56]. On hardware with FEAT_RME, the RMM
+masks pending timer interrupts until a Realm finishes handling
+interrupts, through the CNTPMASK and CNTVMASK bits in CN-
+THCTL_EL2. The Jetson Thor hardware lacks FEAT_RME, so we
+instead set the IMASK bits in the control registers for the physical
+and virtual timers, CNTP_CTL_EL0 and CNTV_CTL_EL0, before
+7
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+guest entry. Because L1 hypervisors rely on these bits to manage
+interrupt injection to their guests, the RMM additionally tracks the
+intended IMASK state. This workaround is used strictly for evalua-
+tion on hardware lacking FEAT_RME and is not a requirement for
+CCAnest to support Arm CCA.
+For the performance results presented below, VM refers to L1
+unprotected VM on the mainline KVM, pVM refers to L1 pVM on
+pKVM, L2-* refers to nested guests hosted on L1 KVM/pKVM on
+the L0 mainline KVM, N-L2*: refers to the nested guests hosted on
+L1 KVM/pKVM in CCAnest.
+Table 4: Microbenchmarks
+Name
+Description
+Hypercall
+Transition from the VM to the hypervisor and return to
+the VM immediately. Measures bidirectional transition
+cost between hypervisor and VM.
+Virtual IPI
+Issue a virtual IPI from a vCPU to another vCPU on a
+different CPU. Measures the time between sending the
+virtual IPI and receiving vCPU handling it.
+I/O Kernel
+Trap from the VM to the emulated interrupt controller
+and then return to the VM. Measures the cost of access-
+ing I/O devices emulated in the hypervisor OS kernel.
+I/O User
+Trap from the VM to the emulated UART and then
+return to the VM. Measures the cost of accessing I/O
+devices emulated in the hypervisor OS user space.
+6.1
+Microbenchmark Results
+We use the kvm-unit-tests [30] microbenchmark to quantify low-
+level operations listed in Table 4. Table 5 presents the results of L1
+and L2 VMs running on mainline KVM without protection, and
+L1 and L2 pVMs running on the pKVM hypervisor. For the L1
+experiments, we configured the L1 with 2 vCPUs and 1 GB RAM;
+for the L2 experiments, we configured the L1 with 4 vCPUs and
+4 GB RAM and the L2 with 2 vCPUs and 1 GB RAM. We ran the
+benchmark 10 times and provided the average performance.
+Table 5 shows that the hypercall latency of pVMs is consistently
+faster than that of unprotected VMs across all evaluated scenarios.
+This discrepancy arises from differences in the hypercall handling
+mechanisms. Specifically, the hypercalls generated by kvm-unit-
+tests are handled by the pKVM hypervisor executing at EL2 (or
+vEL2 in nested virtualization configurations), whereas in KVM with
+nVHE, the hypercalls are handled in the EL1 host context. pKVM
+returns to the pVM directly from EL2 after hypercall handling and
+does not require a context switch to EL1 states, as KVM does, which
+incurs additional overhead.
+In addition, the L2 hypercall performance of CCAnest outper-
+forms the mainline KVM in both VMs and pVMs. The hypercall
+handling process requires multiple traps to L0: the initial transi-
+tion occurs when L2 issues an hvc, and the final transition occurs
+when L1 executes an eret, returning to L2. During the middle, the
+L1 in KVM nVHE executes system-register-accessing instructions
+in context switches between its host and L2. In CCAnest, the in-
+struction emulation for each trap is provided by the RMM upon
+Realm exit and completes immediately thereafter. In contrast, KVM
+necessitates longer critical paths for instruction emulation than
+Table 5: Microbenchmark (nanosecond)
+Setup
+Hypercall Virtual IPI I/O kernel I/O user
+VM
+1,557.17
+6,451
+1,902
+4,976
+pVM
+266.8
+7,128.6
+2,462.1
+5,844.6
+L2 VM
+58,827.0
+104,353.5
+60,777.1
+124,850.6
+L2 pVM
+14,943.0
+111,079.1
+66,075.2
+170,281.1
+N-L2 VM
+21,176.8
+59,454.5
+25,521.6
+58,143.8
+N-L2 pVM
+2,567.1
+61,573.4
+25,475.2
+65,119.5
+RMM does, since it requires a transition to the host, which takes
+extra time to configure the execution environment. On top of this,
+the cost of emulating the hvc and eret instructions accounts for the
+majority of the hypercall overhead, because a context switch be-
+tween the vEL1 and vEL2 states is required. Specifically, in contrast
+to CCA, which assigns purely virtual interrupts to timers, KVM
+supports forwarded physical interrupts for virtual timers [18]. We
+found that this results in much higher overhead than in the CCA
+environment due to the complex control logic for managing the
+hardware-mapped timer interrupt state.
+In a virtualization context, the virtual IPI benchmark involves
+(1) the sender vCPU’s invocation of the MSR instruction that pro-
+grams the vGIC to send a virtual IPI, which leads to a VM exit,
+(2) the hypervisor handles the MSR by issuing an IPI to force-trap
+the receiver vCPU to the hypervisor, and (3) the hypervisor injects
+a virtual IPI to the receiver vCPU. In both pKVM and KVM, the
+benchmark results in context switching to the host for interrupt
+virtualization. Consequently, compared with hypercalls, KVM con-
+figurations exhibit superior performance relative to pKVM. This
+performance gap is mainly caused by the protection mechanisms
+used by pKVM, which limit host access to memory through stage-2
+address translation, thereby increasing TLB pressure and adding
+extra overhead. In a nested virtualization environment, to emulate
+artifact (2), the L0 hypervisor injects a virtual IPI into the guest
+to switch from L2 to L1, in order to execute the L1 hypervisor,
+which subsequently injects a virtual interrupt to L2. As outlined
+previously, the vEL2/vEL1 transition mechanism is less costly in
+CCAnest than in KVM. Due to this more efficient fault-injection
+pathway, CCAnest performs faster than KVM for virtual IPI.
+Finally, the I/O kernel and I/O user benchmarks require process-
+ing on the host for both pKVM and KVM; for the same reason as
+virtual IPI, pKVM performs worse than KVM for L2. On the other
+hand, CCAnest outperforms KVM in these benchmarks, due to
+the shorter critical paths required to handle nested virtualization
+events in L0 and less costly vEL1/vEL2 switches, consistent with
+the behavior observed in prior benchmarks.
+6.2
+Application Benchmark Results
+We ran the application benchmarks listed in Table 6 to measure
+performance on real-world workloads. We used two different con-
+figurations for our measurements: (1) L1-VM: running in a 2-vCPU
+guest OS with 4 GB RAM on top of host hypervisor capped with 4
+cores and 8 GB RAM, and (2) L2-VM: running in a 2-vCPU nested
+guest OS with 4 GB RAM on top of guest hypervisor, which uses 4
+vCPUs with 8 GB RAM, while the host hypervisor is capped with
+6 cores and 12 GB RAM. For L1/L2 setup, L0 runs Ubuntu 24.04,
+8
+
+
+Nested Virtualization for Arm CCA
+0
+1
+2
+3
+hackbench
+apache
+memcached
+TCP_RR
+TCP_STREAM TCP_MAERTS
+postgreSQL
+CCAnest (L2 pVM)
+CCAnest (L2 VM)
+KVM nested (L2 pVM)
+KVM nested (L2 VM)
+(a) Application Benchmark (all values normalized to the L1-VM counterparts)
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+CCAnest
+(L2 pVM)
+CCAnest
+(L2 VM)
+KVM nested
+(L2 pVM)
+KVM nested
+(L2 VM)
+2 VM
+4 VM
+6 VM
+(b) Multi-VM Benchmark (normalized to single VM)
+Figure 6: Application and Multi-VM Benchmark
+Table 6: Application Benchmarks
+Name
+Description
+Hackbench
+Hackbench v2.8 using Unix domain sockets and 20
+process groups running in 5000 loops, measuring the
+total time spent.
+Netperf
+Netperf v2.7.0 server running with default param-
+eters. Client runs in three modes: TCP_RR (1B),
+TCP_STREAM (1K), and TCP_MAERTS (1K), mea-
+suring throughput.
+Memcached
+Memcached v1.6.29 using default configuration.
+Client uses the memtier benchmark v2.2.2 with its
+default parameters, measuring the number of opera-
+tions per second.
+Apache
+Apache v2.4.65 web server serving 1K page. Client
+runs the wrk v4.1.0 using 100 concurrent connections
+on 10 threads, measuring the number of handled re-
+quests per second
+PostgreSQL
+PostgreSQL 17.7 using default configuration. Client
+runs pgbench 16.13 using 40 concurrent connections
+on 10 threads performing read/write operation in ratio
+of 10:1, measuring the number of transactions per
+second
+while L1/L2 runs Buildroot version 2025.08. All VMs use virtio net-
+work devices with the vhost backend, employ bounce buffering,
+and are connected to the hypervisor via a bridge network. Fig-
+ure 6a presents the results of application benchmarks. All L2-VM
+performance is normalized relative to its L1-VM counterpart, with
+lower values indicating less overhead. We ran each workload 10
+times and measured the average performance. To show trends in
+virtualization costs, L2-VM results were not normalized to a bare-
+metal setup with 2 CPUs as baseline. In this bare-metal setup, the
+hardware NIC driver’s TX/RX threads contend with application
+threads, degrading performance to levels below those of L1-VMs.
+We analyze the results in more detail in §6.3.
+CCAnest outperforms KVM in L2 configurations because it
+is more efficient at micro-level operations, as shown earlier. For
+multiprocessor workloads, including Hackbench, Memcached, and
+Apache, CCAnest’s more efficient virtual IPI handling yields better
+L2 performance than KVM. I/O intensive workloads benefit from
+CCAnest’s more efficient virtual interrupt injection (due to a faster
+vEL1/vEL2 switch). The effect is most obvious in TCP_RR, whose
+RX path is sensitive to virtual interrupt delivery latency.
+Table 7 presents the raw performance results. Admittedly, L2’s
+performance is substantially inferior to that of L1. This degrada-
+tion can be attributed to the overhead introduced by the bridged
+virtio-network configuration, in which packet transmissions are
+sequentially processed by the network stacks of L2, L1, and L0.
+We anticipate that this overhead could be mitigated with network
+device passthrough; this evaluation is left for future work.
+6.3
+Bare-Metal Performance
+As noted in §6.2, the L1-VM configuration outperformed the bare-
+metal setup with 2 CPU cores in I/O-intensive workloads, such as
+Memcached. On the Jetson platform, the NIC driver spawns mul-
+tiple dedicated kernel threads to process TX and RX traffic. The
+2-core bare-metal setup introduces high CPU contention between
+user-space application processes and the driver’s packet-handling
+kernel threads. Conversely, this contention is absent in VM config-
+urations because the vCPUs and the host’s network kernel threads
+are scheduled on distinct physical cores. To investigate further, we
+evaluated Memcached and Apache performance on bare metal. We
+use two different experimental setups:
+(1) Dedicated CPUs: The machine is configured with all avail-
+able CPUs. Memcached is pinned to two specific CPUs,
+while kernel threads created by the NIC driver are pinned
+to the other CPUs.
+(2) Shared CPUs: The machine is configured with two CPUs.
+Memcached and the kernel threads created by the NIC
+driver share the CPUs.
+As shown in Table 8, the Dedicated CPUs setup can provide
+1.15x and 1.85x throughput improvements compared to the shared
+CPUs setup. The results confirm that CPU contention between the
+driver’s kernel threads and the application can cause significant
+overhead under stressed workloads.
+6.4
+Multi-VM Benchmark Results
+We also measured the performance of multiple L2 instances running
+concurrently. We tested Hackbench running in parallel on multiple
+multiprocessor VMs to evaluate CCAnest’s scalability. We tested
+Hackbench using the same parameters as in Table 6 on 1, 2, 4, and
+6 VMs, each configured with 2 vCPUs and 512 MB of memory.
+Figure 6b shows the results for each profile, with performance
+normalized to its corresponding single-VM setup. The results show
+that latency distributions across configurations follow a similar
+9
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+Table 7: Application Benchmark in Raw Number.
+Setup
+Hackbench
+Time ↓
+Apache
+Req/s ↑
+Memcached
+Op/s ↑
+STREAM
+Mbps ↑
+MAERTS
+Mbps ↑
+RR
+Trans/s ↑
+PostgreSQL
+TPS ↑
+VM
+18.68
+14,200.07
+125,078.52
+9,294.03
+2,128.19
+6,899.83
+5,294.38
+pVM
+18.43
+13,197.79
+121,837.43
+8,852.93
+1,690.12
+6,292.33
+5,060.72
+L2-VM
+24.73
+7,506.87
+63,041.83
+8,793.72
+2,136.69
+2,785.10
+3,054.99
+L2-pVM
+20.23
+7,026.73
+57,176.58
+7,434.44
+1,596.22
+2,250.27
+2,724.11
+N-L2 VM
+17.85
+8,133.47
+86,483.80
+8,679.04
+2,076.45
+3,567.00
+3,014.34
+N-L2 pVM
+17.59
+7,766.59
+77,142.61
+7,587.22
+1,588.86
+3,165.88
+2,919.55
+Table 8: Application performance on bare-metal machine
+Setup
+Apache (Req/s) Memcached (Op/s)
+Dedicated CPUs 20323.9 (1.15x)
+173292.9 (1.85x)
+Shared CPUs
+17596.74
+93698.80
+trend, indicating that CCAnest scales multi-VM executions similarly
+to KVM.
+6.5
+pVM Migration Evaluation
+We follow the design proposed in previous work [55, 56], which
+retrofits the legacy migration mechanisms in the commodity vir-
+tualization software stack to support the migration of pVMs. We
+extend the pKVM hypervisor to add hypercalls to import and ex-
+port a pVM’s vCPU state and memory. We also extend the host
+Linux, integrated with pKVM, to wrap the memory export/import
+hypercalls as ioctl system calls. We port and extend QEMU (with
+105 LoC) to support pKVM and provide the migration logic to use
+hypercalls by implementing ioctl system calls where access to the
+pVM’s private state is needed. Since the host, including the Linux
+kernel and QEMU, is deemed untrusted by the pKVM hypervisor,
+pKVM applies encryption before exports and decryption after im-
+ports. The prototype currently supports dead migration of pVMs.
+We added 1,457 LoC to pKVM to support migration, including 800
+LoC for an AES library [28] that was linked to the pKVM hypervisor
+to provide cryptographic support.
+For evaluation, we use a fixed AES key during all exports and
+imports. We save a snapshot of a Linux pVM (2 vCPUs, 2 GB of mem-
+ory) that runs on pKVM on bare metal, and resume it on CCAnest
+as an L2 pVM; we do the same for an unprotected VM of the same
+configuration. The total time taken to (1) save a VM snapshot and (2)
+resume from the saved snapshot is 167,873 ms for pVM and 42,377
+ms for the unprotected VM. Cryptographic operations performed
+on each migrated page dominate the added migration overhead,
+significantly increasing pVM migration latency. Optimizing CVM
+migration performance is an active area of research [15, 33, 55, 56]
+that we leave for future work.
+6.6
+Boot-Time Analysis
+To evaluate the launch latency of L2 guests on CCAnest, we evalu-
+ate the time from VM launch to the appearance of the login prompt.
+Table 9 shows that pVMs require longer boot times compared to
+VMs. The overhead comes from the underlying memory protection
+mechanism that pKVM uses to unmap pVMs’ private memory from
+the host’s S2PT, leading to extra overhead during the pVM boot
+process. L2 takes much longer to boot than L1. This performance
+gap stems from frequent shadow page faults during L2’s startup,
+which we address by employing a demand-paging scheme to con-
+struct shadow RTT mappings. CCAnest performs worse than KVM.
+This behavior arises because CCAnest inherits Arm CCA’s design
+that relies on the host for memory allocation, thereby necessitating
+more intricate host–RMM interactions during page fault handling
+that are not present in KVM.
+We also compare the L2 guest launch time of RMM using
+hardware-assisted shadowing with that of a purely software-based
+approach that dynamically maps and unmaps RTTs to the RMM’s
+address during shadow page table walks. Table 10 shows that
+hardware assistance, accounting for the register switches and the
+TLB invalidation of each walk (§4.1.2), reduces boot times by 15.2%
+for N-L2 VMs and 13.1% for N-L2 pVMs. The improvement arises
+because the hardware-assisted PTW circumvents the frequent page
+table operations inherent to the software-based mechanism.
+7
+Security Analysis
+CCAnest is designed to achieve two primary security objectives: (1)
+to guarantee that the protection mechanisms enforced by the guest
+hypervisor are faithfully realized during execution within a Realm,
+and (2) to do so while preserving Arm CCA’s security invariants.
+We consider two types of attackers: a host (L0) attacker and an L1
+host attacker within a Realm. We further consider an untrusted
+Realm that could tamper with the RMM or other Realms.
+Enforcing CCA’s invariants. CCAnest preserves the isolation
+guarantees of CCA between Realms and the host. The RMM protects
+each Realm’s CPU context from a malicious L0 host by storing
+it in the REC and VNCR within the Realm world. Because the
+host cannot access these structures, it cannot use them to infer or
+modify the Realm’s CPU state. The RMM assigns all private Realm
+memory to the Realm PAS, preventing host access. As in CCA,
+CCAnest maintains a separate RTT for each Realm to prevent it
+from accessing the private memory of other Realms.
+As in CCA, the RMM treats both the host and all Realms as
+untrusted. The components that CCAnest adds to the RMM neither
+introduce new avenues for the host or a Realm to compromise the
+RMM nor weaken the isolation guarantees of any Realm. The host
+may attempt to invoke RMIs (Table 1) to supply the granules for
+a Realm’s RTT and shadow RTTs. If the host supplies a granule
+already assigned to another Realm for an unmapped L1 gPA, the
+RMM identifies the conflicting ownership from the granule’s state
+and rejects the request, as in CCA. If the L1 gPA is already mapped
+in the Realm’s RTT, the RMM validates the granule supplied for
+10
+
+
+Nested Virtualization for Arm CCA
+Table 9: L1/L2 guest boot time (seconds)
+Setup
+VM
+pVM
+L2 VM
+L2 pVM
+N-L2 VM
+N-L2 pVM
+Time
+1.750
+2.754
+9.122
+14.201
+11.393
+15.859
+Table 10: L2 guest boot time (seconds) with sw/hw-assisted
+PTW in CCAnest
+hardware-assisted
+software-based
+N-L2 VM
+11.393
+13.443
+N-L2 pVM
+15.859
+18.259
+the corresponding shadow RTT entry against the existing mapping.
+Specifically, the RMM resolves the L1 gPA through the Realm’s
+RTT and rejects the request if the supplied granule does not match
+the resolved granule. Thus, the host cannot use a shadow RTT to
+redirect an existing mapping to a different granule.
+On the other hand, an untrusted Realm could craft invalid S2PT
+entries that refer to L1 gPAs that map to granules it does not own.
+During a page table walk, before dereferencing such an address,
+the RMM resolves it through the Realm’s RTT and checks whether
+the resulting granule belongs to that Realm. If the address does
+not resolve to an owned granule, the RMM halts the walk and
+treats the entry as invalid. This check prevents an untrusted Realm
+from exploiting the walking mechanism to access RMM memory
+or memory belonging to another Realm or the host.
+Enforcing the L1 hypervisor’s invariants. The RMM interposes
+switches between vEL1 (where the L2 CVM and L1 host run) and
+vEL2, context switching the hardware to the targeted execution
+states. This enables an isolated vEL2 environment that a hypervisor
+requires to execute and ensures that the states the hypervisor man-
+ages for vEL1 (host or CVM) are isolated and reflected in hardware.
+An L1 host attacker may also attempt to compromise an L2 CVM’s
+private memory. In CCAnest, before transferring control to the L1
+host, the RMM switches to the shadow RTT corresponding to the
+S2PT that the L1 secure hypervisor manages for that host. This
+shadow RTT contains no mappings to the private memory of any
+L2 CVM, thus preventing the attack. An untrusted L1 host may
+exploit stale TLB entries to bypass page-table isolation. CCAnest
+traps L1’s TLB maintenance to the RMM, which then updates the
+corresponding shadow RTT entries and invalidates the hardware
+TLB. An attacker on one vCPU can fault in a mapping while the
+L1 secure hypervisor revokes it on another. The RMM serializes
+shadow RTT updates with TLB maintenance under a lock, so a re-
+voked mapping cannot reappear in the shadow RTT. Furthermore,
+the RMM tags each shadow RTT and RTT with a distinct VMID,
+preventing TLB context leakage.
+8
+Related Work
+Confidential Computing Platforms: Android Virtualization
+Framework (AVF) [44] integrates the pKVM infrastructure to host
+a lightweight Android OS, denoted Microdroid [6], within pVMs.
+Aster [29] extends AVF to enable Arm CCA and support hosting
+Microdroid within Realms. In contrast to CCAnest, Aster lacks
+the plug-and-play, direct-execution capability of heterogeneous
+hypervisors, complicating maintenance of commodity virtualiza-
+tion infrastructure. On the other hand, unlike CCAnest, Aster
+does not support direct migration of pVMs to Arm CCA, limiting
+cross-platform interoperability. VirtCCA [54] takes an alternative
+direction to CCAnest, tasking an Arm TrustZone software to
+virtualize Arm CCA on non-CCA hardware.
+Various works [20, 24, 42, 48, 49] have extended confidential
+computing platforms on x86 to support nested virtualization. These
+systems deliver two trust models: (1) L2 trusts neither the L0 nor
+the L1 hypervisor, and (2) L2 only trusts the L1 hypervisor; the L0
+hypervisor is untrusted. Hecate [20] leverages nested virtualization
+to run legacy OS kernels that do not support SEV-SNP in an L2
+VM. Hecate supports the trust model (2). It runs a paravirtualized
+L1 KVM on top of an L0 Hyper-V hypervisor inside a SEV-SNP
+CVM. Hecate leverages AMD’s VM Privilege Levels (VMPLs) [1]
+feature to execute the L1 hypervisor in an isolated environment at
+a higher-privilege level than the L2. Hecate does not utilize AMD’s
+hardware virtualization extensions and therefore supports only a
+single L2. OpenHCL [49] adopts a similar architecture to Hecate
+and also supports the trust model (2) on SEV-SNP platforms.
+Recently, Nested SEV [48] generalizes the nested virtualization
+support to enable both trust models (1) and (2) on AMD SEV-SNP
+platforms to run multiple L2 VMs. To support model (1), Nested SEV
+virtualizes the underlying SEV-SNP hardware interface, enabling
+the L1 hypervisor to create an L2 in an isolated encrypted context.
+As with previous approaches, Nested SEV requires a paravirtualized
+L1 hypervisor designed for nested virtualization; the hypervisor ex-
+plicitly exposes its management state, including nested page tables
+and VM control blocks, unencrypted to the untrusted L0 hypervisor,
+which shadows these structures to emulate SEV features.
+Intel TDX introduces TD Partitioning [24] to enable nested virtu-
+alization within CVMs under the trust model (2). Rather than expos-
+ing the hardware virtualization extensions to L1, TD Partitioning
+extends the trusted TDX module to provide a set of paravirtualized
+TDCALL APIs (e.g., vCPU configuration). TD Partitioning requires
+a paravirtualized L1 to use the APIs to run L2s; TD Partitioning
+does not support unmodified hypervisors as L1s.
+Compared to prior work on x86-based confidential computing
+platforms, CCAnest enables nested virtualization for CVMs on the
+emerging Arm CCA platform, addressing the compatibility chal-
+lenge of Arm CVMs. CCAnest supports running multiple L2 guests
+with L1 hypervisors under the two trust models. Unlike nested
+virtualization solutions for x86 CVMs, CCAnest does not require a
+specialized paravirtualized L1 hypervisor and supports unmodified
+hypervisors as L1. For trust model (1), CCAnest supports pKVM
+as the L1 hypervisor, which hosts pVMs as L2 VMs isolated from
+pKVM’s untrusted host kernel; the RMM extension preserves this
+isolation while protecting the entire Realm from the L0 hypervisor.
+For trust model (2), CCAnest supports mainline KVM as the L1
+hypervisor that hosts unprotected L2 VMs; this is the case of a
+user who runs a hypervisor of their own inside a Realm. Unlike
+11
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+Table 11: Comparison of nested virtualization support for confidential VMs. ⃝: supported; ×: not supported.
+Hecate [20] /
+OpenHCL [49]
+Nested SEV [48]
+TD Partitioning [24]
+CCAnest
+CVM architecture
+SEV-SNP†
+SEV / -ES / -SNP
+TDX
+Arm CCA
+Trust model (1): untrusted L0 & L1
+×
+⃝
+×
+⃝
+Trust model (2): untrusted L0
+⃝
+⃝
+⃝
+⃝
+Unmodified L1 hypervisor
+×
+×
+×
+⃝
+Multiple L2 VMs
+×
+⃝
+⃝
+⃝
+L2 CVM migration (pVM lift-and-shift)
+×
+×
+×
+⃝
+† OpenHCL additionally supports Intel TDX.
+the x86-based solutions, CCAnest further supports migrating exist-
+ing VMs into an Arm CCA Realm as L2. Table 11 summarizes the
+comparison of CCAnest with the nested virtualization solutions for
+x86-based CVMs.
+Intel TDX, which uses an architecture similar to Arm CCA, can
+adopt a design analogous to CCAnest to extend the TDX module
+to emulate Intel’s hardware virtualization extensions essential for
+hosting unmodified L1 hypervisors. On AMD SEV, by contrast, the
+trusted firmware runs on the AMD-SP, an out-of-band coprocessor
+that cannot mediate VM transitions; realizing this design would
+require significant architectural changes, potentially including a
+trusted monitor that interposes CVM exits.
+Beyond nested virtualization, a line of work focuses on virtual-
+izing Intel SGX. Past efforts [23] expose Intel SGX to guest VMs.
+Others [51, 61] create an SGX enclave abstraction on a SEV CVM.
+vSGX [61] relies on a separate SEV VM to emulate the SEV op-
+erations, while NestedSGX [51] leverages the VMPL to shield an
+SGX-emulation layer from the untrusted host and the guest OS.
+Nested Virtualization Security. Zhang et al. [58] use nested vir-
+tualization to deprivilege an untrusted Xen hypervisor within a
+VM, allowing a trusted L0, called Cloudvisor, to interpose VM exits
+and enters, thereby segregating VMs from Xen. Cloudvisor-D [41]
+strengthens the CloudVisor architecture by decomposing the hy-
+pervisor into isolated components, hardening its attack surface.
+Cloudvisor-D leverages nested paging to isolate each component’s
+memory accesses and uses Intel’s VMFUNC [25] extensions to
+facilitate nested page table switches. Both systems utilize nested
+virtualization to interpose on hypervisor-VM interfaces and rely
+on clean-slate protection mechanisms. In contrast, CCAnest lever-
+ages nested virtualization to host CVM frameworks that already
+establish hypervisor-VM isolation. In a different vein, Span virtu-
+alization [21] introduces a multi-hypervisor architecture. It uses
+nested virtualization to allow multiple L1 hypervisors to co-host
+the same L2 VM, with each L1 offering a distinct security service,
+such as VM introspection, rootkit detection, or live patching.
+Nested Virtualization Performance. Several prior works have
+introduced hardware performance optimizations for nested virtual-
+ization. In their seminal work, Lim et al. [38] identify significant
+performance overheads in nested virtualization on Arm, stemming
+from the architecture’s early reliance on trap-and-emulate mechan-
+ics for instruction emulation. To resolve this, the authors introduce
+the Nested Virtualization Extensions (NEVE), which Arm subse-
+quently adopted into the mainstream Armv8.4-A architecture as
+the VNCR extensions. The turtle’s project [12] introduces a similar
+idea to NEVE, redirecting VMCS reads and writes to memory to
+avoid trapping. More recent works [50, 59] introduce customized
+hardware extensions to optimize the performance of L1/L2 context
+switches [50] and shadow paging [59].
+Others introduce software approaches to optimize the perfor-
+mance of nested virtualization. DVH [39] allows L2 to directly
+use virtual devices exposed by L0, removing L1 from the critical
+paths of I/O virtualization. HyperTurtle [63] securely offloads L1’s
+performance-critical operations, such as memory management and
+network I/O, via eBPF to L0. Similarly, others [53, 57] allow L2s
+to run directly on L0. These optimizations are complementary to
+CCAnest; however, adopting them significantly bloats the TCB.
+JANUS [31], PVM [22] and CKI [47] leverage nested virtualization
+to host micro-VMs in L2 on shared IaaS platforms. To optimize per-
+formance, these systems co-design the guest kernel within the L2
+and the L1 hypervisor using a paravirtualization approach to avoid
+costly trapping to the L0 hypervisor. In contrast, CCAnest focuses
+on hosting an unmodified L1 hypervisor and L2 guests within a
+Realm on Arm CCA hardware.
+Arm CCA: Beyond its standard host-Realm protection paradigm,
+prior work has adapted Arm CCA for various other security use
+cases. Shelter [60] extends the EL3 monitor to protect userspace
+applications within a Realm from its untrusted guest OS. Core-
+gapped confidential VMs [14] modify the RMM on Arm CCA to
+isolate the CPU cores used by CVMs from those used by the KVM
+host, thereby mitigating same-core side channels. RContainer [62]
+and BlazeVMM [45] utilize Arm CCA to host secure containers
+and microVMs, respectively. To reduce the attack surface, Cube-
+visor [16] retrofits Arm CCA to exclude the RMM from the TCB,
+instead trusting EL3 to enforce Realm protection.
+9
+Discussion
+DMA Protection and Device Passthrough. Arm provides an
+IOMMU, called the System Memory Management Unit (SMMU) [8],
+to address DMA attacks. In systems with Arm CCA, the SMMUs
+are extended to check the GPT to restrict DMA accesses. CCAnest
+retains the same memory protection scheme as the CCA baseline,
+ensuring that host devices cannot access Realm memory. A recent
+effort [46] brings Arm CCA-like host DMA protection to pKVM.
+Lacking GPT extensions, it relies on the trusted pKVM hypervisor to
+manage the SMMU and page tables and to restrict the host device’s
+access. The CCAnest prototype lacks an SMMU interface for the
+12
+
+
+Nested Virtualization for Arm CCA
+L1 pKVM. To enable in-guest DMA protection, the RMM could be
+extended to expose a vIOMMU-like abstraction [5] to Realms—we
+leave this to future work. Arm CCA has recently introduced an
+architectural extension, referred to as RME-DA [9], to enable device
+passthrough in Realms. To our knowledge, support for RME-DA for
+Realms is currently missing on both the Linux host and the RMM.
+We plan to address the limitation in the future.
+Attestation. Our nested virtualization architecture naturally in-
+troduces two existing attestation domains: CCA Realm attestation
+provided by the RMM and Android AVF attestation provided by
+pKVM for pVMs. In our nested setup, where pKVM executes as
+an L1 hypervisor inside a CCA Realm, these two attestation mech-
+anisms can potentially be composed into a chained trust model.
+In such a design, the RMM would first attest the L1 pKVM Realm
+instance, after which the L1 pKVM could perform its existing pVM
+attestation flow for the hosted L2 pVM. This would allow the at-
+testation report for the nested pVM to be cryptographically linked
+to the original CCA attestation chain, extending trust from the
+hardware Root of Trust to the nested L2 guest.
+Realm Planes. The RMM 1.1 specification [9] introduces planes,
+which divide a Realm into multiple execution environments. Each
+plane runs at EL1 and EL0; the planes share the Realm’s gPA-to-hPA
+translations but have separate memory access permissions. A privi-
+leged plane, P0, decides which plane runs next, accesses the register
+state of the other planes, and controls their memory permissions,
+while the RMM is the only software that interposes between planes.
+Planes resemble VMPLs on SEV-SNP and TD Partitioning on TDX:
+software in P0 can host and isolate other software within the Realm,
+but it must be written against the plane interface. Planes do not
+provide EL2 or Arm VE to a Realm, so an unmodified hypervisor
+such as KVM or pKVM cannot use them to run its guests. CCAnest
+addresses this limitation and is complementary to planes.
+10
+Conclusion
+We presented CCAnest, to our knowledge the first system to run
+unmodified hypervisors within Arm CCA Realms. CCAnest bridges
+the divide between Arm’s two confidential computing ecosystems:
+it transparently hosts unmodified VE-based hypervisors—both
+mainline KVM and pKVM—within CCA Realms, allowing them to
+concurrently execute and migrate multiple VM and CVM guests
+running commodity Linux and applications, without changes to
+established software stacks. To retain CCA’s security guarantees
+under nested execution, CCAnest introduces a hardware-assisted
+memory shadowing mechanism that preserves a small attack
+surface. By reconciling legacy VE-based confidential computing
+solutions with CCA, CCAnest offers the Arm ecosystem a seamless
+path to bring deployed confidential workloads onto emerging
+hardware.
+References
+[1] Advanced Micro Devices, Inc. (AMD). 2020. AMD SEV-SNP: Strengthening VM
+Isolation with Integrity Protection and More. AMD.
+https://www.amd.com/
+content/dam/amd/en/documents/epyc-business-docs/white-papers/SEV-SNP-
+strengthening-vm-isolation-with-integrity-protection-and-more.pdf White
+Paper.
+[2] Alex Bennée. 2024. ARM CCA software stack. https://linaro.atlassian.net/wiki/
+spaces/QEMU/pages/29051027459.
+[3] Alex Bennée. 2024. Linux/KVM (cca-full/v5+v7) for ARM CCA. https://gitlab.
+arm.com/linux-arm/linux-cca/-/tree/cca-full/v5+v7.
+[4] Alex Bennée. 2024. RMM (cca/v4) for ARM CCA. https://git.codelinaro.org/
+linaro/dcap/rmm/-/tree/cca/v4.
+[5] Nadav Amit, Muli Ben-Yehuda, IBM Research, Dan Tsafrir, and Assaf Schuster.
+2011. vIOMMU: Efficient IOMMU Emulation. In 2011 USENIX Annual Technical
+Conference (USENIX ATC 11). USENIX Association, Portland, OR.
+[6] Android Open Source Project 2026. Microdroid. Android Open Source Project.
+https://source.android.com/docs/core/virtualization/microdroid Accessed: May
+28, 2026.
+[7] Irene Ang and Helen Jiang. 2026. Android’s Next-Gen Enclave for On-Device
+AI. https://blog.google/security/enabling-the-next-gen-enclave-architecture-
+for-on-device-ai-on-android/ Google blog. Accessed: November 30, 2026.
+[8] Arm Limited. 2023. Arm System Memory Management Unit Architecture Speci-
+fication: SMMU architecture version 3.0 (f.a ed.). Arm Limited, Cambridge, UK.
+https://developer.arm.com/ Document ID: ARM IHI 0070.
+[9] Arm Limited. 2025. Realm Management Monitor Specification (1.1-alp12 ed.). Arm
+Limited. https://developer.arm.com/documentation/den0137/ Document ID:
+ARM DEN0137.
+[10] Arm Limited 2026. Arm® Architecture Reference Manual: Armv8, for Armv8-A
+architecture profile (issue m.b ed.). Arm Limited. Document ID: DDI 0487.
+[11] Paul Barham, Boris Dragovic, Keir Fraser, Steven Hand, Tim Harris, Alex Ho,
+Rolf Neugebauer, Ian Pratt, and Andrew Warfield. 2003. Xen and the art of
+virtualization. SIGOPS Oper. Syst. Rev. 37, 5 (Oct. 2003), 164–177. doi:10.1145/
+1165389.945462
+[12] Muli Ben-Yehuda, Michael D. Day, Zvi Dubitzky, Michael Factor, Nadav Har’El,
+Abel Gordon, Anthony Liguori, Orit Wasserman, and Ben-Ami Yassour. 2010.
+The Turtles Project: Design and Implementation of Nested Virtualization. In 9th
+USENIX Symposium on Operating Systems Design and Implementation (OSDI 10).
+USENIX Association, Vancouver, BC.
+[13] Andrin Bertschi and Shweta Shinde. 2025. OpenCCA: An Open Framework
+to Enable Arm CCA Research. In 8th Workshop on System Software for Trusted
+Execution (SysTEX 2025).
+[14] Charly Castes and Andrew Baumann. 2025. Sharing is leaking: blocking transient-
+execution attacks with core-gapped confidential VMs. In Proceedings of the
+29th ACM International Conference on Architectural Support for Programming
+Languages and Operating Systems, Volume 4 (Hilton La Jolla Torrey Pines, La
+Jolla, CA, USA) (ASPLOS ’24). Association for Computing Machinery, New York,
+NY, USA, 267–281. doi:10.1145/3622781.3674190
+[15] Jiahao Chen, Zeyu Mi, Yubin Xia, Haibing Guan, and Haibo Chen. 2024. CPC:
+Flexible, Secure, and Efficient CVM Maintenance with Confidential Procedure
+Calls. In 2024 USENIX Annual Technical Conference (USENIX ATC 24). USENIX
+Association, Santa Clara, CA, 1065–1082.
+[16] Jiayun Chen, Qihang Zhou, Xiaolong Yan, Nan Jiang, Xiaoqi Jia, and Wei-
+juan Zhang. 2024. CubeVisor: A Multi-realm Architecture Design for Run-
+ning VM with ARM CCA. In Annual Computer Security Applications Con-
+ference, ACSAC 2024, Honolulu, HI, USA, December 9-13, 2024. IEEE, 1–13.
+doi:10.1109/ACSAC63791.2024.00023
+[17] Yu-Hsun Chiang, Wei-Lin Chang, Shih-Wei Li, and Jan-Ting Tu. 2024. Securing
+a Multiprocessor KVM Hypervisor with Rust. In Proceedings of the 2024 ACM
+Symposium on Cloud Computing (Redmond, WA, USA) (SoCC ’24). Association
+for Computing Machinery, New York, NY, USA, 650–667. doi:10.1145/3698038.
+3698562
+[18] Christoffer Dall. [n. d.].
+KVM/ARM VGIC Forwarded Physical Inter-
+rupts.
+https://www.kernel.org/doc/Documentation/virtual/kvm/arm/vgic-
+mapped-irqs.txt. Linux Kernel Documentation.
+[19] NVIDIA Corporation. 2026. NVIDIA Jetson Thor. https://www.nvidia.com/en-
+us/autonomous-machines/embedded-systems/jetson-thor/ Accessed: May 28,
+2026.
+[20] Xinyang Ge, Hsuan-Chi Kuo, and Weidong Cui. 2022.
+Hecate: Lifting and
+Shifting On-Premises Workloads to an Untrusted Cloud. In Proceedings of the 2022
+ACM SIGSAC Conference on Computer and Communications Security (CCS ’22).
+Association for Computing Machinery, 1231–1242. doi:10.1145/3548606.3560592
+[21] Kartik Gopalan, Rohit Kugve, Hardik Bagdi, Yaohui Hu, Daniel Williams, and
+Nilton Bila. 2017. Multi-Hypervisor Virtual Machines: Enabling an Ecosystem of
+Hypervisor-level Services. In 2017 USENIX Annual Technical Conference (USENIX
+ATC 17). USENIX Association, Santa Clara, CA, 235–249.
+[22] Hang Huang, Jiangshan Lai, Jia Rao, Hui Lu, Wenlong Hou, Hang Su, Quan Xu,
+Jiang Zhong, Jiahao Zeng, Xu Wang, Zhengyu He, Weidong Han, Jiang Liu, Tao
+Ma, and Song Wu. 2023. PVM: Efficient Shadow Paging for Deploying Secure
+Containers in Cloud-native Environment. In Proceedings of the 29th Symposium
+on Operating Systems Principles (Koblenz, Germany) (SOSP ’23). Association
+for Computing Machinery, New York, NY, USA, 515–530. doi:10.1145/3600006.
+3613158
+[23] Kai Huang. 2017. Introduction to Intel SGX and SGX Virtualization. In Proceedings
+of the Xen Project Developer and Design Summit (XPDDS ’17). Xen Project, Linux
+Foundation.
+[24] Intel Corporation. 2023.
+Intel® TDX Module v1.5 TD Partitioning Ar-
+chitecture Specification.
+Technical Report 354807-002US. Intel Corpora-
+tion. https://www.intel.com/content/www/us/en/content-details/795474/intel-
+13
+
+
+Jian-Lin Li1, Leng-Kai Lin1, Li-Chung Chiang2, Shih-Wei Li1
+tdx-module-v1-5-td-partitioning-architecture-specification.html
+[25] Intel Corporation. 2026. Intel® 64 and IA-32 Architectures Software Developer’s
+Manual, Volume 3C: System Programming Guide, Part 3. Intel Corporation. https:
+//software.intel.com/en-us/articles/intel-sdm
+[26] Jake Edge. 2020. KVM for Android. https://lwn.net/Articles/836693/.
+[27] Avi Kivity, Yaniv Kamay, Dor Laor, Uri Lublin, and Anthony Liguori. 2007. kvm:
+the Linux Virtual Machine Monitor. In Proceedings of the Linux Symposium, Vol. 1.
+225–230. https://www.kernel.org/doc/ols/2007/ols2007v1-pages-225-230.pdf
+[28] Kim Kokke. 2018. tiny-AES-c: Small portable AES128/192/256 in C.
+https:
+//github.com/kokke/tiny-AES-c
+[29] Mark Kuhne, Supraja Sridhara, Andrin Bertschi, Nicolas Dutly, Fabio Aliberti,
+Srdjan Capkun, and Shweta Shinde. 2026. Bringing Confidential Computing to
+Android. In Proceedings of the 24th Annual International Conference on Mobile
+Systems, Applications and Services (Cambridge, UK) (MobiSys ’26).
+[30] KVM contributors. 2024. Kvm Unit Tests. https://gitlab.arm.com/linux-arm/kvm-
+unit-tests-cca/-/tree/cca/latest.
+[31] Jiangshan Lai, Hang Huang, Quan Xu, Zhen Ren, Wenlong Hou, Wei Guo, Jia
+Rao, Hui Lu, Weidong Han, Jiesheng Wu, Jiang Liu, Naixuan Guan, Yibin Shen,
+Feng Yu, Xu Wang, Shiqiang Zhang, Zhiheng Tao, Yisheng Xie, Song Wu, and
+Hai Jin. 2026.
+JANUS: Cross-World, Cooperative Nested Virtualization for
+Secure Containers. In 20th USENIX Symposium on Operating Systems Design
+and Implementation (OSDI 26). USENIX Association, Seattle, WA, 1015–1031.
+https://www.usenix.org/conference/osdi26/presentation/lai
+[32] Dingji Li, Zeyu Mi, Yubin Xia, Binyu Zang, Haibo Chen, and Haibing Guan.
+2021. TwinVisor: Hardware-isolated Confidential Virtual Machines for ARM. In
+Proceedings of the ACM SIGOPS 28th Symposium on Operating Systems Principles
+(Virtual Event, Germany) (SOSP ’21). Association for Computing Machinery, New
+York, NY, USA, 638–654. doi:10.1145/3477132.3483554
+[33] Jian-Lin Li and Shih-Wei Li. 2025. Performance Implications of SEV Virtual
+Machine Live Migration. In Euro-Par 2024: Parallel Processing Workshops, Silvina
+Caino-Lores, Demetris Zeinalipour, Thaleia Dimitra Doudali, David E. Singh,
+Gracia Ester Martín Garzón, Leonel Sousa, Diego Andrade, Tommaso Cucinotta,
+Donato D’Ambrosio, Patrick Diehl, Manuel F. Dolz, Admela Jukan, Raffaele
+Montella, Matteo Nardelli, Marta Garcia-Gasulla, and Sarah Neuwirth (Eds.).
+Springer Nature Switzerland, Cham, 128–139.
+[34] Shih-Wei Li, John S. Koh, and Jason Nieh. 2019. Protecting cloud virtual machines
+from commodity hypervisor and host operating system exploits. In Proceedings
+of the 28th USENIX Conference on Security Symposium (Santa Clara, CA, USA)
+(SEC’19). USENIX Association, USA, 1357–1374.
+[35] Shih-Wei Li, Xupeng Li, Ronghui Gu, Jason Nieh, and John Zhuang Hui. 2021. For-
+mally Verified Memory Protection for a Commodity Multiprocessor Hypervisor.
+In 30th USENIX Security Symposium (USENIX Security 21). USENIX Association,
+3953–3970.
+[36] Xupeng Li, Xuheng Li, Christoffer Dall, Ronghui Gu, Jason Nieh, Yousuf Sait,
+and Gareth Stockwell. 2022. Design and Verification of the Arm Confidential
+Compute Architecture. In 16th USENIX Symposium on Operating Systems Design
+and Implementation (OSDI 22). USENIX Association, Carlsbad, CA, 465–484.
+[37] Jintack Lim and Linux Kernel Contributors. 2025. Linux v6.16: KVM/arm64
+emulation of address translation instructions (arch/arm64/kvm/at.c).
+https:
+//github.com/torvalds/linux/blob/v6.16/arch/arm64/kvm/at.c.
+[38] Jin Tack Lim, Christoffer Dall, Shih-Wei Li, Jason Nieh, and Marc Zyngier.
+2017.
+NEVE: Nested Virtualization Extensions for ARM. In Proceedings of
+the 26th Symposium on Operating Systems Principles (Shanghai, China) (SOSP
+’17). Association for Computing Machinery, New York, NY, USA, 201–217.
+doi:10.1145/3132747.3132754
+[39] Jin Tack Lim and Jason Nieh. 2020. Optimizing Nested Virtualization Performance
+Using Direct Virtual Hardware. In Proceedings of the Twenty-Fifth International
+Conference on Architectural Support for Programming Languages and Operat-
+ing Systems (Lausanne, Switzerland) (ASPLOS ’20). Association for Computing
+Machinery, New York, NY, USA, 557–574. doi:10.1145/3373376.3378467
+[40] Arm Limited. 2025. kvmtool-cca. https://gitlab.arm.com/linux-arm/kvmtool-
+cca/-/commits/cca/v5 Accessed: May 28, 2026.
+[41] Zeyu Mi, Dingji Li, Haibo Chen, Binyu Zang, and Haibing Guan. 2020. (Mostly)
+Exitless VM Protection from Untrusted Hypervisor through Disaggregated
+Nested Virtualization. In 29th USENIX Security Symposium (USENIX Security
+20). USENIX Association, 1695–1712.
+[42] Jeremi Piotrowski. 2023. Support nested SNP KVM guests on Hyper-V. Linux
+kernel mailing list, archived at https://lwn.net/Articles/923183/. Accessed: 2026-
+08-06.
+[43] Android Open Source Project. 2026.
+Android KVM Linux kernel source
+tree. https://android-kvm.googlesource.com/linux/+/refs/tags/pkvm-mainline-
+6.16-noiommu Accessed: May 28, 2026.
+[44] Android Open Source Project. 2026. Android Virtualization Framework (AVF)
+overview. https://source.android.com/docs/core/virtualization Accessed: May
+28, 2026.
+[45] Jiamei Ren, Hang Yang, and Yong Liao. 2025. BlazeVMM: Fast Startup of ARM
+CCA MicroVMs for Confidential Serverless Computing. In Proceedings of the 4th
+International Conference on Computer, Artificial Intelligence and Control Engineer-
+ing (CAICE ’25). Association for Computing Machinery, New York, NY, USA,
+859–863. doi:10.1145/3727648.3727789
+[46] Mostafa Saleh. 2025. KVM: arm64: SMMUv3 driver for pKVM. LWN.net. https:
+//lwn.net/Articles/1031699/ Accessed: 2026-06-09.
+[47] Jiacheng Shi, Yang Yu, Jinyu Gu, and Yubin Xia. 2025. A Hardware-Software
+Co-Design for Efficient Secure Containers. In Proceedings of the Twentieth Eu-
+ropean Conference on Computer Systems (Rotterdam, Netherlands) (EuroSys
+’25). Association for Computing Machinery, New York, NY, USA, 1229–1245.
+doi:10.1145/3689031.3717473
+[48] Kazuki Takiguchi and Kenichi Kourai. 2026. Nested SEV: Secure and Generic
+SEV Support for Nested Virtualization. In 20th USENIX Symposium on Operating
+Systems Design and Implementation (OSDI 26). USENIX Association, Seattle, WA,
+1051–1066. https://www.usenix.org/conference/osdi26/presentation/takiguchi
+[49] OpenHCL Team. 2024. OpenHCL: A Linux-based Paravisor for Confidential VMs.
+https://lpc.events/event/18/contributions/1862/ Presented at Linux Plumbers
+Conference 2024.
+[50] Lluís Vilanova, Nadav Amit, and Yoav Etsion. 2019. Using SMT to accelerate
+nested virtualization. In Proceedings of the 46th International Symposium on
+Computer Architecture (Phoenix, Arizona) (ISCA ’19). Association for Computing
+Machinery, New York, NY, USA, 750–761. doi:10.1145/3307650.3322261
+[51] Wenhao Wang, Linke Song, Benshan Mei, Shuang Liu, Shijun Zhao, Shoumeng
+Yan, XiaoFeng Wang, Dan Meng, and Rui Hou. 2025. The Road to Trust: Building
+Enclaves within Confidential VMs. In 32nd Annual Network and Distributed
+System Security Symposium, NDSS 2025, San Diego, California, USA, February
+24-28, 2025. The Internet Society. https://www.ndss-symposium.org/ndss-paper/
+the-road-to-trust-building-enclaves-within-confidential-vms/
+[52] Yicong Wang, Zeyu Mi, and Haibo Chen. 2026.
+Enabling Confidential VMs
+Across Diverse ARM Platforms by Retrofitting TrustZone . IEEE Transactions on
+Dependable and Secure Computing 23, 03 (May 2026), 5814–5830. doi:10.1109/
+TDSC.2026.3657770
+[53] Dan Williams, Yaohui Hu, Umesh Deshpande, Piush K. Sinha, Nilton Bila, Kartik
+Gopalan, and Hani Jamjoom. 2016. Enabling Efficient Hypervisor-as-a-Service
+Clouds with Ephemeral Virtualization. SIGPLAN Not. 51, 7 (March 2016), 79–92.
+doi:10.1145/3007611.2892254
+[54] Xiangyi Xu, Wenhao Wang, Yongzheng Wu, Chenyu Wang, Huifeng Zhu,
+Haocheng Ma, Zhennan Min, Zixuan Pang, Rui Hou, and Yier Jin. 2026.
+virtCCA: Virtualized Arm Confidential Compute Architecture with TrustZone.
+arXiv:2306.11011 [cs.CR] https://arxiv.org/abs/2306.11011
+[55] Fang-Jie Yang, Jian-Lin Li, Kaiwen Xue, and Shih-Wei Li. 2024. Designing and
+Implementing Live Migration Support for Arm-based Confidential VMs. In Pro-
+ceedings of the 15th ACM SIGOPS Asia-Pacific Workshop on Systems (Kyoto, Japan)
+(APSys ’24). Association for Computing Machinery, New York, NY, USA, 53–59.
+doi:10.1145/3678015.3680488
+[56] Fang-Jie Yang, Tse-Wei Lin, and Shih-Wei Li. 2026. Designing and Evaluating
+Live Migration of Confidential Virtual Machines for Commodity Arm CCA-Based
+Platforms . IEEE Trans. Comput. 75, 05 (May 2026), 2050–2063. doi:10.1109/TC.
+2026.3666790
+[57] Mengmei Ye, Angelo Ruocco, Daniele Buono, James Bottomley, and Hubertus
+Franke. 2023. Free the Turtles: Removing Nested Virtualization for Performance
+and Confidentiality in the Cloud. In 2023 IEEE 16th International Conference on
+Cloud Computing (CLOUD). 275–281. doi:10.1109/CLOUD60044.2023.00039
+[58] Fengzhe Zhang, Jin Chen, Haibo Chen, and Binyu Zang. 2011. CloudVisor:
+retrofitting protection of virtual machines in multi-tenant cloud with nested
+virtualization. In Proceedings of the Twenty-Third ACM Symposium on Operating
+Systems Principles (Cascais, Portugal) (SOSP ’11). Association for Computing
+Machinery, New York, NY, USA, 203–216. doi:10.1145/2043556.2043576
+[59] Jiyuan Zhang, Weiwei Jia, Siyuan Chai, Peizhe Liu, Jongyul Kim, and Tianyin
+Xu. 2024. Direct Memory Translation for Virtualized Clouds. In Proceedings of
+the 29th ACM International Conference on Architectural Support for Programming
+Languages and Operating Systems, Volume 2 (La Jolla, CA, USA) (ASPLOS ’24).
+Association for Computing Machinery, New York, NY, USA, 287–304. doi:10.
+1145/3620665.3640358
+[60] Yiming Zhang, Yuxin Hu, Zhenyu Ning, Fengwei Zhang, Xiapu Luo, Haoyang
+Huang, Shoumeng Yan, and Zhengyu He. 2023. SHELTER: Extending Arm
+CCA with Isolation in User Space. In 32nd USENIX Security Symposium (USENIX
+Security 23). USENIX Association, Anaheim, CA, 6257–6274.
+[61] Shixuan Zhao, Mengyuan Li, Yinqian Zhangyz, and Zhiqiang Lin. 2022. vSGX:
+Virtualizing SGX Enclaves on AMD SEV. In 2022 IEEE Symposium on Security
+and Privacy (SP). 321–336. doi:10.1109/SP46214.2022.9833694
+[62] Qihang Zhou, Wenzhuo Cao, Xiaoqi Jia, Peng Liu, Shengzhi Zhang, Jiayun
+Chen, Shaowen Xu, and Zhenyu Song. 2025. RContainer: A Secure Container
+Architecture through Extending ARM CCA Hardware Primitives. In 32nd Annual
+Network and Distributed System Security Symposium, NDSS 2025, San Diego,
+California, USA, February 24-28, 2025. The Internet Society.
+[63] Ori Ben Zur, Jakob Krebs, Shai Aviram Bergman, and Mark Silberstein. 2025.
+Accelerating Nested Virtualization with HyperTurtle. In 2025 USENIX Annual
+14
+
+
+Nested Virtualization for Arm CCA
+Technical Conference (USENIX ATC 25). USENIX Association, Boston, MA, 987–
+1002.
+[64] Marc Zyngier and kvmtool Contributors. 2025. kvmtool ARM64 Nested Virtual-
+ization Development Branch (arm64/nv-6.15). https://git.kernel.org/pub/scm/
+linux/kernel/git/maz/kvmtool.git/log/?h=arm64/nv-6.15.
+15

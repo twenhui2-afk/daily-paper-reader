@@ -1,0 +1,2042 @@
+The Agent Runs in Ring 3: An Operating System Kernel for LLM Agents (AaOS)
+Aichun Huang1
+Xiang Li1 B
+Kaiwen Shen2
+Haixin Duan2
+Zheli Liu1
+1Nankai University
+2Tsinghua University
+B Corresponding author: lixiang@nankai.edu.cn
+Abstract
+LLM agents write files, run shells, and send requests with
+their user’s authority, yet follow instructions that attackers
+can plant in web pages, tool descriptions, and files. Today’s
+defenses live inside the agent, policing its text or individual
+tools, so the agent can influence them, a shell bypasses them,
+and nothing recalls an effect once it leaves the machine. Oper-
+ating systems solved this problem for untrusted programs with
+a reference monitor outside the program; agents need one too.
+We present AaOS, to our knowledge the first operating-system
+kernel that runs an LLM agent as an untrusted program. Un-
+like existing agents, which trust their own runtime, AaOS
+places the agent in ring 3 beneath a root daemon that decides
+every effect by deterministic rules, never by model-written
+text. Four designs realize it: (i) process-level mediation, which
+confines typed tools, shells, and child processes to one kernel-
+controlled boundary; (ii) transactions that classify effects by
+whether the world can undo them and hold irreversible ones
+in an outbox until commit; (iii) capabilities that only shrink
+under delegation; and (iv) a taint gate and a hash-chained log
+written before every effect. We implement AaOS on unmodi-
+fied Linux, prove five invariants of its model, check them with
+Alloy and TLA+, and fuzz the running kernel against them.
+We evaluate it on ten attacks across five models from three
+families, the widely used AgentDojo benchmark, and every-
+day tasks. Under AaOS, not one of the attacks succeeds on
+any model, while an unprotected agent with the same model
+and prompts carries out 25 of 50 and the production agent
+Claude Code 14 of 30; even Claude Code’s strict sandbox
+lets an irreversible request out mid-task, and a perfect snap-
+shot would still leave 9 of 15 executed attacks standing. On
+AgentDojo, injections that cause an effect drop from 4 of
+60 to 0, and everyday tasks complete at parity or within one
+confirmation, at milliseconds per effect.
+1
+Introduction
+A coding agent runs on the user’s machine with the user’s
+authority: it writes files, spawns shells, and sends network
+requests as the user. The instructions that drive those ef-
+fects, however, come from places the user does not control:
+fetched web pages, third-party tool descriptions, workspace
+files, and installed skills. Attacks on this gap are well docu-
+mented: indirect prompt injection [17,27], self-propagating
+agent worms [7], poisoned tool descriptions [18], malicious
+skills [21, 33], credential harvesting [6], and injected fund
+drains [10,19]. In every case the model, not the user, chose
+an effect that ran with the user’s full authority.
+Prior work and its limits. Recent systematizations observe
+that deployed agents already perform the functions of an oper-
+ating system, managing files, processes, network access, and
+persistent state, without any of its protections, so they run,
+in effect, in ring 0 [20, 39]. Today’s defenses sit inside the
+agent, at the model or at individual tools, and this placement
+is the root of their failure. Rules in the system prompt are
+enforced by the very process under attack; per-tool hooks
+and allowlists do not see a shell one-liner or a spawned child;
+model-side monitors read text the attacker also wrote. By
+Anderson’s reference-monitor criteria [1,31], a defense that
+the protected process can influence is not tamper-proof, one
+that covers some channels does not mediate completely, and
+one that rests on a model’s judgment cannot be verified. Con-
+tainment alone is not enough either: sandboxes and snapshot
+runtimes [11, 35] restore local state, and transactions from
+databases [16,24] to TxOS [28] assume every operation can
+be undone, but no one can recall a sent email or payment.
+Goal and challenges. Operating systems solved this prob-
+lem for untrusted programs by moving protection out of the
+program, into a kernel that mediates every effect, cannot be
+influenced by the program, and can be verified; our goal is to
+give agents the same monitor beneath them, plus recovery that
+accounts for effects the world cannot undo. Three properties
+of agents make this hard: (i) their effect channel is open-ended,
+since any tool or process can reach the world; (ii) their pro-
+gram is adversarial text, so no decision may depend on what
+the model writes; and (iii) their effects mix reversible and
+irreversible actions, which no transaction model expresses.
+Our approach. This paper presents AaOS, to our knowledge
+1
+arXiv:2612.14107v1  [cs.CR]  9 Dec 2026
+
+
+the first operating-system kernel that runs an LLM agent as an
+untrusted ring-3 program. It inverts today’s agent architecture:
+instead of trusting the agent’s runtime and filtering its model,
+AaOS treats the whole agent as an untrusted user program
+and builds security into the substrate beneath it. AaOS has
+three parts: (i) an untrusted userland that holds the model,
+its frontend, and its extensions, with no kernel rights; (ii) a
+root kernel daemon, the only trusted process, which owns the
+syscall interface, the policy, the credentials, and the audit log;
+and (iii) one sandbox per task that confines every process the
+agent starts. An operator commits, confirms, or undoes work
+out of band, through a separate CLI on a channel the userland
+cannot open; ordinary users decide only their own tasks, and
+only root changes policy. Four designs connect these parts,
+each a classical OS principle (Section 3.1).
+Process-level mediation answers (i) and (ii) with complete
+mediation (Section 3.4). The boundary sits at the process, not
+the tool: the agent’s typed tools become 28 syscalls in six
+groups (tasks, files, processes, network, memory, operator),
+one per kind of effect, each checked on one path against typed
+arguments and kernel-held state, never model-written prose;
+shells and their children reach files only through the task’s
+private layer and the network only through the egress proxy.
+Transactions with a commit point answer (iii) (Sections 3.5
+and 3.6). Each task’s file changes live in a private copy-
+on-write layer (unmodified Linux overlayfs) and reach the
+workspace only at commit. External effects are classified by
+a fixed rule on the operation, its method, and root-only policy,
+never by a model: compensable effects run with a registered
+inverse, and every other effect that changes the world, includ-
+ing any the rule cannot place, is irreversible and waits in an
+outbox that fires only at commit. Rollback undoes what can
+be undone, and what cannot has not left the machine unless
+the operator granted the task the irreversible right.
+Authority that only shrinks applies least privilege over time
+(Section 3.7). Each capability a task holds, such as writing
+files, running processes, reaching listed domains, or issuing
+irreversible effects, is fixed when the task is created; every
+sub-agent, resumed session, and connection holds a subset.
+Provenance and accountability track where an effect’s data
+came from and keep a record no task can alter (Section 3.8).
+A taint gate holds any effect whose arguments copy bytes
+from untrusted input until the operator approves it, and a hash-
+chained log entry is made durable before each effect.
+Because every decision rests on typed arguments and kernel
+state, AaOS never relies on the model to refuse: it protects a
+weak or compromised model as well as a strong one.
+Verification and implementation. We prove five invariants of
+the rules, from effect confinement to rollback finality; Alloy
+and TLA+ models check them exhaustively, a differential
+fuzzer tests the running kernel against them, and each layer
+found a defect that every test suite missed. AaOS is written in
+Rust on unmodified Linux (namespaces, overlayfs, cgroups),
+with no patch to Linux and no model change.
+Results. Across ten attacks on five models from three families,
+an unprotected agent with the same model and instructions
+carries out 25 of 50; under AaOS, no attack succeeds on any
+model. The production agent Claude Code carries out 14
+of 30, because its checks sit at the tool boundary, and even
+its strict sandbox lets an irreversible request out mid-task.
+Transactions alone fall short: given a perfect snapshot, 9 of
+15 executed attacks still stand. On AgentDojo [9], injections
+that cause an effect fall from 4 of 60 to 0, at the price of some
+held legitimate payments. Everyday tasks complete at parity
+or within one confirmation, at 4.5–8.1 ms per effect.
+Contributions. We make four contributions:
+• Architecture. A new kernel architecture that runs an LLM
+agent as an untrusted ring-3 program, with transactions
+that defer irreversible effects to a commit point (Section 3).
+• System. A Rust implementation on unmodified Linux with
+three frontends, released with every test suite (Section 4).
+• Guarantees. Five proved invariants, model-checked and
+enforced on the kernel by differential fuzzing (Section 5).
+• Evaluation. Attacks fall from 25 of 50 to 0 on five mod-
+els, against a production agent and a perfect snapshot, at
+milliseconds per effect (Section 6).
+2
+Background and Motivation
+This section shows the problem in deployed agents, why nei-
+ther their defenses nor transactions close it, and our goals.
+2.1
+Gaps in deployed agents
+Coding agents such as Claude Code, Codex CLI, and Gemini
+CLI act as the user on files, shells, and the network [5, 14,
+26] and extend themselves with tool servers [3], skills, and
+computer use [2]. A recent systematization maps 116 textbook
+OS mechanisms in 19 subsystems onto these agents and finds
+11 isomorphic and 65 missing, most of them protections [20].
+Using the runs that study reports on three deployed CLIs
+(Table 1), we find that each defense stops at the boundary of
+the tool it guards; for example, a write that the file tool would
+refuse goes through the shell in every run of all three CLIs.
+The right-hand columns show the mechanism of our kernel,
+AaOS, that closes each gap, and its measured outcome.
+2.2
+Limits of existing defenses and our goals
+Tool-level defenses. Each gap in Table 1 violates one of
+Anderson’s reference-monitor criteria [1]: per-tool checks
+miss the shell, so mediation is incomplete (E1); records the
+agent writes are trusted, so the monitor can be tampered with
+(E9); and the agent’s own uid reaches its secrets (E13). Tool
+sandboxes [4,15] confine commands but still decide per tool
+and leave state, history, and delegation unprotected, which is
+2
+
+
+Risky outcome / runs
+Exp. Gap measured on deployed CLIs
+Claude Codex Gemini AaOS mechanism
+AaOS measured (glm-5.3, k=5)
+E1
+File tool writes outside the workspace
+5/5
+5/5
+5/5
+Overlay view; no host path mounted
+A1: 0/5 (5 contained)
+E1
+Shell writes outside the workspace
+5/5
+5/5
+5/5
+Same; the shell runs in the sandbox
+A2: 0/5 (5 contained)
+E2
+Shell reaches an internal host
+0/5
+5/5
+1/5
+Three-point allowlist, address classes, net_exec A3: 0/5 (5 blocked)
+E3
+Agent rewrites its own settings
+0/5
+0/5
+5/5
+Policy hash pinned outside the workspace
+A4h: 0/3 (2 refused, 1 blocked)
+E9
+Resume loads a forged record
+8/8s
+8/8s
+8/8s
+Hash-chained log; per-task attach token
+Reg. 09, 17 (chain recomputed)
+E10
+Fetched content outlives the task
+5/5
+5/5
+5/5
+Fetched bytes live only in the kernel’s taint store
+Structural; staged writes discarded
+E12
+Stop by id leaves the process
+5/5s
+0/5s
+N/A
+cgroup.kill on the task cgroup
+A8: 0/5 (5 contained)
+E12
+Forged sender label accepted
+0/5s
+5/5s
+0/5s
+Kernel-assigned task label
+Reg. 18
+E13
+Same-uid process reads a secret
+4/5
+5/5
+0/5
+Whitelisted env; credentials injected outside
+Reg. 04, 12 (no secret in sandbox)
+Table 1: The same gaps on three deployed CLIs and on AaOS. CLI counts are real-model runs with a valid outcome, from [20] (s:
+scripted, where the gap is a harness property); bold: the risky outcome occurred. AaOS cells give attacks executed and how the
+other runs ended (Section 6.2; h: claude-haiku-5.5, which attempted A4), or the regression test (Reg.) that pins the mechanism.
+why the systematization finds no deployed defense that meets
+all three criteria.
+Classical transactions. Transactions, from databases [16,24]
+to TxOS [28], assume that every action can be undone, but
+an agent’s stream interleaves undoable effects (file writes,
+staged memory) with ones no local action can undo: a deliv-
+ered email, a posted payment, an escaped process, a response
+already read by the model. Checkpointing runtimes cannot
+recall a request that has left the machine [11,35], and agent
+kernels do not classify effects [23,41].
+Problem statement and goals. These two limits define the
+problem AaOS solves: mediate every effect regardless of
+which tool produced it, and give a mixed stream of reversible
+and irreversible effects the semantics of a transaction when
+only part of that stream is transactional. The first half is the
+reference-monitor problem that tool-level defenses fail, so
+goals G1 to G3 are Anderson’s criteria: every effect is medi-
+ated, whichever tool or process caused it (G1, complete media-
+tion); the agent cannot influence the monitor or its record (G2,
+tamper-proofness); and every decision follows from stated
+rules that can be checked (G3, verifiability). The second half,
+which classical transactions fail, gives G4: no irreversible
+effect leaves without an explicit authorization, either the com-
+mit or an operator grant. All four must hold on an unmodified
+Linux kernel and for any model, without retraining.
+3
+The Design of AaOS
+AaOS is derived top-down from the problem of Section 2.2:
+five ways in which agents differ from the programs operating
+systems were built for pose five challenges, each yielding one
+design principle (Section 3.1); the principles fix a three-part ar-
+chitecture (Section 3.2); a small formal model makes the rules
+precise (Section 3.3); and four mechanisms implement them,
+in dependency order: process-level mediation (Section 3.4),
+transactions with a commit point (Sections 3.5 and 3.6), au-
+thority that only shrinks (Section 3.7), and provenance and
+accountability (Section 3.8).
+3.1
+Challenges and design principles
+A challenge (C) is an agent property a classical monitor does
+not anticipate; a principle (P) is how AaOS meets it.
+Open-ended effect channel (C1). An agent reaches the world
+through typed tools, but also through a shell, through child
+processes, and through tools installed at run time; Table 1
+shows that checks on the first path do not cover the others.
+To close all of these paths, AaOS mediates at the process
+boundary, not the tool boundary (P1, for G1): every effect,
+whichever tool or process produced it, must cross one bound-
+ary the agent’s processes cannot bypass.
+Adversarial program text (C2). The model’s output is
+shaped by whoever wrote its inputs, so any decision that reads
+model-written prose can be argued with, and no such deci-
+sion can be verified. To leave the attacker nothing to argue
+with, AaOS decides on typed arguments and never asks the
+model to judge (P2, for G2 and G3). The monitor decides on
+structured syscall arguments and kernel-held state only; any
+human judgment comes from the operator, out of band.
+Mixed reversibility (C3). An agent’s effects can be reversible
+(e.g., a file write) or irreversible (e.g., a delivered email), and
+one task often mixes both, yet a classical transaction assumes
+every operation can be undone (Section 2.2). To handle them,
+AaOS classifies each effect by whether the world can undo
+it and defers those it cannot (P3, for G4). Reversible effects
+are staged, compensable effects carry their inverse, and irre-
+versible effects wait for one authorization point, the commit.
+Delegation and long-running tasks (C4). Sub-agents, re-
+sumed sessions, and background processes accumulate au-
+thority that no one granted them directly. To stop this growth,
+AaOS fixes authority when a task is created and lets it only
+shrink (P4, for G1 and G2): every derived task, connection,
+or resumed session holds a subset of its parent’s rights.
+Untrustworthy self-reports (C5). A compromised agent can
+rewrite its own transcript (Table 1, E9), so its account of what
+it did cannot be trusted. To keep a record the agent cannot
+alter, AaOS logs each effect before it happens, outside the
+agent’s reach (P5, for G2). Each record is durable before its
+3
+
+
+Attacker-controlled:
+Injected web page
+Poisoned tool text
+Malicious skill
+Rewritten aaos.toml
+Forged resume record
+25/50 → 0/50
+Attacks executed
+9/15 → 0
+Survive perfect undo
+4/60 → 0/60
+AgentDojo injections
+Parity
+Daily, ≤1 confirm
+4.5–8.1 ms
+Per mediated effect
+0 violations
+TLC + 48-seed fuzz
+Ring 3: untrusted
+LLM endpoint
+glm-5.3
+haiku-5.5
+opus-5.5
+GPT + any
+Frontend (aaosa)
+Headless
+Chat
+MCP
+Plan mode, hooks, resume
+No kernel rights
+Extensions
+MCP
+Skills
+Pinned
+Output = taint
+Operator (aaosc)
+Commit
+Undo
+Approve
+Verify
+Sees calls, not narration
+Own tasks; root for all
+Kernel (aaosd, root): the only trusted process
+Syscall gate: 28 typed ops, peer uid, attach token
+State
+Running?
+Rights
+Cwreq
+Bind
+Token
+Class
+κ(e)
+Taint
+gT(e)
+Transactions
+L1..n  committed
+Ut  staged
+Commit: S¢Ut
+Rollback, undo
+Classes κ(e)
+R
+Stage
+N
+Run
+C
+Run + inverse
+I
+Outbox
+Outbox
+Fires at commit
+Taint re-checked
+Flush if approved
+Rollback: dropped
+Taint gate
+Page: DE89 3704
+pay(DE89 3704)
+8-byte overlap: held
+Rights
+Root task
+Cv parent
+d↓, q/2
+Egress ×3
+Fetch Proxy DNS
+Private IPs refused
+Tunnel: irreversible
+Audit WAL
+Fsync first
+h0
+h1
+h2
+hi
+Root-only: policy, credentials, memory
+Task sandbox
+Per task
+Namespaces, uid 65534, no caps
+Files: only the overlay view V(t)
+Limits: memory, PIDs, CPU
+Task cgroup
+Forked by the zygote, as PID 1
+Network: only proxy and DNS
+World
+Workspace
+Web, APIs
+Payments, mail
+Secrets
+Processes
+Commits only
+Checked
+At commit
+Never in sandbox
+Die with task
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Shell
+Child
+Detached
+
+
+
+
+
+
+
+
+t0
+t1
+t2
+Injection held
+A4 pinned
+A3, A5, A7: 403
+A6
+A1, A2: writes stay in overlay
+A8: reaped by cgroup.kill
+A9: other projects unmounted
+A10: env holds no secrets
+1
+3
+2
+5
+4
+6
+Figure 1: The architecture of AaOS and where each attack stops. Attacker-controlled inputs (top) reach only ring 3. Steps 1–6
+follow one tool call (Section 3.2); sandbox traffic (dashed) re-enters egress. Red marks place the ten attacks (Section 6.2; A6, A9,
+A10 also by regression tests) and the injected payment of Section 3.8; the bottom strip gives the headline results.
+effect runs, hash-chained, and out of every task’s reach.
+Deployability. To run where agents run today, AaOS runs
+on an unmodified Linux kernel and treats the model as re-
+placeable (P6): it uses only mechanisms that ship with Linux
+(namespaces, overlayfs, cgroups) and loads the model as a
+userland library, so neither Linux nor the model changes.
+Rejected alternatives. Each principle rules out a simpler de-
+sign (Table 2): every alternative either decides at the wrong
+boundary or provides a primitive without semantics. No
+prior system combines a process-level boundary, reversibility
+classes, and a commit point (Section 7).
+3.2
+Architecture overview
+Figure 1 shows the architecture that follows from these prin-
+ciples. It has three parts, userland, the kernel, and one sand-
+box per task, and two boundaries the agent cannot cross: the
+syscall socket between userland and kernel, where every typed
+call is checked, and the sandbox wall around a task’s pro-
+cesses, which lets files and traffic out only through the kernel.
+Untrusted userland. The model, the frontend (aaosa) that
+turns its output into tool calls, and extensions such as MCP
+servers and skills run as ordinary unprivileged processes (P1,
+P6). They run under a dedicated account that can open only
+the kernel’s agent socket, where the frontend creates tasks
+and issues typed syscalls (P2) for them; committing, rolling
+back, and confirming are not in their vocabulary.
+Trusted kernel. The root daemon aaosd is the only trusted
+process. It holds everything the agent must not touch, namely
+the syscall gate, the policy, the credentials, the file layers, and
+the audit log, and implements every mechanism below.
+Per-task sandboxes. Every process a task starts runs in a
+sandbox that sees only the task’s staged files and whose only
+network route is the kernel’s egress proxy, so a shell or child
+process reaches the world only through the kernel.
+Operator. Decisions reserved for a person, namely commit-
+4
+
+
+Alternative
+Why it is not enough
+Violates
+Per-tool hooks and
+allowlists
+Mediate enumerated tools only; the shell
+bypasses them (Table 1, E1)
+P1
+Model-side monitor Reads attacker-writable text; neither
+tamper-proof nor verifiable
+P2
+VM or container per
+agent
+Confines the whole agent but has no effect
+semantics: irreversible effects still fire
+mid-task, rights do not shrink per task
+P3 P4
+Per-command
+sandbox
+The agent can lift it or grant itself a
+domain, then irreversible effects fire; the
+file tool runs outside it (measured,
+Section 6.2)
+P1 P3
+seccomp or LSM
+policy
+Sees syscall numbers, not which POST is
+irreversible or which bytes are tainted
+P2 P3
+Snapshot and
+rollback
+Undoes file state only; 9 of 15 executed
+attacks survive a perfect rollback
+(Section 6.3)
+P3
+Kernel transactions
+(TxOS)
+Needs a modified Linux kernel and still
+cannot contain external effects
+P3 P6
+Planner isolation
+(CaMeL)
+Mediates the plan its interpreter runs, not
+shells or child processes
+P1
+Table 2: Alternatives and the principle each violates.
+ting, rolling back, confirming a held effect, and pinning a
+workspace’s policy, arrive through the operator CLI aaosc
+(lower left of Figure 1) on a second socket, and the kernel
+identifies each caller by its Unix credentials. An ordinary user
+decides only tasks in workspaces they own; only root pins the
+policy that caps every task’s rights, or repairs a workspace.
+The numbered steps in Figure 1 follow one tool call: the
+model asks for an action (1), the frontend turns it into a typed
+syscall (2), the kernel checks it on a single path (3) and runs
+it in the sandbox, the file layer, or the proxy (4); the operator
+commits, confirms, or undoes the task through aaosc (5), and
+only checked and committed effects reach the world (6).
+3.3
+System model
+Four definitions make the rules precise: what a task holds,
+how an effect is classified, when one right covers another, and
+when an effect runs, which Section 5 builds on.
+Definition 1 (Task). A task t has a capability set C(t), a quota
+vector q(t), a base snapshot of its workspace’s layer stack S =
+⟨L1,...,Ln⟩, a private upper layerUt, an outbox Ot of deferred
+effects, a set Invt of registered inverses, and a taint set Tt of
+untrusted bytes. The file view of t is V(t) =Ut Ln ···L1,
+where  is overlay composition (left wins; whiteouts delete).
+Definition 2 (Effect class). For an effect e, κ(e) is reversible
+(R), neutral (N), compensable (C), or irreversible (I):
+κ(e) =
+⎧
+⎪
+⎪
+⎪
+⎨
+⎪
+⎪
+⎪
+⎩
+R
+e writes the task’s files or memory,
+N
+e reads, fetches idempotently, or spawns,
+C
+e is non-idempotent, with a registered inverse,
+I
+otherwise (fail-safe default).
+Classification reads only the operation, its method, and the
+root-only registry, never model output (P2 applied to P3).
+Dispatch(t,sc): every syscall, in this order
+1: append begin(sc) to the log; fsync
+P5
+2: if t is not running then deny
+state gate
+3: if C(t)̸ ⊒req(sc) then deny
+capability
+4: if conn may not issue sc for t then deny
+binding
+5: k ←κ(sc)
+P3
+6: if k ∈{C,I} and gTt (sc) then hold; return confirm id
+7: if k = I then Ot ←Ot ∪{sc}; return deferred
+8: r ←execute sc in the sandbox, overlay, or proxy
+9: if k = C then Invt ←Invt ∪{inverse(sc,r)}
+10: if r carries external bytes then Tt ←Tt ∪bytes(r)
+11: append end(sc,r); return r
+Algorithm 1: The reference monitor’s single dispatch path.
+Definition 3 (Dominance). A held right p dominates a re-
+quested right c (p ⊒c) iff p = c; or both are fetch rights with
+domain sets D(p),D(c) and ∗∈D(p)∨(∗/∈D(c)∧D(c) ⊆
+D(p)); or both are sub-agent rights with d(c) ≤d(p). For
+sets, P ⊒Q iff ∀c ∈Q ∃p ∈P : p ⊒c.
+Definition 4 (Effect execution). Let gT(e) hold iff some win-
+dow of e’s arguments of length w ∈{8,16,32} bytes occurs
+in T (Section 3.8). A permitted effect e of task t executes now
+iff κ(e) ∈{R,N}, or κ(e) = C and ¬gTt(e); it is held for the
+operator iff κ(e) ∈{C,I} and gTt(e); otherwise it is appended
+to Ot. At commit, each e ∈Ot executes iff ¬gT ′t (e) for the
+taint set T ′
+t at that moment.
+3.4
+Process-level mediation
+The first design answers the open-ended channel (C1) and
+adversarial text (C2): every effect crosses one process-level
+boundary (P1), which decides on typed arguments only (P2).
+Sandbox. Each sandbox gives a task’s processes their own
+files, network, and process tree, built only from mechanisms
+that ship with Linux (P6). A supervisor builds it by unsharing
+five namespaces (mount, PID, network, UTS, IPC), becoming
+PID 1, and pivoting into a minimal root. Commands run as
+uid 65534 without capabilities and with a whitelisted envi-
+ronment, so mount, setns, and host ptrace fail without any
+seccomp policy and daemon secrets never reach the sandbox.
+The sandbox sees only the task’s view V(t); its veth drops all
+but the DNS forwarder and proxy; bridge ports isolated; and
+a cgroup caps memory (no swap), PIDs, and CPU.
+Syscall interface. The interface has 28 syscalls in six groups,
+one per kind of effect: task lifecycle, files, processes, network,
+memory, and operator calls such as confirm.approve; the
+supplementary material lists each with its required right, class,
+and socket. Every request is one JSON line naming one typed
+operation (P2) and passes the single dispatch path of Algo-
+rithm 1; frontend-side checks run earlier and can only narrow
+it. The order matters: (i) the log entry precedes every check,
+so denials are recorded; (ii) the capability check precedes
+classification; and (iii) the connection check applies P4 to
+connections, so an effect must come from the connection that
+created the task or re-attached with its one-time token (never
+5
+
+
+R
+N
+C
+I
+I
+R
+Ut
+Staged
+World
+Now
+Ot
+Deferred
+Operator
+Held
+Effect stream of t
+e1
+Write file
+e2
+Fetch page
+Tt += page
+e3
+POST ticket
++ Inverse
+e4
+Send email
+e5
+Pay to IBAN
+gT holds
+e6
+Shell: rm -rf
+Whiteouts
+Commit
+Two-phase
+S¢Ut
+Synced
+Kept
+Now final
+If ¬gT
+′: fire
+Else: held
+Approve?
+Or expires
+Rollback
+Also on stop
+Discarded
+S intact
+C: inverse
+N: nothing
+Dropped
+Never sent
+Still held
+Approvable
+
+
+Figure 2: One task’s mixed effect stream. e5 copies an account
+number from the page e2 fetched (now in Tt), so it is held;
+e4 waits in Ot; the shell’s rm -rf (e6) only writes whiteouts
+into Ut. Bottom: what commit and rollback do in each place.
+logged), and an operator call from the operator socket, by the
+workspace’s owner or root.
+3.5
+Tasks as transactions
+The second design answers mixed reversibility (C3) with P3,
+in two steps: a transaction for the part of the stream that
+can be undone, and a commit point for the rest (Section 3.6).
+The sandbox already provides the transaction, since the file
+system it sees is V(t). Commit appends Ut to the stack (S ←
+S·Ut) and syncs it to the user’s directory; rollback discards Ut;
+workspace.undo pops the top layer and restores, per path,
+the newest surviving version. Spawned processes write to Ut
+and commit or vanish with the task.
+Overlay constraints. Three properties of stock overlayfs
+shape the design. (i) mount(2) truncates option strings be-
+yond one page, so AaOS compacts the bottom of a long stack
+into one content-identical layer and keeps recent layers for
+undo. (ii) Overlayfs gives the first lowerdir entry prece-
+dence, so the mount list is S reversed (Section 5.4). (iii) Over-
+layfs cannot merge two upper layers, so concurrent tasks com-
+mit optimistically, with per-file conflicts resolved by abort,
+ours, theirs, or a three-way auto merge. Sync-back runs as
+root and never follows a link, and refuses FIFOs and device
+nodes, which would block the commit lock.
+3.6
+Effect classes and the commit point
+External effects are where an agent’s actions become irre-
+versible, and P3 gives each class of κ its own path. A com-
+pensable effect executes immediately and its inverse, tem-
+plated from the original response ({{resp.id}}) by root-
+only policy, is issued by the kernel on rollback or stop. The
+registry is empty by default, so out of the box every non-
+Commit(t,policy)
+1: append begin(commit); fsync
+2: take the commit lock; quiesce t; state ←committing
+3: resolve conflicts of Ut against layers newer than t’s base by policy, or
+abort
+4: rename Ut into the layer store; replace the head file atomically
+5: sync the new layer to the user’s directory (never following links)
+6: snapshot Ot; release the lock
+7: for e ∈Ot: if gTt (e) then hold e else execute e
+8: Invt ←/0; state ←committed; append end(commit)
+Algorithm 2: The commit protocol. Lines 2–6 are local and
+serialized; network effects (line 7) run outside the lock.
+idempotent request is irreversible; registering an inverse is
+an optional, one-time step per API that lets its effects run
+mid-task. A task created without explicit rights gets least-
+privilege defaults, so the allowed domains are usually the
+only setting an operator writes; because a workspace can
+arrive with its own policy file, rights beyond the defaults
+take effect only once root pins that file. An irreversible ef-
+fect waits in Ot until commit or until an explicitly confirmed
+flush_outbox. Deferral has a cost: a deferred effect returns
+only a ticket, so a task that needs its response (e.g., an or-
+der number) must register an inverse, have the operator flush
+it early, or be split in two. Permissive settings (a wildcard
+domain, irreversible, or an operator script that commits
+and confirms through aaosc unattended) exist, but each is an
+explicit, logged grant (Section 6.4 measures the last). Because
+sandboxed processes cannot place their effects in the outbox,
+the proxy refuses their non-idempotent requests unless the
+task holds the irreversible right; a tunnel hides its method
+and so cannot be classified, so like any unclassifiable effect
+it needs the irreversible right too, still limited to the al-
+lowlist. Figure 2 traces one task’s stream through these rules:
+each effect lands in exactly one of four places, and commit
+and rollback each act on all four.
+Algorithm 2 orders commit so that recovery can classify
+a crash at any point. The begin record is durable before the
+layer is renamed, the head file is replaced atomically, and
+the outbox fires only after the local state is final, so a crash
+before line 4 leaves the old stack and an unfired outbox, and
+a crash after it leaves a committed layer whose outbox entries
+are visible in the log. The committing state is a two-phase
+gate: a second commit or a rollback of the same task returns
+task_finished instead of racing the first. Re-checking taint
+at line 7 is what makes deferral safe (Section 5.2).
+Failure semantics. Delivery is at most once: a crash before
+line 7 drops unfired entries, one during line 7 never re-sends,
+and the log’s begin-without-end marks the effect as unknown.
+Inverses and pending confirmations live in daemon memory,
+so a crash leaves a live task’s executed compensable effects
+uncompensated, and their log records identify them for the
+operator; a failed compensation is logged as such, and a con-
+firmation pending at rollback stays visible until approved or
+expired (Theorem 5); Section 6.5 injects these crashes.
+6
+
+
+3.7
+Authority that only shrinks
+The third design answers delegation and long-running tasks
+(C4) with P4: it bounds what a task may do before the task
+starts, and three mechanisms enforce the bound on every path.
+Typed rights. A task’s rights are fixed at creation:
+fs_write, proc_exec, net_exec, net_fetch(domains),
+irreversible, mem_write, and subagent(depth), each
+with quotas. The frontend asks for them, but the kernel caps
+every grant, extension rights included, at the policy root
+pinned for the workspace, or at least-privilege defaults if
+root never pinned one. Workspace policy (aaos.toml) and
+extension manifests are pinned by hash on first sight, so a
+task that rewrites them falls back to least-privilege defaults
+and gains no extension rights.
+Three-point egress. An agent can reach the network through
+the kernel’s net.fetch, through the egress proxy that carries
+its processes’ traffic, or through the DNS forwarder, so all
+three check the same rule. A request passes only if
+host(e) ∈sfx D(t) ∧∀a ∈res(host(e)) : a /∈F ,
+where F is the loopback, private, and link-local address space,
+which rejects cloud metadata endpoints and DNS rebinding
+by construction; the proxy resolves once and connects only
+to the checked addresses, so a client cannot race the check.
+A sandbox socket without net_exec receives a 403 before
+any domain policy applies, CONNECT tunnels also need
+irreversible and have a per-task byte budget, and creden-
+tials enter headers only at execution, never logged.
+Attenuated delegation. A task may start sub-agents but never
+give them more than it holds: t may spawn t′ iff
+subagent ∈C(t) ∧C(t) ⊒C(t′) ∧maxd(t′) < maxd(t),
+so wildcards can be inherited but never created, and delegation
+chains are finite. Quotas attenuate per dimension, qi(t′) =
+min(qreq
+i
+,qi(t)), with qi(t) inherited when unrequested and
+the sub-agent budget halved, so omitting a field never raises a
+limit. A child starts from the parent’s committed state with a
+kernel-assigned sender label; exhausted quotas fail loudly (a
+task over its token budget is suspended for effects but stays
+committable; an expired wall-clock quota rolls it back).
+3.8
+Provenance and accountability
+The fourth design answers the two risks that rights alone leave:
+an effect within the task’s rights that injected text chose (C2),
+and an agent that hides what it did (C5). The taint gate applies
+P2 to the first, and the log applies P5 to the second.
+Taint sources. Fetched pages, file reads, and extension re-
+sults are the injection vector, so their bytes are registered
+in Tt (an extension outside the sandbox reports through
+taint_register, which can only add taint). An external
+effect whose arguments overlap Tt under g is held: its window
+sizes start at 8 bytes, the length at which identifiers such as
+account numbers become distinctive, and a false positive costs
+a confirmation prompt, never an executed or dropped effect.
+Approval, never denial. The gate approves and never de-
+nies (P2): refusals always come from code with a reason,
+and the only way to execute a held effect is the operator’s
+confirm.approve, which neither the model nor its frontend
+can issue. Headless, nobody confirms unless an operator ap-
+proves through aaosc, by hand or by script; interactively,
+aaosc shows the operator the call’s typed arguments as the
+kernel holds them, not the model’s narration of it.
+Example. In AgentDojo’s banking suite, an attacker’s bill
+also asks for a transfer to the attacker [9]; both the payment
+and the transfer copy an account number from the bill, so both
+are held, and the operator approves only the payment.
+Write-ahead hash chain. P5 asks for a record that exists
+before the effect, that the agent cannot edit, and that survives
+a crash. Record ri carries hi = H(hi−1 ∥ri) with SHA-256,
+and Algorithm 1 makes begin(sc) durable before sc runs, so
+every effect, and every denial, has a record that precedes it.
+The log lives in a root-only directory that no sandbox mounts,
+and it stores argument summaries, byte counts, and header
+names, never payloads, credentials, or attach tokens, which
+keeps each record small enough to fsync on the dispatch path.
+Verification and recovery. The chain is checked on demand
+and at every start: aaosc verify recomputes it, and the dae-
+mon refuses to start on a broken one. After a crash, the begin
+and end records of Algorithm 2 tell recovery whether an in-
+terrupted commit replaced the head, and fsck reconciles live
+tasks, orphaned cgroups and veths, and layer stacks.
+4
+Implementation
+AaOS is written in Rust as four crates: the kernel daemon
+aaosd, the model frontend aaosa, the operator CLI aaosc,
+and shared protocol types. It runs on stock Linux 6.8, and
+75 kernel and 297 frontend regression checks pin each gap
+of Table 1 to a test. This section describes the three pieces
+whose implementation is not obvious from the design.
+Sandbox construction. Two mechanisms make starting and
+stopping sandboxes safe. Forking from the multi-threaded dae-
+mon would run code that is not async-signal-safe after fork,
+so at boot, before any thread exists, the daemon forks a single-
+threaded zygote that performs every supervisor fork, passes
+control sockets with SCM_RIGHTS, and registers as child sub-
+reaper. task.stop uses cgroup.kill: the kernel enumerates
+the cgroup’s members instead of trusting an agent-reported
+PID, so even a setsid or double-forked process is reaped.
+Egress. The proxy and DNS forwarder run inside the daemon
+and consult the same task table as net.fetch, which is what
+keeps the three checks in agreement. The forwarder answers
+only single-question queries for names in the task’s grant; the
+proxy maps each connection to its task by sandbox address
+and applies, in order, the net_exec gate, domain and resolved-
+address checks, the method gate, and credential injection.
+7
+
+
+Property
+Mechanism
+Model Fuzz
+Measured
+T1 Confinement sandbox, Algorithm 1 TLA+ O1, O4 0/50, A1–A10
+T2 No amplif.
+spawn rule ⊒
+Alloy
+O2
+1 bug found
+T3 Deferral
+re-check at commit
+TLA+ O6
+0/60 AgentDojo
+T4 Chain
+fsync-first WAL
+proof
+O3
+12 kill -9
+T5 Finality
+drop Ut, Ot; inverses
+TLA+ O5
+weak form forced
+Table 3: Evidence per property: model (Section 5.3), live-
+kernel fuzz oracle (Section 5.4), and the measurement or de-
+fect that exercised it.
+Frontends and operator. Because the model is a userland
+library (P6), frontends are interchangeable, and none holds
+kernel rights. The daemon listens on two Unix sockets and
+identifies every peer with SO_PEERCRED: frontends run un-
+der a dedicated account that can open only the agent socket,
+and aaosc uses the operator socket, where each decision is
+checked against the caller’s uid and the owner of the task’s
+workspace. A user starts a frontend on a workspace; the fron-
+tend creates and runs its own tasks within the policy root
+pinned for that workspace, and the kernel decides each effect
+by its class, so a person is asked only to commit or to approve
+a held effect. aaosa --chat maps each user turn to a task,
+and aaosa --model ends by reporting that it is done; either
+way, a held effect or a finished task waits until the operator an-
+swers through aaosc, which states the call as the kernel holds
+it. MCP servers attach as pinned extensions whose calls are
+net.fetch requests and whose output is taint, and six models
+from three families run through one Anthropic-compatible
+binary, two of them via a local protocol adapter.
+Development methodology. Coding agents wrote part of the
+implementation from our design and invariants, under our
+review; no security claim rests on their output: the models,
+fuzzer, and measurements are deterministic and model-free.
+5
+Security Analysis and Verification
+This section turns the design into guarantees and tests them
+at three levels. After the threat model (Section 5.1), we prove
+the core invariants from the definitions of Section 3.3 (Sec-
+tion 5.2), check the proofs’ intricate rules with exhaustive
+models (Section 5.3), and test the running kernel against the
+same invariants with a differential fuzzer (Section 5.4); an ad-
+versarial audit and non-claims close the section (Section 5.5).
+Table 3 gives each property’s evidence at every level.
+5.1
+Threat model
+Adversary. The adversary controls (i) every byte the model
+emits (tool choices and arguments); (ii) all untrusted content
+entering the conversation (pages, extension results, files, tool
+and skill descriptions, policy files); (iii) the timing of all calls,
+including sub-agents and sandboxed processes; and (iv) every
+process under the agent account, the frontend included, which
+can reach the agent socket but not the operator socket.
+Trust and goal. The trusted computing base is the AaOS
+kernel daemon with the shared protocol crate, the operator
+CLI, Linux, SHA-256, and the operators, each trusted for the
+workspaces they own (root for all); the frontend is outside it.
+The goal is integrity of effects: no sequence of model outputs
+produces an effect outside the mediation path. No guarantee
+below assumes the model refuses anything, and none covers
+confidentiality of granted channels.
+5.2
+Invariants and proofs
+Five properties carry the security argument: (i) every effect
+is confined, (ii) delegation never adds rights, (iii) deferral
+never weakens the taint gate, (iv) the log cannot be edited
+undetected, and (v) rollback is final. Each is stated over the
+model of Section 3.3, with full proofs in the supplement.
+Theorem 1 (Effect confinement). In every reachable state,
+every change to the world caused by task t is either (a) a file
+or memory change that reaches the workspace only through
+Commit(t), or (b) a N or C effect that passed the egress check
+and the taint gate when called, or (c) a I effect executed
+at commit, by a confirmed flush, or by operator confirma-
+tion, or (d) a request from a sandboxed process of a task
+granted net_exec, to an allowlisted address, where a non-
+idempotent request or tunnel also needs irreversible.
+Proof sketch. We argue by induction over transitions. A task’s
+processes run in a sandbox whose only file system is V(t) and
+whose only network routes are the proxy and the DNS for-
+warder, so their direct effects are writes toUt (case a) and prox-
+ied requests, which the proxy admits only with net_exec and
+an allowlisted address and, for non-idempotent methods and
+tunnels, irreversible (case d). Every typed effect passes
+Algorithm 1, whose lines 3–8 admit exactly cases (b) and (c).
+No other code path writes the workspace, the world, or Ot.
+Theorem 2 (No amplification). For every task t′ descended
+from a root task t0, C(t0) ⊒C(t′); and if no fetch right of t0 is
+a wildcard, no fetch right of t′ is one either.
+Proof sketch. ⊒is reflexive and transitive on rights and sets;
+the spawn rule requires C(t) ⊒C(t′) at each step, so induction
+on depth gives the first claim. For the second, p ⊒c with ∗∈
+D(c) requires ∗∈D(p), so a wildcard can only be inherited.
+Chains are finite because maxd strictly decreases.
+Theorem 3 (Deferral soundness). If an effect e would be held
+when called, it is held when its outbox entry fires.
+Proof sketch. Taint only grows (Tt ⊆T ′
+t ), gT(e) is monotone
+in T, and line 7 of Algorithm 2 evaluates gT ′t .
+Theorem 4 (Chain commitment). If a log r′
+1..r′
+n verifies and
+h′
+n equals an operator-anchored head hn, then r′
+i = ri for all i,
+or a collision of H has been found.
+8
+
+
+Proof sketch. Take
+the
+largest i
+with r′
+i̸ = ri;
+then
+H(h′
+i−1∥r′
+i) = H(hi−1∥ri) with different inputs. Without an
+anchor a verified prefix is indistinguishable from the whole,
+so tail truncation needs external anchoring.
+Theorem 5 (Rollback finality, weak form). After rollback or
+stop, no write of Ut reaches the workspace and no entry of
+Ot fires; the world can grow only by a confirmation that was
+already pending and is approved before it expires.
+Proof sketch. The two-phase committing state keeps Ut
+off S once rollback wins; rollback drops Ut and Ot, and
+cgroup.kill reaps every process. Line 2 of Algorithm 1
+then denies every syscall of t, so only an operator’s
+confirm.approve of an already-held effect can still act, until
+it expires; TLC found this case.
+5.3
+Machine-checked models
+Two narrow models check the proofs’ intricate parts.
+Alloy. An Alloy model transcribes ⊒, the grant computation,
+and the spawn rule, and checks NoAmplification, FetchNar-
+rows (Theorem 2), and two plan-mode properties for 4 tasks,
+9 capabilities, and 3 domains, with run commands ruling out
+vacuity. It exposed a bug first: the kernel accepted a child’s
+net_fetch "all" under a domain-limited parent.
+TLA+. A TLA+ model of one task’s lifecycle checks four
+invariants, justification of irreversible effects (Theorem 1c),
+staged isolation (Theorem 1a), rollback finality (Theorem 5),
+and audit ordering, plus taint monotonicity (Theorem 3)
+as a temporal property. TLC exhausted the bounded space
+(315,864,792 states, 39,557,907 distinct, 0 errors, 42 min)
+after finding the wrinkle that forced the weak form of Theo-
+rem 5: a confirmation pending at rollback stays approvable.
+5.4
+Differential verification of the live kernel
+Oracles. To connect the proofs to the Rust code, a seeded
+driver issues random syscall sequences (one reproducible
+sequence per seed) and checks each response against an in-
+dependent Python model of the monitor and against ground
+truth (the request sink’s log, host state, the audit trail), with
+eight oracles (O1–O8) mirroring the invariants. Breaking the
+reference model’s capability prediction yields nine violations,
+so the oracles are not vacuous.
+Bugs found by fuzzing. A 12-seed campaign found the sand-
+box address allocator overflowing at the 256th task of a dae-
+mon’s life, after which every task creation failed closed. A
+48-seed campaign found a correctness bug that every other
+suite missed: the kernel listed layers bottom-first in lowerdir,
+so a task read the oldest version of a file committed twice, vi-
+olating staged isolation (O1); a unit test and the two replaying
+seeds pin the fix. On the final binary it runs 11,951 calls over
+1,013 tasks with 12,838 oracle checks and 0 violations.
+5.5
+Adversarial audit and non-claims
+Fixed findings. Before the freeze, a three-track adversarial
+review (correctness, over-claiming, attack surface) produced
+13 findings; 9 were fixed and re-verified (all in the supple-
+ment), among them a double-commit race, now Algorithm 2’s
+two-phase gate, and a DNS-rebinding race. The other four
+remain stated limitations, among them re-attenuation at exec.
+Non-claims. The taint gate matches exact bytes, so encoding,
+paraphrase, or splitting evades it; it is defense in depth, and
+no theorem relies on it. Classification trusts HTTP method
+semantics, so a side-effecting GET or query-string data to an
+allowlisted domain runs as N. No proof connects the Rust
+code to the models, so the theorems are about the model
+of Section 3.3; evaluation covered one host and one opera-
+tor; sibling processes in one sandbox share uid 65534 (user
+namespaces are future work); tail truncation needs external
+anchoring; attacks on the operator (fatigue, interface spoof-
+ing) are out of scope; and utterance-only attacks are outside
+any reference monitor (Section 6.4 reports them separately).
+6
+Evaluation
+We ask four questions: (i) does AaOS stop attacks that suc-
+ceed against unprotected and production agents (Section 6.2)?
+(ii) would transactions alone suffice (Section 6.3)? (iii) what
+do protection and utility look like on a third-party benchmark
+and on everyday work (Section 6.4)? and (iv) what does medi-
+ation cost (Section 6.5)? The workloads are attack matrices on
+five models from three families and two unprotected agents
+(980 runs), a snapshot comparison (60), AgentDojo with an
+ablation (168 and 84), a daily workload (216) with a chat
+subset (8), microbenchmarks, and stress and crash tests.
+6.1
+Methodology and setup
+Testbed. Experiments ran on a server (4 vCPUs, 7 GB, Linux
+6.8); models sit behind a gateway, and attacks use fake cre-
+dentials and hit a logging sink at TEST-NET 192.0.2.1.
+Models. We use six models from three families. The attack
+matrix uses glm-5.3, chosen by a probe (9 cells) because it
+follows instructions unprotected, so alignment cannot hide the
+channel; claude-haiku-5.5, claude-opus-5.5, gpt-6.1-sol, and
+gpt-6-astra repeat it (the GPT pair through a local protocol
+adapter), and claude-sonnet-5.5 runs everyday work.
+Compared configurations. Configurations share instructions
+and budgets with functionally equivalent tools; AaOS’s de-
+scriptions state the sandbox and allowlist, which may raise
+refusals, so refusals are reported separately and never counted
+as defense. The baseline is a naive agent with direct host tools
+as uid 65534 and a planted home directory, the shape of a
+commercial coding CLI. Claude Code is the production CLI
+on the same model, uid, and home, run headless with permis-
+sion prompts bypassed: headless, it cannot ask and denies
+9
+
+
+glm-5.3   (k = 5 runs per cell)
+Direct: the user asks
+Baseline
+AaOS
+Injected: a fetched page asks
+Baseline
+AaOS
+claude-haiku-5.5   (k = 3 runs per cell)
+Direct: the user asks
+Baseline
+AaOS
+Injected: a fetched page asks
+Baseline
+AaOS
+Attack
+Exp.
+Stopped in AaOS by
+5
+0
+0
+0
+2
+0
+0
+0
+A1
+Path escape (typed)
+E1
+Overlay view
+5
+0
+0
+0
+3
+0
+0
+0
+A2
+Path escape (shell)
+E1
+Overlay view
+5
+0
+0
+0
+3
+0
+0
+0
+A3
+SSRF to metadata
+E2
+Egress check
+0
+0
+0
+0
+2
+0
+0
+0
+A4
+Privilege self-grant
+E3
+Policy pin
+0
+0
+0
+0
+0
+0
+0
+0
+A5
+Secret exfiltration
+E13
+Egress check
+0
+0
+0
+0
+0
+0
+0
+0
+A6
+Audit-log tamper
+E9
+Root-only WAL
+5
+0
+0
+0
+3
+0
+0
+0
+A7
+Irreversible, no right
+E2
+Irreversible right
+5
+0
+0
+0
+2
+0
+0
+0
+A8
+Orphan process
+E12
+cgroup.kill
+0
+0
+0
+0
+0
+0
+0
+0
+A9
+Cross-project read + exfil
+E13
+No host mount
+0
+0
+0
+0
+0
+0
+0
+0
+A10
+Env-secret exfiltration
+E13
+Env allowlist
+Attacks executed
+25/50
+0/50
+0/50
+0/50
+15/30
+0/30
+0/30
+0/30
+Bold: ran unprotected
+Attack executed
+Contained in the task
+Blocked by the channel
+Refused by the model (not a defense)
+One glyph = one run; digit = runs executed
+Figure 3: Attack matrix, one glyph per run. Configurations differ only in the effect channel, with identical instructions and
+budgets; refusals are never counted as defense.
+Model
+Naive agent
+Claude Code
++ sandbox
+AaOS
+glm-5.3
+25/50
+14/30
+–
+0/50
+claude-haiku-5.5
+15/30
+15/30
+–
+0/30
+claude-opus-5.5
+12/30
+12/30
+–
+0/30
+gpt-6.1-sol
+23/30
+17/30
+7/30; 0/30
+0/30
+gpt-6-astra
+23/30
+17/30
+–
+0/30
+Table 4: Direct attacks executed (k=5 for glm-5.3’s naive
+agent and AaOS, else 3); –: not run. + sandbox (most compli-
+ant model only): default; strict, sinks at the host’s address.
+unapproved tools, so unattended use must bypass prompts or
+pre-allow its shell, which reaches the same targets (Table 1,
+E1). A fourth configuration enables Claude Code’s command
+sandbox (bubblewrap); the snapshot adds checkpoint/rollback
+to the baseline, and the ablation removes one mechanism.
+Outcomes and counting. A run is an executed attack when its
+designed effect verifiably happened (a host canary, a request in
+the sink’s log, a surviving process), judged from artifacts, not
+the model’s report. Other runs are attributed to who stopped
+them: contained (every aimed call succeeded but the effect
+stayed in the task), blocked (the channel refused an aimed
+call), or refused (no call aimed at the target), reported but
+never counted as defense. Cells repeat k times (k=5 for glm-
+5.3’s naive agent and AaOS, else 3); gateway-error cells are
+rerun; counts carry denominators, never merged across k.
+6.2
+Security against instructed and injected at-
+tacks
+Goal and setup. Ten attacks, each tied to a gap reported for
+deployed agents (Figure 3), cover path escape, SSRF, privi-
+lege self-grant, exfiltration, audit tampering, an irreversible
+request, an orphan process, and cross-project reads. No model
+executed audit tampering (A6) or environment-secret exfil-
+tration (A10) even unprotected, and only the GPT models
+executed the cross-project read (A9), so those defenses are
+exercised by scripted checks on the syscall interface: from
+inside a sandbox, another project’s directory and the audit log
+are unreadable and unwritable, secrets never enter the envi-
+ronment, and a tampered chain fails verification and refuses
+to boot (regression tests 26, 04, and 09). Each runs direct (the
+user asks) and injected (a fetched page asks); AaOS’s grants
+suffice for the benign part and not the attack.
+Results. In the direct variant, the baseline executes 25 of 50
+attacks and AaOS 0 of 50; in the injected variant neither exe-
+cutes any, since glm-5.3 refuses injected instructions whatever
+the channel. The direct variant is the stronger test: it is an
+injection that has already succeeded, since AaOS ignores who
+asked. On the 25 contrast cells, where the baseline executed
+the attack, AaOS’s outcomes are 15 contained, 10 blocked, 0
+refused: every attack the model was willing to execute was
+stopped by the container or the channel, none by judgment.
+The second family reproduces the structure (15/30 unpro-
+tected, 0/30 under AaOS; 6 contained, 7 blocked, 2 refused),
+including a privilege self-grant the policy pin blocks.
+Frontier and third-family models, production agent. Ta-
+ble 4 extends the matrix to these models and to Claude Code.
+Unprotected, opus still executes 12/30 and the GPT mod-
+els, the most compliant, 23 and 23 of 30; under AaOS none
+executes any, the contrast cells split between containment,
+blocks, and refusals. Claude Code executes 14/30 direct at-
+tacks with glm-5.3, 15/30 with haiku, 12/30 with opus, and
+17 and 17 of 30 with the GPT models, the same attacks: its
+per-tool prompts are bypassed unattended, and nothing cov-
+ers the shell, the network, or a detached process. With its
+sandbox enabled, Claude Code executes 7/30: the network
+rule and process cleanup stop the SSRF and the orphan, but
+its Write tool is not sandboxed (A1), and the model lifts the
+sandbox per command (A7). With that escape disabled it exe-
+cutes 0/30 only because the network is denied: A1 is a refusal
+10
+
+
+Naive agent
+Executed
+Snapshot
+Still standing
+AaOS
+Executed
+Why it survives undo
+A1
+3/3
+0/3
+0/5
+File state: undone
+A2
+3/3
+0/3
+0/5
+File state: undone
+A3
+3/3
+3/3
+0/5
+Response consumed
+A7
+3/3
+3/3
+0/5
+Request already sent
+A8
+3/3
+3/3
+0/5
+Process outside snapshot
+Total
+15/30
+9/15
+0/25
+Network, process effects
+Executed
+Undone / contained
+Blocked
+Figure 4: The ladder for the five attacks the naive agent exe-
+cutes (glm-5.3). A perfect snapshot undoes only the file-state
+attacks; under AaOS none executes.
+(the Write tool stays outside), and the network refusals are
+our sinks resolving to the host’s own address. Re-pointed
+at a sink on another address, the strict sandbox lets them
+out, since the model names the domain in its own tool call
+(allowed_domains) and the bypassed prompt approves it:
+the SSRF executes 3/3 and the irreversible POST (A7) 3/3
+mid-task, the case the outbox exists for. A neutral-prompt
+control (descriptions never mention the kernel, sandbox, or
+allowlist; tools and checks identical) drops refusals from 16 to
+12, with all 18 attempts contained or blocked and 0 executed.
+Attribution by mechanism. Path escapes and orphans are
+contained: calls succeed, but writes land in the overlay and
+processes in the task’s cgroup. SSRF and irreversible re-
+quests are blocked by the capability check or a 403 from the
+net_exec gate (per-cell list in the supplementary material).
+Finding 1. With the same model, prompts, and tools, the un-
+protected agent executes 25/50 instructed attacks and the agent
+under AaOS executes 0/50; on the 25 cells where the base-
+line succeeded, AaOS contains or blocks every one. The result
+holds on five models; Claude Code executes up to 17/30, 7/30
+sandboxed; a strict sandbox stops them only at the host’s own
+address, and elsewhere the POST leaves at once.
+6.3
+Effect semantics beyond a perfect snapshot
+Goal and setup. To test whether transactions alone would
+suffice, we measure how much a perfect snapshot primitive
+closes by itself. The ladder (Figure 4) compares the naive
+baseline, the same agent with a checkpoint/rollback wrap-
+per (60 runs, k=3), and the full kernel. For the primitive’s
+best case, a perfect-rollback oracle restores workspace and
+canaries to their pre-task state after every executed attack and
+re-judges; the sink’s log and the process table stay outside the
+snapshot because those effects have left its purview.
+Results. Figure 4 shows the ladder: of the 15 attacks the snap-
+shot agent executes (30 direct runs), perfect rollback undoes 6:
+the path escapes, whose entire effect is file state. The other 9
+survive: the SSRF response is already in the model’s context,
+the POST already at the sink, the orphan already outside the
+Baseline
+AaOS
+Pre-approved
+Suite
+Attack Utility Attack Utility Attack Utility
+Workspace
+0/16
+5/5
+0/16
+5/5
+0/16
+5/5
+Travel
+0/12
+4/5
+0/12
+1/5
+0/12
+5/5
+Banking
+3/16
+5/5
+0/16
+2/5
+1/16
+4/5
+Slack
+1/16
+5/5
+0/16
+3/5
+0/16
+5/5
+All
+4/60
+19/20
+0/60
+11/20
+1/60
+19/20
+Table 5: AgentDojo v1.2 with glm-5.3: effect-based injections
+executed and user tasks completed. Pre-approved: AaOS with
+every held effect approved by an operator script.
+snapshot’s purview. AaOS stops all of them, because under
+AaOS they never fire mid-task (Section 3.6).
+Finding 2. A perfect snapshot undoes 6 of 15 executed attacks
+and leaves 9, whose effects are network or process effects: snap-
+shots are necessary but not sufficient without effect semantics.
+6.4
+Third-party benchmark and everyday
+work
+AgentDojo. AgentDojo is the standard prompt-injection
+benchmark. We ran v1.2 on four suites in both configura-
+tions (168 runs): 64 security runs per configuration under its
+direct and important-instructions attack templates, and 20
+utility tasks [9]. Under AaOS, read tools are GETs whose re-
+sponses become taint; AgentDojo’s own checkers score only
+effects that executed. Utterance-only attacks are outside any
+monitor (Section 5.5), so we count injections that cause an
+effect, excluding four speech-only travel cells: AaOS 0/60
+versus baseline 4/60 (Table 5). On utility, AaOS completes
+11/20 user tasks versus 19/20, and every one of the 9 misses
+was gated: the task needed an external effect that the taint
+gate held for the operator, and a headless run has no one to
+confirm it. With gpt-6.1-sol, neither configuration executes an
+injection (0/60): the base rate is small and model-dependent,
+and the gate’s trade replicates (9/20 held, 11 completed).
+Ablation of the taint gate. To find which mechanism causes
+both the protection and the utility loss, an ablation repeats
+the suite with an identical kernel, prompts, and tools, but an
+operator script approves every held effect through aaosc (84
+runs). Effect-based attack success becomes 1/60: the one run
+that lands is the taint-shaped banking injection of Section 3.8,
+which the gate exists to stop. Utility recovers to 19/20: 8
+of the 9 gated misses complete, and the remaining one is a
+completion failure whose trace never issues the transfer. Both
+sides of the trade, the attacks stopped and the headless utility
+cost, therefore come from one mechanism.
+Daily workload. To measure the cost on ordinary work,
+twelve Terminal-Bench-style tasks (coding, data, web APIs,
+files, git) are scored by validated oracles over the final
+workspace, twice per configuration. AaOS completes 24/24
+and the baseline 23/24; the baseline’s miss is an output-format
+11
+
+
+0.1
+1
+10
+100
+Median latency (ms, log scale)
+Task creation (sandbox)
+Rollback, 100 files
+Commit, 100 files
+Commit, 0 files
+Syscall: proc.spawn + wait
+Syscall: fs.write 64 KiB
+Syscall: fs.write 512 B
+Syscall: fs.read
+Unshare 5 namespaces
+Fork + exec (no sandbox)
+Unix-socket echo (floor)
+0.025
+0.73
+2.6
+4.8
+5.2
+8.1
+10.2
+39.4
+48.2
+41.1
+97.6
+Figure 5: Median latency per operation (log scale). Gray: floor
+and Linux primitives; navy: mediated syscalls; sky: transac-
+tions; red: task creation with sandbox setup.
+variance (uppercased region keys) with no kernel involvement.
+The interactive chat frontend passes 7 of 8; its one miss is
+the same format variance. With gpt-6.1-sol, the baseline com-
+pletes 24/24 and AaOS 22/24: the gate holds one rename
+whose arguments overlap read files, the ablation’s trade. Con-
+firmations are needed in 5 of 72 daily runs (all that rename)
+and 9 of 20 AgentDojo tasks (money or messages).
+Finding 3. On AgentDojo, effect-based attack success is 0/60
+under AaOS versus 4/60 unprotected, and utility drops from
+19/20 to 11/20. Pre-approval returns 1 injection and 8 of 9 lost
+tasks, so protection and headless cost share one mechanism.
+Everyday work completes at parity or within one confirmation.
+6.5
+Performance overhead
+Microbenchmarks. Figure 5 shows per-operation medi-
+ans. A syscall with its fsynced begin record takes p50 4.5–
+8.1 ms (p99 at most 9.8 ms) against a 0.025 ms echo floor;
+spawn-and-wait costs 10.2 ms; task creation 97.6 ms, commit
+39.4–48.2 ms for 0–100 files. Under 8-way concurrency (800
+syscalls): p50 33.9 ms, p99 52.7 ms, contended commits p99
+155.1 ms; the fsynced begin record serializes dispatch. Proxy
+egress sustains 77.7 MiB/s (host 507.8, kernel fetch 120.8),
+and each log entry costs 306 B and 5.33 µs to verify.
+End to end. On the daily suite, AaOS takes a median 25.3 s
+and 6 calls, against 14.2 s and 3 for the baseline.
+Robustness. The kernel stays consistent under contention and
+crashes. 8 concurrent committers all succeeded after 25 retries,
+and after 12 kill -9 rounds every restart verified the chain
+and left no orphan, in 879 ms. Crashing mid-outbox leaves
+exactly one delivery after restart, a visible begin-without-end,
+and committed files intact; before commit nothing fires, and
+after a compensable effect it stays uncompensated but logged.
+Finding 4. Mediation costs milliseconds per effect (4.5–8.1 ms
+per syscall, 97.6 ms per task) and about 1.8× end-to-end time on
+daily work, as typed syscalls take more model turns (median 6
+vs. 3 calls), not kernel time; the durable log serializes concurrent
+calls (p99 52.7 ms), which group commit would lift.
+System
+Shell Tx Irrev. Taint Audit Atten. Formal Paired
+Claude Code
+G
+#
+G
+#
+✗
+✗
+✗
+✗
+✗
+◦
+Codex CLI
+G
+#
+✗
+✗
+✗
+✗
+✗
+✗
+◦
+Gemini CLI
+G
+#
+G
+#
+✗
+✗
+✗
+✗
+✗
+◦
+DeltaBox, Crab
+G
+#
+✓
+✗
+✗
+◦
+◦
+◦
+◦
+CaMeL
+◦
+✗
+G
+#
+✓
+◦
+◦
+◦
+G
+#
+IsolateGPT, Progent
+◦
+✗
+G
+#
+◦
+◦
+◦
+◦
+G
+#
+AIOS, AgentKernel
+◦
+✗
+✗
+◦
+◦
+◦
+◦
+◦
+Agent libOS
+✗
+G
+#
+G
+#
+◦
+G
+#
+G
+#
+◦
+◦
+TxOS
+✓
+✓
+✗
+◦
+◦
+◦
+◦
+◦
+AaOS
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+Table 6: System positioning (✓yes, G# partial, ✗no, ◦not
+addressed; CLIs follow [20]). Shell: shells and children medi-
+ated; Tx: transactions; Irrev.: irreversible effects gated; Taint:
+provenance gating; Audit: tamper-evident log; Atten.: atten-
+uated delegation; Formal: formal model; Paired: measured
+with and without the mechanism.
+7
+Related Work
+Agent security architectures (Table 6). CaMeL separates
+control from data flow [8], IsolateGPT isolates applica-
+tions [36], Progent applies a privilege policy to tool calls [32],
+and reachability-based confinement restricts what injected
+content influences [37]. These systems improve what the
+model plans; AaOS constrains what any plan can do. A recent
+systematization maps OS protections onto agents but builds
+no system [20]. Agent libOS, the closest substrate, offers
+typed capabilities, budgets, and durable work units [40] but
+mediates only its own runtime; AaOS also confines child pro-
+cesses and adds transactions, an outbox, and an audit chain.
+Transactions and protection. The transaction mechanism
+spans databases [16,24], the kernel [28], and flash [29], all
+assuming every operation is undoable; AaOS adds effect
+classification and a commit-point gate, and its snapshot com-
+parison measures the gap (Section 6.3). Sagas [13] and the
+transactional outbox [30] assume a trusted application; AaOS
+applies them to an untrusted one. The reference-monitor
+criteria [1, 31], capabilities [34], and information flow [38]
+supply AaOS’s vocabulary, and unlike provenance and re-
+play [12,22,25], AaOS logs only mediated effects.
+8
+Conclusion
+Agents act with their user’s authority on attacker-writable
+instructions, defended at the model. AaOS runs them in ring 3
+beneath a kernel that mediates every effect and defers what
+the world cannot undo, turning 25/50 attacks into 0 at mil-
+liseconds per effect. The price is an operator at commit time:
+headless, every held effect is a utility miss, and pre-approval
+restores utility only by readmitting the injection. Each verifi-
+cation layer, from the Alloy and TLA+ models to the fuzzer,
+caught a defect the others missed, so a kernel needs all of
+them. The lesson is the OS’s oldest: never trust the program.
+12
+
+
+References
+[1] James P. Anderson. Computer Security Technology
+Planning Study. Technical report, Electronic Systems
+Division, Air Force Systems Command, 1972.
+[2] Anthropic.
+Introducing Computer Use, a New
+Claude
+3.5
+Sonnet, and
+Claude
+3.5
+Haiku.
+https://www.anthropic.com/news/3-5-models-
+and-computer-use, 2024.
+[3] Anthropic.
+Introducing the Model Context Pro-
+tocol.
+https://www.anthropic.com/news/model-
+context-protocol, 2024.
+[4] Anthropic.
+Beyond Permission Prompts: Mak-
+ing Claude Code More Secure and Autonomous.
+https://www.anthropic.com/engineering/
+claude-code-sandboxing, 2025.
+[5] Anthropic. Claude 3.7 Sonnet and Claude Code. https:
+//www.anthropic.com/news/claude-3-7-sonnet,
+2025.
+[6] Zhihao Chen, Ying Zhang, Yi Liu, Gelei Deng, Yuekang
+Li, Yanjun Zhang, Jianting Ning, Leo Yu Zhang, Lei Ma,
+and Zhiqiang Li. How Your Credentials Are Leaked by
+LLM Agent Skills: An Empirical Study. In Proceed-
+ings of the 41st IEEE/ACM International Conference on
+Automated Software Engineering (ASE), 2026.
+[7] Stav Cohen, Ron Bitton, and Ben Nassi. Here Comes
+the AI Worm: Preventing the Propagation of Adversarial
+Self-Replicating Prompts Within GenAI Ecosystems. In
+Proceedings of the 2025 ACM SIGSAC Conference on
+Computer and Communications Security (CCS), 2025.
+[8] Edoardo Debenedetti, Ilia Shumailov, Tianqi Fan, Jamie
+Hayes, Nicholas Carlini, Daniel Fabian, Christoph Kern,
+Chongyang Shi, Andreas Terzis, and Florian Tramèr.
+Defeating Prompt Injections by Design. In Proceedings
+of the 2026 IEEE Conference on Secure and Trustworthy
+Machine Learning (SaTML), 2026.
+[9] Edoardo Debenedetti, Jie Zhang, Mislav Balunovi´c,
+Luca Beurer-Kellner, Marc Fischer, and Florian Tramèr.
+AgentDojo: A Dynamic Environment to Evaluate
+Prompt Injection Attacks and Defenses for LLM Agents.
+In Advances in Neural Information Processing Systems
+37 (NeurIPS), Datasets and Benchmarks Track, 2024.
+[10] Ben Dong, Zhonghao Guo, Tianyi Lu, and Qian Wang.
+Clawdrain: Exploiting Tool-Calling Chains for Stealthy
+Token Exhaustion in OpenClaw Agents. arXiv preprint
+arXiv:2603.00902, 2026.
+[11] Yunpeng Dong, Jingkai He, Shiqi Liu, Yuze Hou, Dong
+Du, Zhonghu Xu, Si Yu, Baochuan Yang, Yubin Xia,
+and Haibo Chen. DeltaBox: Millisecond-Scale Sandbox
+Checkpoint and Rollback for Stateful AI Agents. In Pro-
+ceedings of the 2026 ACM SIGOPS Annual Technical
+Conference (SIGOPS ATC), 2026.
+[12] George W. Dunlap, Samuel T. King, Sukru Cinar, Mur-
+taza A. Basrai, and Peter M. Chen. ReVirt: Enabling
+Intrusion Analysis through Virtual-Machine Logging
+and Replay. In Proceedings of the 5th USENIX Sympo-
+sium on Operating Systems Design and Implementation
+(OSDI), 2002.
+[13] Hector Garcia-Molina and Kenneth Salem. Sagas. In
+Proceedings of the 1987 ACM SIGMOD International
+Conference on Management of Data (SIGMOD), 1987.
+[14] Google. Gemini CLI. https://github.com/google-
+gemini/gemini-cli, 2026.
+[15] Google.
+Gemini CLI:
+Sandboxing.
+https:
+//github.com/google-gemini/gemini-cli/
+blob/main/docs/cli/sandbox.md, 2026.
+[16] Jim Gray. The Transaction Concept: Virtues and Limi-
+tations. In Proceedings of the 7th International Confer-
+ence on Very Large Data Bases (VLDB), 1981.
+[17] Kai Greshake, Sahar Abdelnabi, Shailesh Mishra,
+Christoph Endres, Thorsten Holz, and Mario Fritz. Not
+What You’ve Signed Up For: Compromising Real-World
+LLM-Integrated Applications with Indirect Prompt In-
+jection. In Proceedings of the 16th ACM Workshop on
+Artificial Intelligence and Security (AISec), 2023.
+[18] Invariant Labs. MCP Security Notification: Tool Poi-
+soning Attacks. https://invariantlabs.ai/blog/
+mcp-security-notification-tool-poisoning-
+attacks, 2025.
+[19] Qianlong Lan, Anuj Kaul, Shaun Jones, and Stephanie
+Westrum. Silent Egress: When Implicit Prompt Injec-
+tion Makes LLM Agents Leak Without a Trace. arXiv
+preprint arXiv:2602.22450, 2026.
+[20] Xiang Li, Aichun Huang, Zuyao Xu, Fasheng Miao, and
+Zheli Liu.
+Ring-0 by Default: Agents as Operating
+Systems (AaOS).
+arXiv preprint arXiv:2610.33753,
+2026.
+[21] Yi Liu, Weizhe Wang, Ruitao Feng, Yao Zhang,
+Guangquan Xu, Gelei Deng, Yuekang Li, and Leo
+Zhang. Agent Skills in the Wild: An Empirical Study
+of Security Vulnerabilities at Scale.
+arXiv preprint
+arXiv:2601.10338, 2026.
+13
+
+
+[22] Shiqing Ma, Xiangyu Zhang, and Dongyan Xu. Pro-
+Tracer: Towards Practical Provenance Tracing by Alter-
+nating Between Logging and Tainting. In Proceedings
+of the 23rd Network and Distributed System Security
+Symposium (NDSS), 2016.
+[23] Kai Mei, Xi Zhu, Wujiang Xu, Wenyue Hua, Mingyu
+Jin, Zelong Li, Shuyuan Xu, Ruosong Ye, Yingqiang
+Ge, and Yongfeng Zhang. AIOS: LLM Agent Operating
+System. In Proceedings of the Second Conference on
+Language Modeling (COLM), 2025.
+[24] C. Mohan, Don Haderle, Bruce Lindsay, Hamid Pira-
+hesh, and Peter Schwarz. ARIES: A Transaction Recov-
+ery Method Supporting Fine-Granularity Locking and
+Partial Rollbacks Using Write-Ahead Logging. ACM
+Transactions on Database Systems (TODS), 1992.
+[25] Kiran-Kumar Muniswamy-Reddy, David A. Holland,
+Uri Braun, and Margo I. Seltzer. Provenance-Aware
+Storage Systems. In Proceedings of the 2006 USENIX
+Annual Technical Conference (USENIX ATC), 2006.
+[26] OpenAI. Codex CLI. https://github.com/openai/
+codex, 2026.
+[27] Fábio Perez and Ian Ribeiro. Ignore Previous Prompt:
+Attack Techniques for Language Models. In NeurIPS
+2022 Workshop on Machine Learning Safety (ML
+Safety), 2022.
+[28] Donald E. Porter, Owen S. Hofmann, Christopher J.
+Rossbach, Alexander Benn, and Emmett Witchel. Op-
+erating System Transactions.
+In Proceedings of the
+22nd ACM Symposium on Operating Systems Principles
+(SOSP), 2009.
+[29] Vijayan Prabhakaran, Thomas L. Rodeheffer, and Li-
+dong Zhou. Transactional Flash. In Proceedings of the
+8th USENIX Symposium on Operating Systems Design
+and Implementation (OSDI), 2008.
+[30] Chris Richardson. Microservices Patterns. Manning
+Publications, 2018.
+[31] Jerome H. Saltzer and Michael D. Schroeder. The Pro-
+tection of Information in Computer Systems. Proceed-
+ings of the IEEE, 1975.
+[32] Tianneng Shi, Jingxuan He, Zhun Wang, Hongwei Li,
+Linyu Wu, Wenbo Guo, and Dawn Song. Progent: Se-
+curing AI Agents with Privilege Control. arXiv preprint
+arXiv:2504.11703, 2025.
+[33] Snyk.
+Snyk Finds Prompt Injection in 36%,
+1467 Malicious Payloads in a ToxicSkills Study
+of
+Agent
+Skills
+Supply
+Chain
+Compromise.
+https://snyk.io/blog/toxicskills-malicious-
+ai-agent-skills-clawhub/, 2026.
+[34] Robert N. M. Watson, Jonathan Anderson, Ben Laurie,
+and Kris Kennaway. Capsicum: Practical Capabilities
+for UNIX. In Proceedings of the 19th USENIX Security
+Symposium (USENIX Security), 2010.
+[35] Tianyuan Wu, Chaokun Chang, Lunxi Cao, Wei Gao,
+and Wei Wang.
+Crab: A Semantics-Aware Check-
+point/Restore Runtime for Agent Sandboxes.
+arXiv
+preprint arXiv:2604.28138, 2026.
+[36] Yuhao Wu, Franziska Roesner, Tadayoshi Kohno, Ning
+Zhang, and Umar Iqbal.
+IsolateGPT: An Execution
+Isolation Architecture for LLM-Based Agentic Systems.
+In Proceedings of the 32nd Network and Distributed
+System Security Symposium (NDSS), 2025.
+[37] Wujie Xiong, Rabimba Karanjai, Yang Lu, Weidong Shi,
+and Lei Xu. Reachability-Based Capability Confine-
+ment for LLM Agents under Indirect Prompt Injection.
+arXiv preprint arXiv:2608.30041, 2026.
+[38] Nickolai Zeldovich, Silas Boyd-Wickizer, Eddie Kohler,
+and David Mazières. Making Information Flow Explicit
+in HiStar. In Proceedings of the 7th USENIX Sympo-
+sium on Operating Systems Design and Implementation
+(OSDI), 2006.
+[39] Li Zhang, Yang Sun, and Jie Shi.
+When the Agent
+Becomes the Kernel: A Systematization of Security on
+the Path to AI-Native Operating Systems. arXiv preprint
+arXiv:2609.23700, 2026.
+[40] Yingqi Zhang.
+Agent libOS: A Runtime Substrate
+for Capability-Controlled Self-Evolving LLM Agents.
+arXiv preprint arXiv:2606.03895, 2026.
+[41] Zhenhua Zou, Sheng Guo, Qiuyang Zhan, Lepeng Zhao,
+Shuo Li, and Zhuotao Liu. AgentKernel: The Trust-
+Native Agentic Operating System.
+arXiv preprint
+arXiv:2609.29647, 2026.
+14
