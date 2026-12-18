@@ -6,63 +6,60 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-17
-- 运行时间：2026-12-18 06:44:41 UTC+8
+- 最新运行日期：2026-12-18
+- 运行时间：2026-12-19 06:32:19 UTC+8
 - 运行状态：成功
-- 本次总论文数：14
-- 精读区：3
+- 本次总论文数：13
+- 精读区：2
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 14 篇推荐（精读 3 篇，速读 11 篇）
-- 精读：《A complete characterization of chromatic roots》（8.3/10）, 《Reflection functors and dual canonical basis for length-two Kostant partitions of classical type》（8.2/10）
-- 速读：《Euler zigzag numbers in symmetry-reduced min-plus evaluation trees》（7.8/10）, 《Unlocking Minimum Hybridisation Numbers with Cherry-Picking Sequences》（7.7/10）, 《Feedback Capacity of ARMA Gaussian Channels: A Hermite Interpolation Approach》（7.6/10）
+- 今日共生成 13 篇推荐（精读 2 篇，速读 11 篇）
+- 精读：《ToothFairy-VQA: Ontology-Driven Visual Question Answering on 3D Maxillofacial CBCT》（8.4/10）, 《PLD-Tooth: Prior-Guided Latent Diffusion for 3D Tooth Reconstruction from Panoramic Radiograph and Crown》（8.4/10）
+- 速读：《Knuth's Arborescence Problem: Listing Trees One Arc Change at a Time》（7.6/10）, 《Circulant mass matrices: decoupled quarks, Koide leptons》（7.1/10）, 《On affine arithmetic root systems》（7.0/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/17/README](/202612/17/README)
+- 详情：[/202612/18/README](/202612/18/README)
 
 ### 精读区论文标签
-1. [A complete characterization of chromatic roots](/202612/17/2612.25865v1-a-complete-characterization-of-chromatic-roots)  
-   标签：评分：8.3/10
+1. [ToothFairy-VQA: Ontology-Driven Visual Question Answering on 3D Maxillofacial CBCT](/202612/18/2612.20110v2-toothfairy-vqa-ontology-driven-visual-question-answering-on-3d-maxillofacial-cbct)  
+   标签：评分：8.4/10
    evidence：检索回退候选
-2. [Reflection functors and dual canonical basis for length-two Kostant partitions of classical type](/202612/17/2612.21815v2-reflection-functors-and-dual-canonical-basis-for-length-two-kostant-partitions-of-classical-type)  
-   标签：评分：8.2/10
-   evidence：检索回退候选
-3. [Trees in an Orchard: Displaying Phylogenetic Trees in Orchard Networks](/202612/17/2612.26669v1-trees-in-an-orchard-displaying-phylogenetic-trees-in-orchard-networks)  
-   标签：评分：8.1/10
+2. [PLD-Tooth: Prior-Guided Latent Diffusion for 3D Tooth Reconstruction from Panoramic Radiograph and Crown](/202612/18/2612.28237v1-pld-tooth-prior-guided-latent-diffusion-for-3d-tooth-reconstruction-from-panoramic-radiograph-and-crown)  
+   标签：评分：8.4/10
    evidence：检索回退候选
 
 ### 速读区论文标签
-1. [Euler zigzag numbers in symmetry-reduced min-plus evaluation trees](/202612/17/2612.25142v1-euler-zigzag-numbers-in-symmetry-reduced-min-plus-evaluation-trees)  
-   标签：评分：7.8/10
-   evidence：检索回退候选
-2. [Unlocking Minimum Hybridisation Numbers with Cherry-Picking Sequences](/202612/17/2612.26648v1-unlocking-minimum-hybridisation-numbers-with-cherry-picking-sequences)  
-   标签：评分：7.7/10
-   evidence：检索回退候选
-3. [Feedback Capacity of ARMA Gaussian Channels: A Hermite Interpolation Approach](/202612/17/2612.26803v1-feedback-capacity-of-arma-gaussian-channels-a-hermite-interpolation-approach)  
+1. [Knuth's Arborescence Problem: Listing Trees One Arc Change at a Time](/202612/18/2612.28753v1-knuths-arborescence-problem-listing-trees-one-arc-change-at-a-time)  
    标签：评分：7.6/10
    evidence：检索回退候选
-4. [Isometric Hypercube Embeddings of Coxeter Groups via Positive Roots](/202612/17/2612.25440v1-isometric-hypercube-embeddings-of-coxeter-groups-via-positive-roots)  
+2. [Circulant mass matrices: decoupled quarks, Koide leptons](/202612/18/2612.28491v1-circulant-mass-matrices-decoupled-quarks-koide-leptons)  
    标签：评分：7.1/10
    evidence：检索回退候选
-5. [Arbitrarily Slow Linear Convergence of Nonsmooth BFGS Despite Identical Local Variational Data](/202612/17/2612.20730v1-arbitrarily-slow-linear-convergence-of-nonsmooth-bfgs-despite-identical-local-variational-data)  
-   标签：评分：6.1/10
+3. [On affine arithmetic root systems](/202612/18/2612.27904v1-on-affine-arithmetic-root-systems)  
+   标签：评分：7.0/10
    evidence：检索回退候选
-6. [Catalan Criticality in the Prime-Leaf Tree Gas: Entanglement Scaling, Quantum Bush Collapse, and Complex Airy Universality](/202612/17/2612.21123v1-catalan-criticality-in-the-prime-leaf-tree-gas-entanglement-scaling-quantum-bush-collapse-and-complex-airy-universality)  
+4. [RootReasoner: Root Cause Analysis with Self-Rectified LLMs](/202612/18/2612.28117v1-rootreasoner-root-cause-analysis-with-self-rectified-llms)  
+   标签：评分：7.0/10
+   evidence：检索回退候选
+5. [Exceptional Mie Scattering by Dielectric Spheres](/202612/18/2612.28141v1-exceptional-mie-scattering-by-dielectric-spheres)  
+   标签：评分：6.9/10
+   evidence：检索回退候选
+6. [Finite-Rate Wired Helpers in MIMO Channels: Capacity and Incremental Rate](/202612/18/2612.21172v1-finite-rate-wired-helpers-in-mimo-channels-capacity-and-incremental-rate)  
    标签：评分：6.0/10
    evidence：检索回退候选
-7. [The Agent Runs in Ring 3: An Operating System Kernel for LLM Agents (AaOS)](/202612/17/2612.14107v1-the-agent-runs-in-ring-3-an-operating-system-kernel-for-llm-agents-aaos)  
+7. [Binary Self-Dual Cyclic Codes with Improved Minimum Distances Beyond the Square-Root Bound](/202612/18/2612.22015v1-binary-self-dual-cyclic-codes-with-improved-minimum-distances-beyond-the-square-root-bound)  
    标签：评分：6.0/10
    evidence：检索回退候选
-8. [Lodger: Cutting the Memory Management Overhead of Shared Virtual Addressing](/202612/17/2612.14113v1-lodger-cutting-the-memory-management-overhead-of-shared-virtual-addressing)  
+8. [Binary Self-Dual Cyclic Codes with Improved Minimum Distances Beyond the Square-Root Bound](/202612/18/2612.22015v2-binary-self-dual-cyclic-codes-with-improved-minimum-distances-beyond-the-square-root-bound)  
    标签：评分：6.0/10
    evidence：检索回退候选
-9. [Nested Virtualization for Arm CCA](/202612/17/2612.14153v1-nested-virtualization-for-arm-cca)  
+9. [Weighted Monophonic-Convex Optimization on Chordal Graphs via Clique-Tree Dynamic Programming](/202612/18/2612.22162v1-weighted-monophonic-convex-optimization-on-chordal-graphs-via-clique-tree-dynamic-programming)  
    标签：评分：6.0/10
    evidence：检索回退候选
-10. [Asymptotic-preserving model reduction for nongray phonon transport using proper generalized decomposition with synthetic preconditioning](/202612/17/2612.14186v1-asymptotic-preserving-model-reduction-for-nongray-phonon-transport-using-proper-generalized-decomposition-with-synthetic-preconditioning)  
+10. [Kauffman bracket skein modules at fourth roots of unity and $\mathrm{PSL}_2(\mathbb{C})$-character varieties](/202612/18/2612.22275v1-kauffman-bracket-skein-modules-at-fourth-roots-of-unity-and-mathrmpsl2mathbbc-character-varieties)  
    标签：评分：6.0/10
    evidence：检索回退候选
-11. [Exceptional-Point-Enhanced Rydberg Atomic Electrometer in a Microwave Cavity](/202612/17/2612.14235v1-exceptional-point-enhanced-rydberg-atomic-electrometer-in-a-microwave-cavity)  
+11. [Lower bounds for the dimension of Kauffman bracket skein modules by reduction modulo primes](/202612/18/2612.22281v1-lower-bounds-for-the-dimension-of-kauffman-bracket-skein-modules-by-reduction-modulo-primes)  
    标签：评分：6.0/10
    evidence：检索回退候选
 
