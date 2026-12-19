@@ -1,0 +1,1531 @@
+TorchCor 2.0: GPU-accelerated finite element simulation
+environment for coupled multiscale electrophysiology,
+biomechanics and haemodynamics
+Bei Zhoua,∗, Edward Ashtona, Cristobal Roderoa, Aditi Kulkarnia, Ludovica Ciccia,
+Shuang Qiana, Wei Zhonga, Cesare Corradoa, Maximilian Balmusa, Arthur Lefebvrea,
+Steven Niedererb
+aNational Heart and Lung Institute, Imperial College London, UK
+bStanford Cardiovascular Institute, Stanford University, USA
+Abstract
+The heart combines electrical excitation, active tissue deformation and blood trans-
+port through a closed circulatory system. Organ-level simulations of these coupled pro-
+cesses have traditionally relied on CPU clusters, particularly when calibration and uncer-
+tainty analysis require repeated calculations. We present TorchCor 2.0, a finite element
+framework built on PyTorch that extends the verified monodomain electrophysiology of
+TorchCor 1.0 with twelve-lead electrocardiograms (ECGs) computed from a heart–torso
+model, nonlinear mechanics, electromechanics and cardiovascular system simulations. The
+framework estimates the unloaded reference state and computes active tissue deformation
+under changing loads. Chamber pressure and volume follow from the coupled effects of
+excitation, tissue material properties, pericardium boundary conditions and the closed
+circulation. Cellular and constitutive models, finite element assembly, and the large elec-
+trical and mechanical solves share a GPU tensor representation, so components can be run
+independently or coupled. Mechanical results lie within the ranges of community bench-
+marks, twelve-lead ECGs match a reference simulation with a mean correlation coefficient
+of 1.00, and four-chamber pressure–volume loops were replicated with a root mean square
+error within 0.95 mL and 1.01 mmHg in every chamber. In this four-chamber example,
+using reaction–eikonal excitation and 1.66 million displacement unknowns, five cardiac
+cycles complete in 2.4 hours on one NVIDIA GeForce RTX 5090 GPU.
+Keywords:
+Multiphysics simulation, Finite element method, Cardiac electrophysiology,
+Electrocardiogram, Cardiac electromechanics, PyTorch
+∗Corresponding author.
+E-mail address: bei.zhou@imperial.ac.uk
+arXiv:2612.17709v1  [cs.CE]  10 Dec 2026
+
+
+1. Introduction
+Computational cardiac models link cellular excitation and myocardial properties to
+the electrical and mechanical function of the heart [1, 2]. Electrical activation generates
+the currents underlying the electrocardiogram (ECG) and initiates contraction, while
+interactions between the deforming chambers and the circulation determine filling and
+ejection. Modelling these processes together allows the consequences of altered activation
+or contractility to be studied in terms of electrical activity, myocardial deformation and
+chamber pressure–volume dynamics [3, 4].
+Model calibration, sensitivity analysis and
+uncertainty quantification require these calculations to be repeated across many parameter
+choices, making computational cost a practical constraint [5].
+Established simulation environments provide the physiological models and numerical
+methods needed for these studies.
+openCARP supports cardiac electrophysiology [6],
+CARPentry supports whole-heart electromechanics with closed-loop circulatory cou-
+pling [7], and other finite element frameworks combine electrical activation and tissue
+deformation [8, 9].
+Parallel central processing unit (CPU) methods have enabled
+anatomically detailed whole-heart simulations [10], while graphics processing unit (GPU)
+implementations have demonstrated acceleration of electrophysiology [11, 12, 13], elec-
+tromechanics [14] and fluid–structure–electrophysiology coupling [15].
+Making such
+simulations accessible on a single workstation GPU requires an implementation that
+combines efficient numerical solution, extensible model definitions and verification of the
+coupled calculations.
+TorchCor 1.0 established a verified, GPU-accelerated monodomain electrophysiology
+solver [16]. Here we present TorchCor 2.0, an open-source finite element framework that
+extends this foundation with reaction–eikonal excitation, twelve-lead ECG computation
+and coupled electromechanics with closed-loop circulation. Reaction–eikonal excitation
+uses wave-arrival times to trigger local cellular dynamics, reducing the computational
+cost of propagation for paced activation [17]. Myocardial voltages provide the sources
+for a heart–torso volume-conductor model, which computes the twelve-lead ECG using
+reciprocal lead fields [18].
+Calcium transients drive active tension and nonlinear tis-
+sue deformation, while coupling the four chambers to the circulation determines their
+pressure–volume responses. Recovery of an unloaded reference configuration and pericar-
+dial restraint support the use of anatomical geometries. Together, these extensions allow
+electrical signals and mechanical and haemodynamic responses to be investigated within
+the same software framework.
+The coupled calculation introduces computational demands beyond those of the orig-
+inal electrophysiology solver. Deformation-dependent material responses and large me-
+chanical systems must be evaluated, assembled and solved repeatedly, while chamber pres-
+sures must remain consistent with both wall deformation and circulatory flow. To address
+these demands, we extend PyTorch tensor representation [19] to constitutive evaluation,
+nonlinear finite element assembly and the large mechanical solves. Memory-bounded as-
+sembly limits device-memory use, and GPU algebraic multigrid preconditioning supports
+the solution of large, nearly incompressible displacement systems. Wall deformation and
+chamber pressures are solved together to satisfy force balance and agreement between
+mechanical and circulatory chamber volumes. The modular design allows components to
+be used independently or coupled, and cellular and constitutive models to be implemented
+without hand-written GPU kernels.
+We evaluate the new implementations through community benchmarks, reference sim-
+ulations and numerical analysis. Passive and active mechanics are assessed against the
+quasistatic benchmarks of Land et al. [20], and dynamic ventricular mechanics against
+those of Aróstica et al. [21].
+We compare twelve-lead ECGs with published reference
+2
+
+
+signals [22] and assess four-chamber electromechanics driven by reaction–eikonal excita-
+tion against reference pressure–volume trajectories [4]. Further analyses examine mesh
+and time-step sensitivity, convergence across successive cardiac cycles, volume consistency
+and linear-solver performance. A four-chamber case with 1.66 million displacement un-
+knowns demonstrates five cardiac cycles in 2.4 hours on a single GPU, with every time
+step satisfying the prescribed nonlinear convergence tolerances.
+2. Methods
+Myocardial excitation gives rise to electrical signals at the body surface and initiates
+contraction of the heart (Fig. 1). To compute the ECG, we use the transmembrane voltage
+Vm in the myocardium Ωh as the source for the conduction problem in the heart–torso
+domain ΩT. Electrical propagation and ECG evaluation use fixed geometries.
+In the electromechanical model, intracellular calcium Cai drives active tension, while
+fibre stretch feeds back on force generation. We describe tissue deformation relative to
+the solid reference domain Ω0, which may include non-contractile structures as well as
+myocardium. Chamber pressures load the walls and drive blood flow through a closed-
+loop lumped-parameter circulation.
+We determine these pressures together with wall
+deformation so that the chamber volumes computed from the deformed walls agree with
+those predicted by the circulation. Below, we formulate the electrical and ECG models
+(Section 2.1), the coupled biomechanical and haemodynamic models (Section 2.2), the
+unloading and coupled numerical solution (Section 2.3) and their implementation on a
+single GPU (Section 2.4). Supplementary Section S1 gives further formulation details,
+and Supplementary Section S2 the settings of each application.
+Cell
+action potential,
+calcium transient
+Tissue
+monodomain or
+reaction–eikonal
+Whole body
+volume conductor,
+lead fields
+LAT
+activation times,
+four chambers
+ECG
+twelve-lead
+electrocardiogram
+Contraction
+crossbridges
+generate tension
+Deformation
+finite-strain
+mechanics
+Circulation
+closed loop,
+four chambers
+Pressure–volume loops
+all four chambers, one heartbeat
+Electrical
+Mechanical
+Vm
+Ca2+
+II
+V5
+V1
+RV
+RA
+LA
+LV
+Vm
+Ca2+
+tension
+stretch
+volume
+pressure
+0
+200
+ms
+LV
+RV
+LA
+RA
+p
+V
+Model
+Output
+Fig. 1. Overview of the coupled physical models. Cellular excitation and tissue propagation
+provide the myocardial transmembrane potential (Vm), from which the twelve-lead electrocar-
+diogram (ECG) is computed. Intracellular calcium (Cai) drives active tension, while tissue de-
+formation feeds stretch back into force generation. Chamber deformation and circulation jointly
+determine the pressure–volume response. The cell–tissue link is either monodomain propagation,
+which couples cellular kinetics to tissue conduction, or reaction–eikonal excitation, in which the
+local activation time (LAT) triggers excitation at each site. RA, LA, RV and LV denote the right
+and left atria and ventricles.
+2.1. Electrophysiology and twelve-lead ECG
+2.1.1. Monodomain propagation
+We describe the myocardial fibre and sheet architecture [23] using a local orthonormal
+frame [24], with f 0 along the fibres, s0 within the sheet plane and perpendicular to the
+3
+
+
+fibres, and n0 normal to the sheet plane. These directions vary with position and are
+prescribed on the fixed mesh geometry; in mechanics, they refer to the reference solid
+configuration.
+We briefly summarise the monodomain formulation used in TorchCor 1.0 to simulate
+electrical propagation [16]. At the tissue scale, current balance and the local ionic kinetics
+give
+χCm∂tVm −∇· (σm∇Vm) = χ
+(︁
+Istim −Iion(Vm, w)
+)︁
+,
+(1)
+∂tw = g(Vm, w).
+(2)
+Here σm is the effective monodomain conductivity tensor, χ is membrane area per tissue
+volume, and Cm is capacitance per membrane area. The state vector w contains channel
+gates and ionic concentrations, including intracellular calcium Cai in the ionic models
+used for electromechanics. The cellular ionic model specifies the ionic current Iion and the
+evolution law g, while Istim is an applied membrane current. The boundary is electrically
+insulating; on a thin atrial surface, the gradient and divergence are understood tangen-
+tially. In ventricular myocardium, conduction is fastest along the local fibre direction f0
+and can also differ between the sheet (s0) and sheet-normal (n0) directions [25], so that
+σm is orthotropic in the local frame.
+Continuous linear finite elements approximate Vm on triangular or tetrahedral meshes,
+and local ionic evolution is combined with a semi-implicit diffusion update. Gates with a
+relaxation form are advanced with Rush–Larsen integration [26], and the diffusion update
+is Crank–Nicolson. For a fixed mesh, conductivity field and time step, the solver assembles
+the diffusion system once and stores its matrix in compressed sparse row format. At each
+electrical step, PyTorch tensor operations advance the ionic states in parallel across nodes
+assigned to the same cell model, and a Jacobi-preconditioned conjugate-gradient solve
+then updates the nodal voltages, reusing the matrix and preconditioner throughout the
+simulation.
+2.1.2. Reaction–eikonal excitation
+TorchCor 2.0 adds reaction–eikonal excitation, an established approach in ECG mod-
+elling [27] and four-chamber electromechanics [7, 28, 4]. Monodomain simulations require
+a fine mesh to resolve the depolarisation front. Reaction–eikonal models can compute
+wave-arrival times on a coarser mesh and use them to trigger local action potentials, re-
+ducing the computational cost of propagation [17]. The activation time τ, at which the
+depolarisation wavefront arrives, satisfies
+√︁
+∇τ TDv∇τ = 1,
+Dv = v2
+ff 0 ⊗f 0 + v2
+ss0 ⊗s0 + v2
+nn0 ⊗n0,
+(3)
+with prescribed initial activation times at stimulus sites. Here vf, vs and vn are the conduc-
+tion velocities along the local fibre, sheet and sheet-normal directions, respectively. The
+geometric and metric coefficients of the local updates of the fast iterative method [29] are
+precomputed once on the GPU. Each Jacobi-type sweep then updates, in parallel, every
+element vertex from its opposite face, or from its opposite edge on triangles, and keeps
+the smallest candidate at each vertex by a parallel minimum reduction. Sweeps continue
+until the maximum change in nodal arrival time falls below the prescribed tolerance.
+In the reaction–eikonal formulation without diffusion, the arrival field triggers a local
+depolarising current in the membrane equation,
+Cm∂tVm = −Iion(Vm, w) + Ifoot(t −τ, Vm),
+(4)
+while the ionic states obey Eq. (2). We use an exponential depolarising current adapted
+from Neic et al. [17], which acts for a maximum duration after each trigger while Vm is
+4
+
+
+below a cutoff voltage. Because this formulation omits diffusion, we can advance these
+local equations independently at each node in parallel on the GPU. The reaction–eikonal-
+plus formulation retains diffusion [17]. Both formulations retain voltage dynamics for ECG
+evaluation and, for calcium-resolving ionic models, calcium dynamics for contraction.
+2.1.3. Heart–torso lead fields
+In TorchCor 2.0, the heart–torso finite element model extends the calculation from
+myocardial transmembrane voltages to electrode potentials using the reciprocal lead-field
+method described by Potse [18].
+At cardiac frequencies, the heart and torso can be
+treated as a quasistatic volume conductor. Let ϕ denote the extracellular potential in the
+myocardium and the conductor potential elsewhere. The forward problem is
+−∇· (G∇ϕ) = ∇· (σext
+i ∇Vm),
+G =
+{︄
+σi + σe,
+x ∈Ωh,
+σT,
+x ∈ΩT \ Ωh,
+(5)
+where σT is the conductivity of the surrounding tissues, σi and σe are the intra- and
+extracellular conductivity, and σext
+i
+equals σi in the myocardium and vanishes elsewhere.
+No current leaves the body surface, and regional torso conductivities represent structures
+such as the lungs and blood pools.
+With AT the grounded heart–torso conductivity matrix and −Biv(t) the current
+source assembled from the intracellular conductivity and the myocardial voltages v(t),
+the discrete forward problem is ATϕ(t) = −Biv(t), with ϕ(t) measured relative to the
+right-leg electrode. Electrical reciprocity [30] allows us to compute the signal Ue(t) of
+electrode e without solving the forward problem at each time point. For each electrode,
+we compute the reciprocal potential field ze by applying a unit current at e with the
+reference as its return:
+ATze = ℓe,
+Ue(t) = ℓT
+e ϕ(t) = −zT
+e Biv(t) = qT
+e v(t).
+(6)
+Here ℓe is the measurement vector and qe = −BT
+i ze is the electrode sensitivity vector,
+which assigns each myocardial node a weight describing the contribution of its trans-
+membrane voltage to Ue(t). We assemble the heart–torso matrix from linear tetrahedral
+elements on the GPU, and the GPU conjugate gradient solver reuses the same grounded
+matrix and Jacobi preconditioner for the nine electrodes other than the right-leg reference.
+The limb, augmented and precordial leads are then formed from the electrode potentials,
+with the precordial leads referenced to Wilson’s central terminal.
+2.2. Coupled biomechanics and haemodynamics
+2.2.1. Finite-strain tissue mechanics
+Let x = X + u(X, t) map a reference position X to its deformed position x, with
+displacement u. We use the deformation gradient F = I + Grad u, the local volume
+ratio J = det F , the right Cauchy–Green tensor C = F TF , the Green–Lagrange strain
+E = 1
+2(C −I) and the fibre stretch λf =
+√︁
+f 0 · Cf 0. Balance of linear momentum in
+the reference domain gives
+ρ0¨u −Div P = b0,
+P = P pas + P act + P vis.
+(7)
+Here ρ0 is reference density, b0 is body force per reference volume, and P is first Piola–
+Kirchhoff stress. Its contributions are passive elasticity, active contraction and, when
+included, viscous stress. Quasistatic mechanics follows by omitting inertia.
+5
+
+
+For a passive strain-energy density Wpas per reference volume, the stress is P pas =
+∂Wpas/∂F . We represent the transversely isotropic passive response using the Guccione
+material law [31]:
+WG = CG
+2 (exp Q −1) ,
+(8)
+Q = bfE2
+ff + bt(E2
+ss + E2
+nn + 2E2
+sn) + 2bfs(E2
+fs + E2
+fn),
+where Eab are the components of E in the local fibre, sheet and sheet-normal frame.
+CG sets the stress scale, and the dimensionless b coefficients set the anisotropic stiff-
+ness. An isochoric variant, the orthotropic Holzapfel–Ogden law [23] and, for isotropic
+non-contractile regions, a neo-Hookean energy are also available. The resistance to tis-
+sue volume change completes the passive response. In the whole-heart simulation, Wpas
+combines the material strain energy with the volumetric penalty
+Wvol(J) = κ
+2(ln J)2,
+(9)
+with a finite bulk modulus κ. For the quasistatic benchmark calculations (Section 3.3),
+we use a mixed displacement–pressure formulation with projected volume constraints,
+solved by an augmented-Lagrangian iteration. The volumetric penalty and augmented-
+Lagrangian formulations help regularise the tangent and improve solver stability [32]. The
+stress and material tangent are evaluated in the local material frame at each quadrature
+point; these constitutive evaluations are independent across quadrature points and run in
+parallel on the GPU.
+Chamber pressure acts as a follower load on the deforming endocardium, P N =
+−pcJF −TN, where N is the outward reference normal of the solid. We represent peri-
+cardial restraint with a Robin boundary condition on the epicardium. Springs of spatially
+varying stiffness resist displacement normal to the surface while allowing tangential slid-
+ing. Strocchi et al. [33] found that omitting this restraint in their four-chamber model
+allowed the ventricular free walls to bulge outwards and the apex to move too far towards
+the base during isovolumic contraction. At the veins, separate springs resist displacement
+in all directions.
+2.2.2. Excitation–contraction coupling
+Calcium-dependent activation and length-dependent crossbridge dynamics link cellular
+excitation to continuum muscle force [34]. Here, the Land model [35] describes calcium-
+dependent recruitment and transitions between unbound, weakly bound and strongly
+bound crossbridge populations. With local contraction state z,
+˙z = h(z, Cai, λf, ˙λf),
+Ta = hℓ(λf)Tref
+rs
+[Xs(1 + ζs) + Xwζw] .
+(10)
+Here Xs, Xw are crossbridge fractions, ζs, ζw their distortion states, rs a reference bound
+fraction, Tref a reference tension scale and hℓthe length-dependence function. The four-
+chamber electromechanical simulation interprets Ta as the active first-Piola fibre traction
+magnitude:
+P act = Ta
+F f 0
+λf
+⊗f 0.
+(11)
+In the Land and Aróstica verification problems, the prescribed active tension Ta instead
+enters the second Piola–Kirchhoff stress directly.
+Electrical and contraction dynamics use smaller time steps than mechanics. During
+these substeps, the new deformation is not yet known, so contraction uses a linear interpo-
+lation between the two preceding accepted nodal stretch states. This supplies stretch and
+6
+
+
+shortening rate with a one-step lag. The sensitivity of active tension to the deformation
+being computed is then represented by the active-stiffness stabilisation of Regazzoni and
+Quarteroni [36]:
+T ⋆
+a = ˆ︁Ta + Ka(λf −λref
+f ),
+Ka = ∂˙Ta
+∂˙λf
+.
+(12)
+Before each mechanical solve, we average nodal tension and active stiffness within each
+contractile element to obtain ˆ︁Ta and Ka, and λref
+f
+is the element’s fibre stretch at the
+last accepted step. During the mechanical solve, these two coefficients remain fixed while
+the corrected tension T ⋆
+a varies with the trial fibre stretch. We use this tension in the
+active-stress law, Eq. (11), to evaluate the force residual and its tangent.
+2.2.3. Circulation and volume coupling
+The closed circulation submodel uses the vascular and valve components of Cir-
+cAdapt [37, 38] to represent systemic and pulmonary loading through compliant vessels,
+peripheral resistance and flow inertia. These components are coupled to three-dimensional
+chamber mechanics following Augustin et al. [7]. The circulation state y comprises four
+chamber volumes, four vascular volumes and six flow variables, and evolves as
+dy
+dt = f c(y, p),
+(13)
+where p contains the four chamber pressures. Summing the compartment balances gives
+conservation of total blood volume. We determine the chamber pressures from the coupled
+wall deformation and circulation, replacing CircAdapt’s lumped chamber mechanics.
+For each chamber, capping the valve and vessel orifices closes the endocardial surface
+Γc(u) with outward cavity normal nc, giving the geometric volume V 3D
+c
+. Each chamber
+must satisfy
+V 3D
+c
+(u) = 1
+3
+∫︂
+Γc(u)
+x · nc da,
+(14)
+rV,c(u, p) = V 3D
+c
+(u) −V 0D
+c
+(p) = 0,
+c ∈{LV, RV, LA, RA}.
+(15)
+The subscripts LV, RV, LA and RA denote the left ventricle, right ventricle, left atrium
+and right atrium, respectively. The circulation predicts the end-of-step chamber volume
+V 0D
+c
+(p) from the preceding volume and the net flow into the chamber over the step. During
+a nearly isovolumic phase, for example, active tension and chamber pressure can change
+substantially while the enclosed volume changes little. For each trial set of four chamber
+pressures, the 14-variable circulation model is integrated from the last accepted state
+using fourth-order Runge–Kutta substeps, while the four cavity volumes are evaluated
+over the deformed endocardial surfaces.
+2.3. Unloading and coupled numerical solution
+2.3.1. Recovery of the unloaded configuration
+An anatomy obtained from imaging at end diastole is already loaded. Treating it as
+stress free would alter the subsequent pressure–volume response. We therefore recover an
+unloaded configuration by repeatedly inflating a trial reference geometry and correcting
+its mismatch with the observed shape, following the backward-displacement approach [39]
+with Aitken acceleration and backtracking as in Marx et al. [40]. The resulting reference
+geometry is inflated to the initial chamber pressures before active contraction begins.
+7
+
+
+2.3.2. Discretisation and pressure coupling
+Mechanical displacements use conforming linear or quadratic tetrahedra, or quadratic
+hexahedra, according to the problem. Time-dependent mechanics uses generalized-α in-
+tegration [41, 42, 7]; the scheme damps rapid oscillations that are poorly resolved by the
+time step. At each load or time increment, we solve the nonlinear equilibrium equations
+by Newton iteration, and load continuation, step reduction and a line search control large
+updates.
+Krylov tolerances adapt to nonlinear progress following the inexact-Newton
+principle [43]. The Krylov method follows the assembled tangent: conjugate gradients
+(CG) when it is symmetric to round-off, which holds for the internal stiffness and for
+a follower pressure on a closed surface, and otherwise the generalized minimal residual
+method (GMRES) with multigrid or stabilised biconjugate gradients (BiCGStab) with
+nodal block-Jacobi preconditioning.
+The benchmark problems use nodal block-Jacobi
+preconditioning, and the anatomical simulations use the multigrid preconditioner of Sec-
+tion 2.4.
+In the coupled problem, pressure corrections must satisfy both force balance and
+cavity-volume compatibility. Let Ru denote the time-discrete mechanical residual, with
+u now collecting nodal displacements, and let rV collect the four residuals of Eq. (15). A
+Newton correction satisfies
+[︃Au
+Bp
+Gu
+Dp
+]︃[︃δu
+δp
+]︃
+= −
+[︃Ru
+rV
+]︃
+,
+(16)
+where Au = ∂Ru/∂u, Bp = ∂Ru/∂p, Gu = ∂V 3D/∂u and Dp = −∂V 0D/∂p. Eliminat-
+ing the displacement correction by a Schur complement [7] yields a 4×4 pressure system,
+and the displacement correction is then recovered by back-substitution:
+(︁
+Dp −GuA−1
+u Bp
+)︁
+δp = −rV + GuA−1
+u Ru,
+(17)
+δu = −A−1
+u Ru −A−1
+u Bp δp.
+(18)
+The action of A−1
+u
+is evaluated through mechanical solves with the same displacement op-
+erator and preconditioner, without forming a matrix inverse. Computing the displacement
+response to a unit pressure change in each chamber requires four linear solves; reusing
+these responses across Newton corrections and time steps reduces each correction to one
+large displacement solve for the current force residual and a 4 × 4 pressure solve. The
+circulatory sensitivity Dp is obtained by centred finite differences of the integrated cham-
+ber volumes with respect to the trial endpoint pressures. Algorithm 1 summarises one
+coupled electromechanical time step from tn to tn+1 = tn + ∆tm, advancing cellular and
+contraction substeps first and accepting the mechanical step once both force balance and
+chamber-volume compatibility meet their prescribed tolerances.
+2.4. Single-GPU implementation
+Two operations in Eqs. (16)–(18) determine whether coupled four-chamber electrome-
+chanics fits on a single GPU: repeated assembly of finite-strain tangents over millions of
+elements within device memory, and solution of the resulting large, nearly incompressible
+linear systems with iteration counts that grow little under mesh refinement. TorchCor 2.0
+implements both with PyTorch tensor operations, without hand-written GPU kernels,
+and keeps all mesh-sized data on the device.
+In the total-Lagrangian formulation, mesh connectivity fixes the sparsity pattern of the
+tangent matrix Au throughout a simulation. Assembly is therefore divided into a symbolic
+phase, performed once on the GPU, and a numerical phase repeated at every Newton
+correction. The symbolic phase builds the compressed sparse row (CSR) structure, the
+8
+
+
+Algorithm 1 One electromechanical time step from tn to tn+1 = tn + ∆tm
+Require: Accepted states (un, pn, yn), cellular states (V n
+m, wn, zn), and fibre-stretch history
+(λn−1
+f
+, λn
+f).
+1: Advance (Vm, w) and z from tn to tn+1 in substeps ∆te using interpolated lagged stretch
+from (λn−1
+f
+, λn
+f) (Section 2.2.2).
+2: Average nodal values elementwise to form fixed ˆ︁Ta, Ka and λref
+f
+= λn
+f.
+3: Set m ←0 and initialise trial iterates u(0) = un, p(0) = pn.
+4: repeat
+5:
+Integrate Eq. (13) from yn over [tn, tn+1] with linear pressure interpolation from pn to
+p(m) to obtain y(m) and V 0D(p(m)).
+6:
+Evaluate Ru(u(m), p(m)) using Eq. (12) and rV (u(m), p(m)) = V 3D(u(m)) −V 0D(p(m)).
+7:
+if ∥Ru∥> εu or ∥rV ∥> εV then
+8:
+Solve Eqs. (17)–(18) for (δp, δu) using preconditioned mechanical solves.
+9:
+Update u(m+1) = u(m) + α δu, p(m+1) = p(m) + α δp (line-search factor α ∈(0, 1]);
+m ←m + 1.
+10:
+end if
+11: until ∥Ru∥≤εu and ∥rV ∥≤εV
+12: Set (un+1, pn+1, yn+1) ←(u(m), p(m), y(m)) and update λn+1
+f
+.
+maps from element entries to matrix entries, the boundary-constraint masks and the
+constant mass and support matrices. The numerical phase evaluates element residuals
+and tangents in compiled, memory-bounded batches and adds them to the CSR values in
+place, with no intermediate transfer to the host.
+Residuals and global linear algebra use double precision. Element tangents may in-
+stead be evaluated and contracted in single precision and converted to double precision
+as they are added to the matrix; each element’s internal stiffness, symmetric in exact
+arithmetic, is symmetrised to remove rounding asymmetry. Because the tangent deter-
+mines how quickly Newton iteration converges but not the equilibrium defined by the
+double-precision residual, this approximation can increase the number of Newton correc-
+tions without altering the converged state. The exception is the stiffness-proportional
+damping force, whose matrix is assembled with the tangent.
+Iteration counts under Jacobi-type preconditioners grow with mesh refinement (Sec-
+tion 3.5).
+The large displacement systems are therefore preconditioned by smoothed-
+aggregation algebraic multigrid (AMG) [44], built and applied on the GPU. Its coarse
+spaces are constructed from the three translations and three rotations of the solid, which
+span the near-null space of the elasticity operator and hence the error components that
+local smoothing reduces slowly. As in assembly, set-up has two stages. A symbolic stage,
+performed once per sparsity pattern, groups nodes into aggregates [45] and forms the
+tentative interpolation from the rigid-body modes.
+A numerical stage then computes
+the smoothed interpolation operators and the Galerkin coarse matrices from the current
+tangent. Chebyshev smoothing with nodal blocks keeps each V-cycle symmetric positive
+definite, so that it can precondition CG, and the coarsest system is solved directly. To
+share its cost across corrections, the numerical stage is repeated every third Newton cor-
+rection, and after a rejected iterate or a change of time step. Supplementary Section S1.7
+gives the aggregation, smoothing and memory-management details.
+Within each coupled time step (Algorithm 1), work is divided by problem size to
+limit host–device communication. All mesh-sized operations remain on the GPU: the
+cellular and contraction substeps, nonlinear assembly, the preconditioned Krylov solves,
+the stored unit-pressure displacement responses and the integration of cavity volumes.
+The Krylov solvers read their convergence tests back to the host only periodically. The
+9
+
+
+14-variable circulation model and the 4 × 4 pressure system of Eq. (17) run on the CPU,
+so the two processors exchange only chamber pressures, cavity volumes and the entries of
+the pressure system at each Newton correction.
+3. Results
+We first illustrate monodomain propagation in three cardiac geometries and compare
+twelve-lead ECGs with a reference simulation. We then verify passive, active and dynamic
+mechanics against community benchmarks, compare four-chamber electromechanics with
+reference pressure–volume trajectories, and examine the numerical convergence and linear-
+solver performance of the coupled model.
+3.1. Electrical propagation in cardiac geometries
+Figure 2 shows monodomain propagation on left atrial, biventricular and four-chamber
+meshes. The left atrial surface mesh (660,557 nodes) is one of the 100 patient-specific mod-
+els of Roney et al. [46] and uses Courtemanche–Ramirez–Nattel kinetics [47]. Stimulation
+near the insertion of Bachmann’s bundle initiates a wave that spreads over the atrial sur-
+face, with a total activation time of 124 ms. The biventricular volumetric mesh (637,480
+nodes) uses ten Tusscher–Panfilov kinetics [48]. We approximate His–Purkinje activation
+using three left-ventricular and two right-ventricular early activation sites [49], stimulated
+at 0 and 5 ms, respectively, consistent with human mapping measurements [50]. The re-
+sulting fronts spread through the ventricular walls and merge, with a total activation time
+15 ms
+45 ms
+75 ms
+110 ms
+−85
+−55
+−25
+5
+Vm (mV)
+Activation time map
+0
+50
+100
+LAT (ms)
+15 ms
+35 ms
+55 ms
+80 ms
+−95
+−52
+−8
+35
+Vm (mV)
+Activation time map
+0
+50
+100
+LAT (ms)
+20 ms
+50 ms
+155 ms
+185 ms
+−95
+−55
+−15
+25
+Vm (mV)
+Activation time map
+0
+100
+200
+LAT (ms)
+a Left atrium
+b Biventricle
+c Four-chamber heart
+Fig. 2.
+Monodomain propagation in three anatomical settings, viewed anteriorly.
+(a) Left
+atrial surface with Courtemanche–Ramirez–Nattel kinetics, stimulated near the insertion of
+Bachmann’s bundle. (b) Biventricle with ten Tusscher–Panfilov kinetics, stimulated at three
+left-ventricular sites at 0 ms and two right-ventricular sites at 5 ms. (c) Four-chamber conduct-
+ing anatomy with Courtemanche kinetics in the atria and ToR-ORd kinetics in the ventricles;
+sinoatrial stimulation at 0 ms precedes ventricular stimulation at 130 ms. Boxed panels show
+transmembrane potential at the indicated times. Right-hand panels show local activation time
+(LAT), obtained by interpolating the first upward crossing of −10 mV between 1-ms voltage
+samples. Each row has its own colour scale.
+10
+
+
+10 cm
+Left ventricle
+Right ventricle
+Torso
+Lungs
+Precordial electrodes
+Limb electrodes
+Reference electrode
+−4
+−2
+0
+2
+4 I
+aVR
+V1
+V4
+−4
+−2
+0
+2
+4 II
+aVL
+V2
+V5
+0
+200
+400
+−4
+−2
+0
+2
+4 III
+0
+200
+400
+aVF
+0
+200
+400
+V3
+0
+200
+400
+V6
+a Torso model and electrodes
+Time (ms)
+Potential (mV)
+b 12-lead ECG
+TorchCor
+Reference
+Fig. 3. From ventricular excitation to the twelve-lead ECG. (a) The heart–torso anatomy used
+by Cicci et al. [22], including the ventricles, torso, lungs and ten electrode locations. (b) TorchCor
+potentials (solid blue) and the reference forward-simulation signals (dashed black) over 0–500 ms.
+The simulations use matched physical inputs, and the traces are plotted without time shifts or
+amplitude normalisation.
+of 111 ms. The four-chamber mesh (680,978 conducting-tissue nodes) combines Courte-
+manche kinetics in the atria with ToR-ORd kinetics [51] in the ventricles, separated by
+an electrically insulating atrioventricular plane. With sinoatrial stimulation at 0 ms and
+ventricular stimulation at 130 ms, the latest nodal activation occurs at 222 ms. Numerical
+settings are given in Supplementary Section S2, and single-cell responses and re-entrant
+waves for nine of the implemented excitation models, including the recent human ventric-
+ular T-World model [52], are shown in Supplementary Section S3.
+3.2. Twelve-lead ECG in a heart–torso model
+We simulated ventricular excitation in the healthy adult heart–torso model of Cicci et
+al. [22] (2,588,142 nodes and 14,104,694 tetrahedra), using the same anatomy, electrode
+locations, conductivities, stimulation and ten Tusscher–Panfilov epicardial kinetics [48] as
+the reference forward simulation (Fig. 3a). The transmembrane voltages were combined
+with the lead fields to compute the twelve-lead ECG over 500 ms (Fig. 3b). The root
+mean square (RMS) difference from the reference averaged 6.3 µV across the twelve leads,
+with a maximum per-lead value of 12.3 µV, whereas the peak-to-peak amplitudes of the
+reference leads range from a few hundred to several thousand microvolts.
+The mean
+Pearson correlation across leads rounds to 1.00. Agreement in both limb and precordial
+leads tests the excitation and volume-conductor calculations through different projections
+of the same myocardial sources.
+Mesh, time-step and solver settings are specified in
+Supplementary Section S2.
+3.3. Passive, active and dynamic mechanics
+We verified equilibrium deformation with the three quasistatic problems of Land et
+al. [20]: pressure-driven beam bending (P1), passive ellipsoidal inflation (P2) and ac-
+tive ellipsoidal contraction under cavity pressure (P3) (Fig. 4a–c).
+All three use the
+11
+
+
+Tip z = 4.17 mm
+ref. (4.15 to 4.19)
+0
+2
+4
+Displacement (mm)
+Endo. apex −26.62 mm
+ref. (−26.9 to −26.4)
+Epi. apex −28.29 mm
+ref. (−28.5 to −28.1)
+10 mm
+0
+5
+10
+Displacement (mm)
+Endo. apex −12.31 mm
+ref. −12.35 mm
+Epi. apex −15.49 mm
+ref. −15.45 mm
+10 mm
+0
+2.5
+5
+Displacement (mm)
+p0
+p1
+0
+10
+20
+30
+40
+Displacement (mm)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Time (s)
+0
+10
+20
+30
+Displacement (mm)
+p0
+p1
+p2
+0
+7.5
+15
+22.5
+30
+Displacement (mm)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Time (s)
+0
+5
+10
+15
+Displacement (mm)
+a Land P1: beam bending
+b Land P2: passive inflation
+c Land P3: active contraction
+0.15 s
+0.25 s
+0.48 s
+0.65 s
+d Aróstica B1: monoventricle over one beat
+0.15 s
+0.25 s
+0.49 s
+0.65 s
+e Aróstica B2: biventricle over one beat
+TorchCor p0
+TorchCor p1
+Participant mean
+Participants (10)
+TorchCor p0
+TorchCor p1
+TorchCor p2
+Participant mean
+Participants (9)
+Fig. 4. Verification of passive, active and dynamic mechanics. (a–c) Land et al. [20] bench-
+marks: pressure-driven beam bending (P1), passive ellipsoidal inflation (P2) and active ellipsoidal
+contraction under cavity pressure (P3). Colours indicate displacement magnitude; labelled coor-
+dinates are compared with the published solutions. The displayed P1 and P2 reference intervals
+are rounded; the P3 reference values are from the refined FEniCS solution of Land et al. [20].
+(d,e) Aróstica et al. [21] monoventricular (B1) and biventricular (B2) problems under combined
+pressure and activation. Snapshots show deformation at the indicated times; black lines in (b–e)
+outline the undeformed geometry, and vertical grey lines in the probe plots mark the snapshot
+times. Probe plots show displacement magnitudes for TorchCor (coloured) and individual partic-
+ipants (grey), together with the magnitude of the participant-mean displacement vector (dashed
+black). Ten participant curves are available for B1 and nine for B2. Table 1 compares the full
+displacement vectors.
+specified Guccione response, quadratic hexahedral displacements and mixed volume con-
+straints. The computed P1 beam-tip coordinate (4.17 mm) lies within the published in-
+terval of 4.15–4.19 mm, and the P2 endocardial and epicardial apex coordinates (−26.62
+and −28.29 mm) lie within the reference intervals [−26.9, −26.4] and [−28.5, −28.1] mm.
+For P3, the endocardial and epicardial apex coordinates (−12.31 and −15.49 mm) each
+differ by less than 0.04 mm (under 0.3%) from the refined FEniCS solution (−12.35 and
+−15.45 mm).
+We then verified the time-dependent response, including inertia and viscosity, with
+the monoventricular (B1) and biventricular (B2) problems of Aróstica et al. [21], in which
+prescribed cavity pressures and active stress drive the deformation over a loading cycle.
+Both use the prescribed Holzapfel–Ogden law and quadratic tetrahedra. Table 1 compares
+12
+
+
+Table 1.
+Relative discrepancy (RED) in the displacement vectors at the five probes in the
+dynamic mechanics benchmarks. At each probe, the reference trajectory is the mean of the
+published participants’ displacement vectors at each sampled time. The final column gives the
+range of individual participant RED values computed against this same trajectory.
+Problem
+Probe
+TorchCor RED
+Participant range
+Monoventricle B1
+p0
+0.05
+0.05–0.17
+p1
+0.06
+0.06–0.23
+Biventricle B2
+p0
+0.12
+0.10–1.00
+p1
+0.09
+0.08–0.56
+p2
+0.36
+0.28–1.89
+the full displacement vectors at the probes of Fig. 4(d,e) through the relative discrepancy
+(RED) of Aróstica et al., which averages the relative differences from the participant-mean
+displacement over the loading cycle. At all five probes, TorchCor’s RED falls within the
+range of the benchmark participants’ values.
+The largest value, 0.36 at biventricular
+probe p2, occurs where the participant values also spread most widely (0.28–1.89); at the
+other four probes, TorchCor’s RED ranges from 0.05 to 0.12. These comparisons support
+the passive, active and dynamic formulations on the tested quadratic discretisations; the
+anatomical calculation below examines their coupling on linear tetrahedra.
+3.4. Four-chamber electromechanics
+In the four-chamber simulation, the pressure loading each chamber wall evolves with
+myocardial deformation and blood flow through the systemic and pulmonary circulations.
+We used an anatomy from the hypertrophic cardiomyopathy study of Rodero et al. [4],
+with passive and active material properties, activation sites, boundary conditions and
+circulation parameters matched to the reference simulation of that study.
+The mesh
+comprised 552,171 nodes and 2,842,641 linear tetrahedra, giving 1,656,513 displacement
+degrees of freedom. Reaction–eikonal wave-arrival times set the onset of a depolarising
+current at each myocardial node, and we computed the resulting action potentials with
+the ToR-ORd-dynCl model [53] in the ventricles and the Courtemanche model [47] in the
+atria. The resulting calcium transients drove active tension through the Land contraction
+model [35]. Ionic and contraction states were initialised by pacing each cell model to steady
+state in isolation, and the stress-free configuration was recovered independently; no initial
+state was taken from the reference simulation. We simulated five beats at a basic cycle
+length of 833 ms and compared the fifth beat with the reference. Initialisation, unloading
+and time-integration settings are detailed in Supplementary Section S2.
+Ventricular tension is elevated during ejection and persists as the tissue repolarises
+(Fig. 5a,b).
+Across the four chambers, fifth-cycle RMS differences from the reference
+range from 0.48 to 1.28 mL for volume and from 0.23 to 1.00 mmHg for pressure (Table 2;
+Fig. 5c). Both are largest in the left ventricle, where peak pressure reaches 151.0 mmHg
+compared with 152.7 mmHg in the reference. Neither pressure nor volume is prescribed:
+both follow from active force generation, finite deformation and flow through the closed
+circuit, so their agreement tests the coupling beyond the component-level benchmarks.
+Within the coupled model, the largest difference between a chamber volume computed
+from wall deformation and the corresponding circulation volume over all 4166 recorded
+states was below 10−7 mL, well within the prescribed tolerance of 10−3 mL, and total
+blood volume varied by less than 10−10 mL over the five cycles.
+The five cycles (4165 ms of simulated time) completed in 2.40 h (8643 s) on a single
+NVIDIA GeForce RTX 5090 GPU, including model set-up, initial loading, single-cell pre-
+13
+
+
+Isovolumic
+contraction (58 ms)
+Ejection (138 ms)
+Isovolumic
+relaxation (378 ms)
+Rapid
+filling (498 ms)
+Atrial
+contraction (798 ms)
+0
+25
+50
+75
+100
+Active tension (kPa)
+−90
+−50
+−10
+30
+Vm (mV)
+100
+150
+Volume (mL)
+0
+50
+100
+150
+Pressure (mmHg)
+Left ventricle
+100
+150
+Volume (mL)
+0
+20
+40
+Right ventricle
+60
+80
+Volume (mL)
+10
+15
+Left atrium
+60
+80
+Volume (mL)
+0
+5
+10
+Right atrium
+a One heartbeat of the four-chamber heart
+b Transmembrane potential at the same instants
+c Pressure–volume loops comparison
+TorchCor
+Reference
+Fig. 5. A coupled electrical and mechanical cycle in the four-chamber anatomy from Rodero
+et al. [4]. The fifth 833-ms cycle is shown, with times measured from its ventricular onset. (a)
+Deformed configurations coloured by active tension at 58, 138, 378, 498 and 798 ms, spanning
+the left-ventricular phases of near-isovolumic contraction, ejection, isovolumic relaxation, rapid
+filling and atrial contraction. (b) Transmembrane potential at the same instants. Non-excitable
+structures are grey. Black outlines indicate the first displayed configuration (58 ms). Common
+views and scales within each row permit comparison of the evolving fields and chamber shapes.
+(c) Four-chamber pressure–volume loops from TorchCor (solid blue) and the reference simulation
+(dashed black). Numbered markers connect the five field snapshots to their positions on the loops.
+Table 2.
+Fifth-cycle pressure–volume agreement with the reference simulation of Rodero et
+al. [4]. RMS differences use 834 common samples from 3332 to 4165 ms, including both endpoints,
+without phase shifts or amplitude rescaling.
+Chamber
+Volume RMS
+difference (mL)
+Pressure RMS
+difference (mmHg)
+Left ventricle
+1.28
+1.00
+Right ventricle
+0.72
+0.35
+Left atrium
+0.48
+0.23
+Right atrium
+0.53
+0.41
+pacing, electrical activation, coupled time integration and output, with a peak device
+memory use of approximately 19.7 of the available 31.8 GiB. Recovering the unloaded
+reference geometry took an additional 3.1 min. Updating the 1.66 million displacement
+unknowns and the four chamber pressures took 6674 s, or 77.2% of the runtime: an average
+of 1.60 s per 1-ms mechanical step, with 3.5 Newton corrections per step on average and
+at most five.
+14
+
+
+3.5. Numerical analysis
+We assessed spatio-temporal convergence, cycle-to-cycle convergence and mechanical
+linear-solver scaling for the four-chamber simulation of Section 3.4 (Fig. 6). The baseline
+mesh (mean edge length h = 1.05 mm) was resampled across h = 0.94–3.93 mm; the finest
+mesh (3.88 million tetrahedra; 2,318,487 displacement unknowns) was the largest that
+fitted within GPU memory. Five meshes with h ≤1.51 mm were run with mechanical time
+steps ∆tm = 0.5–4 ms and the coarser meshes with ∆tm = 1 ms, with all other settings
+as in Section 3.4.
+Three additional remeshed variants at h = 1.01–1.09 mm isolated
+the sensitivity to remeshing near the baseline resolution. Where resampling bridged the
+insulating layer between atrial and ventricular tissue, the bridging atrial elements were
+made passive. Discretisation and beat convergence were quantified using fifth-beat left-
+ventricular (LV) ejection fraction (EF), peak pressure (PP) and end-diastolic volume
+(EDV).
+Near the baseline resolution, global ventricular outputs showed low sensitivity to mesh
+size (Fig. 6a). Across the four meshes at h = 1.01–1.09 mm (the baseline mesh and three
+remeshed variants), LV EF, PP and EDV differed from the finest mesh (h = 0.94 mm)
+by at most 0.10%. Coarser meshes underestimated all three metrics, by up to 1.6% at
+h = 1.98 mm and 7.7% at h = 3.93 mm, partly because thin structures such as the
+fast-conducting endocardial layer lose volume during resampling. Right-ventricular (RV)
+EF and PP behaved similarly, whereas atrial EF was more sensitive to mesh resolution,
+differing from the finest mesh by up to 0.5% at h = 1.01–1.09 mm and 3.2% at h =
+1.51 mm. With respect to the time step, LV outputs converged at approximately first
+order in ∆tm (fitted exponents 0.83–1.00; Fig. 6b), consistent with the one-step lag of the
+fibre stretch used to update active tension (Algorithm 1). At ∆tm = 1 ms, LV EF, PP and
+EDV were 0.46%, 0.75% and 0.06% lower than at 0.5 ms, and 0.9%, 1.6% and 0.15% below
+the fitted limit ∆tm →0. Overall, relative to the finest spatio-temporal discretisation
+(h = 0.94 mm, ∆tm = 0.5 ms), the baseline setting (h = 1.05 mm, ∆tm = 1 ms) differed
+by −0.38% in EF, −0.74% in PP and −0.12% in EDV; for EF and PP, this discrepancy
+was dominated by the time step.
+Extending the baseline simulation to 15 beats (Fig. 6c) showed that the haemodynamic
+state had not yet reached a periodic limit cycle by beat 5 (evaluated in Section 3.4 to
+match the five-beat protocol of Rodero et al. [4]). Relative to beat 15, fifth-beat LV EDV
+and PP were 2.5% and 2.6% lower and EF was 1.0% higher; by beat 10, all three metrics
+differed from beat 15 by only 0.08–0.20%. The difference between LV and RV stroke
+volumes, which vanishes in a periodic state, fell from −6.3 mL in beat 5 to −0.04 mL in
+beat 15. For PP and EDV, this beat-to-beat transient exceeded the discretisation error;
+for EF, it was comparable to the time-step error (1.0% versus 0.9%).
+Each Newton correction requires solving a linear system with the tangent stiffness
+matrix, which has 1.66 million unknowns on the baseline mesh. All four-chamber simula-
+tions used the conjugate gradient (CG) method preconditioned by smoothed-aggregation
+algebraic multigrid with six rigid-body modes (Section 2.4), with its coarse-level operators
+rebuilt numerically at every third correction while reusing the aggregation structure. We
+saved the system from the first Newton correction at 150 ms of beat 1 on nine meshes
+spanning h = 3.93 down to 0.94 mm (44,115 to 2,318,487 unknowns; Fig. 6d). Over this
+53-fold increase in problem size, multigrid needed 15 to 23 CG iterations to reach a rel-
+ative residual of 10−3, whereas iteration counts with block Jacobi and Jacobi grew from
+189 and 234 on the coarsest mesh to 492 and 626 on the finest. Including preconditioner
+set-up, multigrid reduced the linear-solver time per Newton correction by a factor of 1.4–
+2.2 relative to either Jacobi preconditioner on every mesh. In the coupled four-chamber
+simulation, neither Jacobi preconditioner completed initial inflation within the limit of
+15
+
+
+100
+120
+140
+160
+Volume (mL)
+0
+50
+100
+150
+Pressure (mmHg)
+LV
+RV
+h (mm)
+0.94
+1.05
+1.98
+3.01
+3.52
+3.93
+1
+2
+3
+4
+Edge length h (mm)
+−8
+−6
+−4
+−2
+0
+Change from 0.94 mm (%)
+EDV
+EF
+PP
+100
+120
+140
+160
+Volume (mL)
+0
+50
+100
+150
+Pressure (mmHg)
+LV
+RV
+Δtm (ms)
+0.5
+1.0
+1.4
+2.0
+2.8
+4.0
+1
+2
+3
+4
+Time step Δtm (ms)
+−4
+−2
+0
+Change from 0.5 ms (%)
+EDV
+EF
+PP
+100
+120
+140
+160
+Volume (mL)
+0
+50
+100
+150
+Pressure (mmHg)
+LV
+RV
+Beat
+15
+10
+7
+5
+4
+3
+15
+12
+9
+6
+3
+Beat
+−8
+−6
+−4
+−2
+0
+Change from beat 15 (%)
+EF
+PP
+EDV
+1
+2
+3
+4
+Edge length h (mm)
+10
+100
+1000
+CG iterations
+multigrid
+block Jacobi
+Jacobi
+1
+2
+3
+4
+Edge length h (mm)
+0.01
+0.1
+1
+Time per correction (s)
+d Linear-solver scaling
+a Spatial convergence (Δtm = 1 ms)
+b Temporal convergence (h = 1.05 mm)
+c Cycle-to-cycle convergence (h = 1.05 mm, Δtm = 1 ms)
+Fig. 6. Convergence of the four-chamber electromechanics simulation and scaling of its mechan-
+ical linear solver. (a) Mesh refinement at ∆tm = 1 ms (h, mean edge length). (b) Time-step
+refinement at h = 1.05 mm. (c) Beats 3–15 at h = 1.05 mm and ∆tm = 1 ms. Left: left (LV)
+and right (RV) ventricular pressure–volume loops, in the fifth beat in (a) and (b); darker lines
+denote finer meshes, smaller steps or later beats. Right: relative change in LV ejection fraction
+(EF), peak pressure (PP) and end-diastolic volume (EDV) from the finest mesh, the 0.5-ms step
+or beat 15; additional meshes and mesh–time-step combinations not plotted lie within 0.22 per-
+centage points of the shown curves. (d) Conjugate gradient iterations to a relative residual of
+10−3 (left) and linear-solver time per Newton correction, including preconditioner set-up (right),
+for one Newton system per mesh. Dashed lines mark the four-chamber setting (h = 1.05 mm,
+∆tm = 1 ms, beat 5).
+1000 Krylov iterations per solve.
+4. Discussion
+Myocardial excitation has consequences both at the body surface and within the cir-
+culation. In the heart–torso model, the conductivity of the surrounding tissues shapes the
+contribution of myocardial currents to each ECG lead. In the four-chamber model, excita-
+tion initiates contraction, which displaces blood through a closed-loop lumped-parameter
+circulation. The resulting pressures act back on the chamber walls and influence their
+motion during filling and ejection. TorchCor 2.0 represents both interactions within a
+common GPU finite element framework, so that the electrical signature of an activation
+sequence can be examined alongside its mechanical and haemodynamic consequences.
+Earlier open-source finite element frameworks established that electrical excitation and
+tissue deformation could be studied together [8, 9]. In TorchCor, a myocardial material
+law implemented in PyTorch can be tested under the quasistatic and dynamic benchmark
+problems of Land et al. and Aróstica et al. [20, 21], which are included in the open code,
+and then used unchanged in an anatomical heart model, where chamber pressures remain
+free to respond through the circulation.
+Coupling the heart to the circulation introduces a physical constraint that agreement
+16
+
+
+with a reference simulation alone cannot establish: blood entering or leaving a cham-
+ber must account for the change in volume enclosed by its moving wall [7, 3]. In the
+four-chamber simulation, the volumes obtained from these two descriptions agreed to well
+within the prescribed tolerance, and agreement with the reference pressure–volume tra-
+jectories and with twelve reference ECG leads further checks, under matched physical
+inputs, the timing and magnitude of the computed responses.
+The coupled mechanical solve accounted for 77.2% of the runtime and is the primary
+target for optimisation in repeated calculations. Algebraic multigrid preconditioning with
+six rigid-body modes was essential for both robustness and scaling across mesh sizes, while
+reusing the pressure responses and multigrid aggregates and evaluating element tangents
+in single precision kept every step converging to its prescribed tolerances within a single-
+GPU budget. Previous four-chamber calibration studies capped the nonlinear solver at
+one or two Newton corrections per step to reduce runtime [28, 54]. TorchCor instead
+runs to full convergence while keeping five cardiac cycles tractable on a single GPU. As
+shown in Section 3.5, accuracy at the baseline resolution is governed primarily by the
+mechanical time step and the number of simulated beats rather than by further mesh
+refinement. A direct performance comparison with another solver would require matched
+physical models, resolution and convergence tolerances.
+Several limitations remain. The reaction–eikonal model provides wave-arrival times
+for paced activation, but when recovery alters propagation, as in conduction block or re-
+entry, the monodomain formulation is required. Fibre stretch modulates active tension,
+but mechano-electric feedback to the electrophysiology model, demonstrated by Augustin
+et al. [10] through stretch-dependent calcium binding to troponin C, remains to be im-
+plemented. Studying the effect of wall motion on the ECG would require the electrical
+sources and conductor geometry to follow the deformation, and questions about intra-
+cavitary flow or valve deformation require spatial models of those processes, as in GPU-
+accelerated fluid–structure–electrophysiology simulations [55].
+Finally, the anatomical
+calculation uses linear tetrahedra whereas the mechanical benchmarks use quadratic ele-
+ments, and our convergence study focused on global chamber metrics in a single anatomy.
+Assessing quadratic elements and spatio-temporal convergence across multiple anatomies
+would establish how well regional strain and stress are resolved, and comparison with
+independent measurements of deformation and electrical activity would test whether the
+mechanisms inferred from the simulations are observed in the heart [56].
+5. Conclusions
+TorchCor 2.0 provides an open, GPU-accelerated finite element platform for coupled
+multiscale cardiac modelling, uniting cellular excitation, body-surface electrical signa-
+tures, finite-strain wall mechanics and closed-loop circulation within a single PyTorch
+codebase. By making verified, fully converged four-chamber electromechanics tractable
+on a single workstation GPU, it reduces the traditional trade-off between biophysical de-
+tail, numerical rigour and computational accessibility. This lowers the practical barrier
+to the multi-beat simulation ensembles required for model personalisation, global sensi-
+tivity analysis, uncertainty quantification and in silico cohort studies. Because models
+and solvers share a modular tensor representation, new cellular or constitutive models can
+be implemented, tested against community benchmarks and deployed at the organ scale
+without low-level GPU programming, directly within the ecosystem used for data anal-
+ysis, surrogate modelling and scientific machine learning. As an open-source framework,
+TorchCor 2.0 promotes transparency, reproducibility and wider adoption of organ-scale
+heart models across computational cardiology.
+17
+
+
+Acknowledgements
+B.Z. receives support from the UK Engineering and Physical Sciences Research Council
+(EP/X012603/2). C.R. receives funding from the British Heart Foundation
+(RG/20/4/34803). S.A.N. acknowledges support from the UK Engineering and Physical
+Sciences Research Council (EP/M012492/1, NS/A000049/1, and EP/P01268X/1), the
+British Heart Foundation (PG/15/91/31812, PG/13/37/30280, SP/18/6/33805), US
+National Institutes of Health (NIH R01-HL152256) and the European Research Council
+(ERC PREDICT-HF 864055).
+Code and data availability
+The TorchCor website (https://torchcor.org/) provides tutorials and downloads
+of TorchCor Lightning for macOS, Ubuntu and Windows. This graphical desktop in-
+terface allows users to download example datasets, run TorchCor simulations locally or
+on a remote GPU server, and explore results such as twelve-lead ECGs and chamber
+pressure–volume loops. The TorchCor 2.0 source code is available at https://github.
+com/sagebei/torchcor.
+Declaration of competing interest
+The authors declare that they have no known competing financial interests or personal
+relationships that could have influenced the work reported in this paper.
+Declaration of generative AI use
+The authors used GPT-6 Astra and Claude Opus 5.5 to help revise the manuscript
+for clarity, readability, and organisation. All resulting text was checked and revised by
+the authors, who remain accountable for the final article.
+References
+[1] A. Quarteroni, T. Lassila, S. Rossi, R. Ruiz-Baier, Integrated Heart—coupling mul-
+tiscale and multiphysics models for the simulation of the cardiac function, Computer
+Methods in Applied Mechanics and Engineering 314 (2017) 345–407.
+[2] M. Fedele, R. Piersanti, F. Regazzoni, M. Salvador, P. C. Africa, M. Bucelli, A. Zin-
+garo, L. Dedè, A. Quarteroni, A comprehensive and biophysically detailed compu-
+tational model of the whole human heart electromechanics, Computer Methods in
+Applied Mechanics and Engineering 410 (2023) 115983.
+[3] F. Regazzoni, M. Salvador, P. C. Africa, M. Fedele, L. Dedè, A. Quarteroni, A
+cardiac electromechanical model coupled with a lumped-parameter model for closed-
+loop blood circulation, Journal of Computational Physics 457 (2022) 111083.
+[4] C. Rodero, L. Curran, C. W. Lanyon, P. Inglese, A. Qayyum, R. K. Barrows, J. A.
+Solis-Lemus, S. Rahmani, M. Strocchi, A. W. C. Lee, T. M. G. Baptiste, L. Cicci,
+E. Burford, E. Karabelas, C. M. Augustin, G. Plank, R. D. Wilkinson, A. de Marvao,
+J. S. Ware, D. P. O’Regan, S. K. Prasad, S. A. Niederer, Computational models
+show that functional remodeling, not anatomy, reshapes physiological determinants
+of cardiac performance in hypertrophic cardiomyopathy, Journal of Molecular and
+Cellular Cardiology 218 (2026) 137–150.
+18
+
+
+[5] S. A. Niederer, M. S. Sacks, M. Girolami, K. Willcox, Scaling digital twins from the
+artisanal to the industrial, Nature Computational Science 1 (5) (2021) 313–320.
+[6] G. Plank, A. Loewe, A. Neic, C. Augustin, Y.-L. Huang, M. A. F. Gsell, E. Karabelas,
+M. Nothstein, A. J. Prassl, J. Sánchez, G. Seemann, E. J. Vigmond, The openCARP
+simulation environment for cardiac electrophysiology, Computer Methods and Pro-
+grams in Biomedicine 208 (2021) 106223.
+[7] C. M. Augustin, M. A. F. Gsell, E. Karabelas, E. Willemen, F. W. Prinzen, J. Lu-
+mens, E. J. Vigmond, G. Plank, A computationally efficient physiologically compre-
+hensive 3D–0D closed-loop model of the heart and circulation, Computer Methods
+in Applied Mechanics and Engineering 386 (2021) 114092.
+[8] G. R. Mirams, C. J. Arthurs, M. O. Bernabeu, R. Bordas, J. Cooper, A. Corrias,
+Y. Davit, S.-J. Dunn, A. G. Fletcher, D. G. Harvey, M. E. Marsh, J. M. Osborne,
+P. Pathmanathan, J. Pitt-Francis, J. Southern, N. Zemzemi, D. J. Gavaghan, Chaste:
+An open source C++ library for computational physiology and biology, PLOS Com-
+putational Biology 9 (3) (2013) e1002970.
+[9] T. Gerach, S. Schuler, J. Fröhlich, L. Lindner, E. Kovacheva, R. Moss, E. M. Wülfers,
+G. Seemann, C. Wieners, A. Loewe, Electro-mechanical whole-heart digital twins: a
+fully coupled multi-physics approach, Mathematics 9 (11) (2021) 1247.
+[10] C. M. Augustin, A. Neic, M. Liebmann, A. J. Prassl, S. A. Niederer, G. Haase,
+G. Plank, Anatomically accurate high resolution modeling of human whole heart
+electromechanics: a strongly scalable algebraic multigrid solver method for nonlinear
+deformation, Journal of Computational Physics 305 (2016) 622–646.
+[11] A. Mena, J. M. Ferrero, J. F. Rodriguez Matas, GPU accelerated solver for nonlinear
+reaction–diffusion systems. Application to the electrophysiology problem, Computer
+Physics Communications 196 (2015) 280–289.
+[12] A. Neic, M. Liebmann, E. Hoetzl, L. Mitchell, E. J. Vigmond, G. Haase, G. Plank,
+Accelerating cardiac bidomain simulations using graphics processing units, IEEE
+Transactions on Biomedical Engineering 59 (8) (2012) 2281–2290.
+[13] D. Kabus, H. Dierckx, T. De Coster, Pigreads: The Python-integrated GPU-enabled
+reaction-diffusion solver using OpenCL for cardiac electrophysiology and other ap-
+plications, Computer Physics Communications 323 (2026) 110088.
+[14] G. Vigueras, I. Roy, A. Cookson, J. Lee, N. Smith, D. Nordsletten, Toward GPGPU
+accelerated human electromechanical cardiac simulations, International Journal for
+Numerical Methods in Biomedical Engineering 30 (1) (2014) 117–134.
+[15] F. Viola, V. Spandan, V. Meschini, J. Romero, M. Fatica, M. D. de Tul-
+lio, R. Verzicco, FSEI-GPU: GPU accelerated simulations of the fluid–structure–
+electrophysiology interaction in the left heart, Computer Physics Communications
+273 (2022) 108248.
+[16] B. Zhou, M. Balmus, C. Corrado, L. Cicci, S. Qian, S. A. Niederer, TorchCor: High-
+performance cardiac electrophysiology simulations with the finite element method on
+GPUs, SoftwareX 33 (2026) 102521.
+19
+
+
+[17] A. Neic, F. O. Campos, A. J. Prassl, S. A. Niederer, M. J. Bishop, E. J. Vigmond,
+G. Plank, Efficient computation of electrograms and ECGs in human whole heart
+simulations using a reaction-eikonal model, Journal of Computational Physics 346
+(2017) 191–211.
+[18] M. Potse, Scalable and accurate ECG simulation for reaction-diffusion models of the
+human heart, Frontiers in Physiology 9 (2018) 370.
+[19] A. Paszke, S. Gross, F. Massa, A. Lerer, J. Bradbury, G. Chanan, T. Killeen, Z. Lin,
+N. Gimelshein, L. Antiga, A. Desmaison, A. Köpf, E. Yang, Z. DeVito, M. Raison,
+A. Tejani, S. Chilamkurthy, B. Steiner, L. Fang, J. Bai, S. Chintala, PyTorch: An
+imperative style, high-performance deep learning library, in: Advances in Neural
+Information Processing Systems, Vol. 32, Curran Associates, Inc., 2019, pp. 8024–
+8035.
+[20] S. Land, V. Gurev, S. Arens, C. M. Augustin, L. Baron, R. Blake, C. Bradley,
+S. Castro, A. Crozier, M. Favino, T. E. Fastl, T. Fritz, H. Gao, A. Gizzi, B. E.
+Griffith, D. E. Hurtado, R. Krause, X. Luo, M. P. Nash, S. Pezzuto, G. Plank,
+S. Rossi, D. Ruprecht, G. Seemann, N. P. Smith, J. Sundnes, J. J. Rice, N. Trayanova,
+D. Wang, Z. J. Wang, S. A. Niederer, Verification of cardiac mechanics software:
+benchmark problems and solutions for testing active and passive material behaviour,
+Proceedings of the Royal Society A: Mathematical, Physical and Engineering Sciences
+471 (2184) (2015) 20150641.
+[21] R. Aróstica, D. Nolte, A. Brown, A. Gebauer, E. Karabelas, J. Jilberto, M. Salvador,
+M. Bucelli, R. Piersanti, K. Osouli, C. Augustin, H. Finsberg, L. Shi, M. Hirschvo-
+gel, M. Pfaller, P. C. Africa, M. Gsell, A. Marsden, D. Nordsletten, F. Regazzoni,
+G. Plank, J. Sundnes, L. Dedè, M. Peirlinck, V. Vedula, W. Wall, C. Bertoglio,
+A software benchmark for cardiac elastodynamics, Computer Methods in Applied
+Mechanics and Engineering 435 (2025) 117485.
+[22] L. Cicci, S. Qian, C. Rodero, M. Strocchi, C. Corrado, F. Campos, S. Malik, A. Lee,
+A. Qayyum, K. Gillette, et al., Personalising cardiac electrophysiology models from
+CT and ECG for 3D activation imaging and tissue characterisation, Research Square
+[Preprint] (2026).
+[23] G. A. Holzapfel, R. W. Ogden, Constitutive modelling of passive myocardium: a
+structurally based framework for material characterization, Philosophical Transac-
+tions of the Royal Society A: Mathematical, Physical and Engineering Sciences
+367 (1902) (2009) 3445–3475.
+[24] J. D. Bayer, R. C. Blake, G. Plank, N. A. Trayanova, A novel rule-based algorithm
+for assigning myocardial fiber orientation to computational heart models, Annals of
+Biomedical Engineering 40 (10) (2012) 2243–2254.
+[25] D. A. Hooks, M. L. Trew, B. J. Caldwell, G. B. Sands, I. J. LeGrice, B. H. Smaill,
+Laminar arrangement of ventricular myocytes influences electrical behavior of the
+heart, Circulation Research 101 (10) (2007) e103–e112.
+[26] S. Rush, H. Larsen, A practical algorithm for solving dynamic membrane equations,
+IEEE Transactions on Biomedical Engineering BME-25 (4) (1978) 389–392.
+20
+
+
+[27] K. Gillette, M. A. F. Gsell, A. J. Prassl, E. Karabelas, U. Reiter, G. Reiter,
+T. Grandits, C. Payer, D. Štern, M. Urschler, J. D. Bayer, C. M. Augustin, A. Neic,
+T. Pock, E. J. Vigmond, G. Plank, A framework for the generation of digital twins
+of cardiac electrophysiology from clinical 12-leads ECGs, Medical Image Analysis 71
+(2021) 102080.
+[28] M. Strocchi, S. Longobardi, C. M. Augustin, M. A. F. Gsell, A. Petras, C. A. Rinaldi,
+E. J. Vigmond, G. Plank, C. J. Oates, R. D. Wilkinson, S. A. Niederer, Cell to whole
+organ global sensitivity analysis on a four-chamber heart electromechanics model
+using Gaussian processes emulators, PLOS Computational Biology 19 (6) (2023)
+e1011257.
+[29] Z. Fu, R. M. Kirby, R. T. Whitaker, A fast iterative method for solving the eikonal
+equation on tetrahedral domains, SIAM Journal on Scientific Computing 35 (5)
+(2013) C473–C494.
+[30] R. Plonsey, Reciprocity applied to volume conductors and the ECG, IEEE Transac-
+tions on Bio-Medical Electronics 10 (1) (1963) 9–12.
+[31] J. M. Guccione, A. D. McCulloch, L. K. Waldman, Passive material properties of in-
+tact ventricular myocardium determined from a cylindrical model, Journal of Biome-
+chanical Engineering 113 (1) (1991) 42–55.
+[32] S. Land, S. A. Niederer, P. Lamata, N. P. Smith, Improving the stability of cardiac
+mechanical simulations, IEEE Transactions on Biomedical Engineering 62 (3) (2015)
+939–947.
+[33] M. Strocchi, M. A. F. Gsell, C. M. Augustin, O. Razeghi, C. H. Roney, A. J. Prassl,
+E. J. Vigmond, J. M. Behar, J. S. Gould, C. A. Rinaldi, M. J. Bishop, G. Plank, S. A.
+Niederer, Simulating ventricular systolic motion in a four-chamber heart model with
+spatially varying Robin boundary conditions to model the effect of the pericardium,
+Journal of Biomechanics 101 (2020) 109645.
+[34] P. J. Hunter, A. D. McCulloch, H. E. D. J. ter Keurs, Modelling the mechanical
+properties of cardiac muscle, Progress in Biophysics and Molecular Biology 69 (2–3)
+(1998) 289–331.
+[35] S. Land, S.-J. Park-Holohan, N. P. Smith, C. G. dos Remedios, J. C. Kentish, S. A.
+Niederer, A model of cardiac contraction based on novel measurements of tension
+development in human cardiomyocytes, Journal of Molecular and Cellular Cardiology
+106 (2017) 68–83.
+[36] F. Regazzoni, A. Quarteroni, An oscillation-free fully staggered algorithm for
+velocity-dependent active models of cardiac mechanics, Computer Methods in Ap-
+plied Mechanics and Engineering 373 (2021) 113506.
+[37] T. Arts, T. Delhaas, P. Bovendeerd, X. Verbeek, F. W. Prinzen, Adaptation to
+mechanical load determines shape and properties of heart and circulation: the Cir-
+cAdapt model, American Journal of Physiology–Heart and Circulatory Physiology
+288 (4) (2005) H1943–H1954.
+[38] J. Walmsley, T. Arts, N. Derval, P. Bordachar, H. Cochet, S. Ploux, F. W. Prinzen,
+T. Delhaas, J. Lumens, Fast simulation of mechanical heterogeneity in the electrically
+asynchronous heart using the MultiPatch module, PLOS Computational Biology
+11 (7) (2015) e1004284.
+21
+
+
+[39] M. Sellier, An iterative method for the inverse elasto-static problem, Journal of Fluids
+and Structures 27 (8) (2011) 1461–1470.
+[40] L. Marx, J. A. Niestrawska, M. A. F. Gsell, F. Caforio, G. Plank, C. M. Augustin,
+Robust and efficient fixed-point algorithm for the inverse elastostatic problem to
+identify myocardial passive material parameters and the unloaded reference configu-
+ration, Journal of Computational Physics 463 (2022) 111266.
+[41] J. Chung, G. M. Hulbert, A time integration algorithm for structural dynamics with
+improved numerical dissipation: the generalized-α method, Journal of Applied Me-
+chanics 60 (2) (1993) 371–375.
+[42] K. E. Jansen, C. H. Whiting, G. M. Hulbert, A generalized-α method for integrating
+the filtered Navier–Stokes equations with a stabilized finite element method, Com-
+puter Methods in Applied Mechanics and Engineering 190 (3–4) (2000) 305–319.
+[43] S. C. Eisenstat, H. F. Walker, Choosing the forcing terms in an inexact Newton
+method, SIAM Journal on Scientific Computing 17 (1) (1996) 16–32.
+[44] P. Vaněk, J. Mandel, M. Brezina, Algebraic multigrid by smoothed aggregation for
+second and fourth order elliptic problems, Computing 56 (3) (1996) 179–196.
+[45] N. Bell, S. Dalton, L. N. Olson, Exposing fine-grained parallelism in algebraic multi-
+grid methods, SIAM Journal on Scientific Computing 34 (4) (2012) C123–C152.
+[46] C. H. Roney, I. Sim, J. Yu, M. Beach, A. Mehta, J. A. Solis-Lemus, I. Kotadia,
+J. Whitaker, C. Corrado, O. Razeghi, E. Vigmond, S. M. Narayan, M. O’Neill,
+S. E. Williams, S. A. Niederer, Predicting atrial fibrillation recurrence by combining
+population data and virtual cohorts of patient-specific left atrial models, Circulation:
+Arrhythmia and Electrophysiology 15 (2) (2022) e010253.
+[47] M. Courtemanche, R. J. Ramirez, S. Nattel, Ionic mechanisms underlying human
+atrial action potential properties: insights from a mathematical model, American
+Journal of Physiology–Heart and Circulatory Physiology 275 (1) (1998) H301–H321.
+[48] K. H. W. J. ten Tusscher, A. V. Panfilov, Alternans and spiral breakup in a hu-
+man ventricular tissue model, American Journal of Physiology–Heart and Circulatory
+Physiology 291 (3) (2006) H1088–H1100.
+[49] M. Strocchi, K. Gillette, A. Neic, M. K. Elliott, N. Wijesuriya, V. Mehta, E. J.
+Vigmond, G. Plank, C. A. Rinaldi, S. A. Niederer, Comparison between conduction
+system pacing and cardiac resynchronization therapy in right bundle branch block
+patients, Frontiers in Physiology 13 (2022) 1011566.
+[50] D. Durrer, R. T. van Dam, G. E. Freud, M. J. Janse, F. L. Meijler, R. C. Arzbaecher,
+Total excitation of the isolated human heart, Circulation 41 (6) (1970) 899–912.
+[51] J. Tomek, A. Bueno-Orovio, E. Passini, X. Zhou, A. Mincholé, O. Britton, C. Bar-
+tolucci, S. Severi, A. Shrier, L. Virág, A. Varró, B. Rodriguez, Development, calibra-
+tion, and validation of a novel human ventricular myocyte model in health, disease,
+and drug block, eLife 8 (2019) e48890.
+[52] J. Tomek, M. Holmes, T. Bury, M. Tomkova, H. Jo, N. Nagy, A. Bertrand, A. Bueno-
+Orovio, M. A. Colman, B. Rodriguez, D. M. Bers, J. Heijman, T-World virtual human
+cardiomyocyte. I. development, validation, and cell arrhythmogenesis, Circulation
+Research 138 (10) (2026) e328073.
+22
+
+
+[53] J. Tomek, A. Bueno-Orovio, B. Rodriguez, ToR-ORd-dynCl: an update of the ToR-
+ORd model of human ventricular cardiomyocyte with dynamic intracellular chloride,
+bioRxiv 2020.06.01.127043, preprint (2020).
+[54] M. Strocchi, C. M. Augustin, M. A. Gsell, C. A. Rinaldi, E. J. Vigmond, G. Plank,
+C. J. Oates, R. D. Wilkinson, S. A. Niederer, Integrating imaging and invasive pres-
+sure data into a multiscale whole-heart model, Journal of Biomechanical Engineering
+148 (5) (2026) 051001.
+[55] F. Viola, G. Del Corso, R. De Paulis, R. Verzicco, GPU accelerated digital twins
+of the human heart open new routes for cardiovascular research, Scientific Reports
+13 (1) (2023) 8230.
+[56] C. Rodero, T. M. G. Baptiste, R. K. Barrows, A. Lewalle, S. A. Niederer, M. Stroc-
+chi, Advancing clinical translation of cardiac biomechanics models: a comprehensive
+review, applications and future pathways, Frontiers in Physics 11 (2023) 1306210.
+23
