@@ -1,0 +1,1209 @@
+SEMix3D: Statistical-Energy Multiscale Mixing for Efficient 3D
+Medical Image Segmentation∗
+Nand Kumar Yadav†
+Biomedical & Translational
+Sciences, University of South
+Dakota
+Vermillion, USA
+nand.yadav@usd.edu
+Debesh Jha
+Biomedical Perception &
+Intelligence Lab, Department of
+Computer Science, University of
+South Dakota
+Vermillion, USA
+debesh.jha@usd.edu
+William C. W. Chen
+Biomedical & Translational
+Sciences, University of South
+Dakota
+Vermillion, USA
+william.chen@usd.edu
+Abstract
+Accurate 3D medical image segmentation requires both fine
+boundary detail and context across a large volume. Capturing
+that context, however, can be costly. We present SEMix3D,
+a volumetric encoder–decoder built around the Statistical-
+Energy Multiscale Mixer (SEMix). Rather than computing
+pairwise token affinities or propagating a recurrent state,
+SEMix uses activation statistics to reweight features and
+then mixes them through parallel depthwise 1 × 1, 3 × 3,
+and 5 × 5 in-plane filters. A hierarchical encoder–decoder
+and local 3D refinement retain information across slices. Dis-
+agreeFiLMGate3D adjusts skip features according to the
+difference between aligned encoder and decoder represen-
+tations, while LGAAD adds grouped 3D refinement at the
+bottleneck. With fixed channel widths and kernels, SEMix
+has linear spatial complexity in the voxel count 𝑁= 𝐷𝐻𝑊.
+SEMix3D achieves 87.89% mean Dice with an HD95 of 7.54
+on Synapse and 92.94% mean Dice on ACDC. In the con-
+trolled ACDC replacement, SEMix3D obtains 92.94% Dice,
+compared with 92.57% when SEMix is replaced by efficient
+paired attention (EPA), while using 50.98M versus 69.19M pa-
+rameters and 26.98G versus 43.76G FLOPs. For the Synapse
+128×128×64 crop, SEMix3D uses 46.31G FLOPs, 1.68 GB peak
+GPU memory, and 52.9 ms inference time; the correspond-
+ing Swin-UNETR measurements are 384.2G, 12.2 GB, and
+176.2 ms. These results show that activation-based weighting
+and multiscale filtering can provide an efficient context mech-
+anism within a 3D segmentation network. Code availability:
+https://github.com/nandkyadavusa/ICVGIP2026-AD1E.
+CCS Concepts
+• Computing methodologies →Image segmentation; Com-
+puter vision; • Applied computing →Health informatics.
+Keywords
+3D medical image segmentation, statistical-energy modula-
+tion, multiscale spatial mixing, depthwise convolution, effi-
+cient volumetric segmentation, disagreement-aware skip fu-
+sion
+∗Accepted for presentation at the Indian Conference on Computer
+Vision, Graphics, and Image Processing (ICVGIP 2026).
+†Corresponding author.
+1
+Introduction
+Segmenting organs and other anatomical structures in 3D
+images requires a model to follow local boundaries while
+recognizing the wider shape and position of each structure.
+Convolutional U-Nets [16] are effective at capturing local ap-
+pearance, but broader context is built across successive layers.
+Transformer-based models instead connect distant features
+through attention [4, 7, 20, 21, 24]. For global attention, the
+𝑁× 𝑁affinity matrix becomes expensive when the number
+of volumetric tokens 𝑁= 𝐷𝐻𝑊is large.
+Several approaches reduce that cost. UNETR++ combines
+spatial and channel attention in an efficient paired attention
+(EPA) block, projecting spatial keys and values into a lower-
+dimensional representation [18, 22]. Mamba-based models use
+selective state-space updates instead of pairwise affinities [5,
+12, 13, 25]. These alternatives motivate a simpler question for
+volumetric segmentation: how much context can be captured
+by inexpensive local mixing when the surrounding network
+already provides a hierarchy of 3D features?
+We investigate that question with SEMix3D. Its Statistical-
+Energy Multiscale Mixer (SEMix) first reweights features
+using their activation statistics, then combines responses
+from parallel depthwise 1×1, 3×3, and 5×5 filters within
+each depth plane. The block has no token-affinity matrix or
+selective state-space scan. Local 3D refinement and successive
+encoder–decoder stages provide through-plane interaction
+and a larger effective receptive field.
+We also examine how information moves between encoder
+and decoder. Instead of transferring each skip feature un-
+changed, DisagreeFiLMGate3D compares aligned encoder
+and decoder representations and uses their difference to ad-
+just the skip through channel-wise modulation and a spatial
+gate. LGAAD supplies an additional grouped 3D operation
+at the lowest-resolution encoder stage. The resulting archi-
+tecture is shown in Figure 1.
+We evaluate SEMix3D on Synapse multi-organ CT and
+ACDC cardiac MRI. Alongside comparisons with existing
+segmentation networks, we replace SEMix with EPA while
+keeping the surrounding model and local ACDC training
+protocol fixed. Component ablations then show the results for
+direct skip fusion, removal of LGAAD, alternative modulation
+schemes, and different depthwise kernel configurations.
+Contributions.
+1
+arXiv:2612.19456v1  [cs.CV]  11 Dec 2026
+
+
+Nand Kumar Yadav, Debesh Jha, and William C. W. Chen
+∙We introduce SEMix, which combines parameter-free statistical-
+energy modulation with depthwise multiscale in-plane
+convolution and local 3D refinement. For fixed channel
+widths and kernel sizes, its spatial complexity is linear in
+𝑁= 𝐷𝐻𝑊.
+∙We use DisagreeFiLMGate3D to condition skip features
+on the discrepancy between aligned encoder and decoder
+states.
+∙In the matched ACDC comparison, SEMix3D obtains
+92.94% mean Dice versus 92.57% for the EPA replacement,
+with 26.3% fewer parameters and 38.3% fewer FLOPs.
+∙The full model achieves 87.89% mean Dice on Synapse
+and 92.94% on ACDC. We report both complete-network
+comparisons and component-level ablations to describe
+accuracy and computational cost.
+2
+Related Work
+Transformer and efficient attention for volumetric segmen-
+tation. U-Net [16] and nnU-Net [10] provide convolutional
+baselines for hierarchical medical segmentation. UNETR [7],
+Swin-UNETR [6], and nnFormer [24] use global or windowed
+Transformer attention to connect spatial features. Dense
+multi-head attention has a quadratic token-affinity term,
+whereas windowed or projected variants reduce its cost. UN-
+ETR++ [18] is particularly relevant here: its EPA block
+combines a projected spatial-attention pathway with chan-
+nel attention. For a fixed projection dimension, the spatial
+branch scales linearly with the token count.
+State-space models. Mamba carries information through
+selective state-space dynamics rather than attention matri-
+ces [5]. Vision Mamba [25] adapts this idea to visual features,
+while U-Mamba [13] and Swin-UMamba [12] apply related
+operators to biomedical segmentation. SEMix follows a dif-
+ferent design: it uses no recurrent scan, relying instead on
+statistical feature weighting, local multiscale filters, and the
+3D network hierarchy.
+Statistical modulation and multiscale convolution. Depth-
+wise convolutions enlarge spatial support without the full
+cost of standard convolutions, as illustrated by EMCAD [15].
+SimAM [23] shows that activation statistics can be used to
+weight feature responses without trainable attention projec-
+tions. SEMix combines these ideas: statistical modulation
+determines the relative emphasis of responses, and depth-
+wise filters mix the result at different in-plane scales. Dis-
+agreeFiLMGate3D separately handles encoder–decoder skip
+transfer.
+3
+Method
+3.1
+Overview
+Given an input volume I ∈R𝐵×𝐶𝑖𝑛×𝐷×𝐻×𝑊, SEMix3D pre-
+dicts voxel-wise logitŝ︀Y. Its encoder has four resolution
+stages and produces {E1, E2, E3, E4}. SEMix refines the fea-
+tures at each stage, while downsampling builds context across
+resolutions. LGAAD adds grouped 3D refinement only to the
+deepest encoder features, where the spatial maps are smallest.
+The decoder upsamples these features step by step and uses
+SEMix for further refinement. At each skip connection, Dis-
+agreeFiLMGate3D aligns the decoder and encoder features
+and adjusts the transferred encoder information according
+to their difference. A 1×1×1 convolution produces the final
+logits, with intermediate decoder predictions used for deep
+supervision.
+3.2
+Statistical-Energy Multiscale Mixer
+Let X ∈R𝐵×𝐶×𝐷×𝐻×𝑊be a volumetric feature map with
+𝑁= 𝐷𝐻𝑊spatial locations. SEMix first decides how strongly
+to weight individual responses and then mixes the weighted
+features across several in-plane scales. This separation avoids
+constructing learned token-to-token affinities.
+Channel- and spatial-statistical modulation. We use two
+successive SimAM-style operations [23] to modulate feature
+responses using their activation statistics. Given a reshaped
+feature tensor F ∈R𝐵×𝐶×𝐻′×𝑊′
+, the first stage evaluates
+each response relative to the mean and variance of its channel
+across spatial positions. The second stage applies the same
+principle across channels at each spatial location. Both stages
+use the energy-based weighting function
+𝒜Z; 𝜇, 𝑣= 𝜎
+(︂
+Z −𝜇2
+4𝑣𝜆
+1
+2
+)︂
+,
+(1)
+where 𝜇and 𝑣are the corresponding activation mean and
+variance, 𝜆ensures numerical stability, and 𝜎is the sigmoid
+function. The two stages are applied sequentially:
+U = 𝒟𝑐
+(︀
+F ⊙𝒜𝑐F
+)︀
+,̃︀
+F = F 𝒟𝑠
+(︀
+U ⊙𝒜𝑠U
+)︀
+,
+(2)
+where 𝒜𝑐and 𝒜𝑠use channel-wise and spatial-position-wise
+statistics, respectively, and 𝒟𝑐and 𝒟𝑠denote dropout. The
+residual connection retains the original features, while the two
+stages adjust their responses using complementary statistical
+information. Neither stage introduces trainable attention
+parameters or constructs pairwise token affinities.
+Multiscale depthwise spatial mixing. The depthwise filters
+operate within each slice of the feature volume. We permute
+the tensor to 𝐵× 𝐷× 𝐶× 𝐻× 𝑊and fold depth into the
+batch dimension:
+¯X = Fold̃︀X ∈R𝐵𝐷×𝐶×𝐻×𝑊.
+(3)
+A pointwise projection 𝑃1 first expands the channel width.
+Three parallel depthwise 2D branches with kernel sizes 𝒦=
+{1, 3, 5} process the result. We sum the branch outputs,
+shuffle the channels, and project back with 𝑃2:
+ℳ¯X = 𝑃2
+(︂
+Shuffle
+[︂
+𝑘∈𝒦
+DWConv𝑘
+2𝐷
+(︀
+𝑃1 ¯X
+)︀]︂)︂
+.
+(4)
+The branches provide three in-plane receptive-field sizes while
+keeping the spatial convolution depthwise. After mixing, the
+tensor is restored to 𝐵× 𝐶× 𝐷× 𝐻× 𝑊for residual fusion.
+2
+
+
+SEMix3D: Statistical-Energy Multiscale Mixing
+Figure 1: SEMix3D architecture. The volumetric encoder–decoder uses SEMix blocks for efficient feature refinement and
+DisagreeFiLMGate3D for conditional skip fusion. The SEMix panel applies SimAM-based statistical modulation followed by
+multiscale depthwise convolution with 1×1, 3×3, and 5×5 2D filters over the in-plane dimensions. In the 2D mixer panel, the
+batch label 𝐵denotes the effective folded batch 𝐵𝐷from Eq. (3).
+Residual aggregation. Let 𝒱= Unfold ∘ℳ∘Fold ∘ℰ, where
+Unfold restores the original 3D tensor layout. The mixed fea-
+tures enter a residual path with a learned scale 𝛾, initialized
+to 10−6. A local 3D residual block then refines the resulting
+volume:
+U = X 𝛾𝒱LNX,
+Y = U 𝑃3ResBlock3𝐷U,
+(5)
+Here LN is layer normalization and 𝑃3 is a 1×1×1 projection.
+The small initial value of 𝛾keeps the mixer update close
+to zero at initialization; the subsequent 3D residual path
+remains active.
+3.3
+Computational Complexity
+Let 𝑁= 𝐷𝐻𝑊and let 𝐶𝑒= 𝛼𝐶be the channel width after
+expansion. Computing activation statistics and applying the
+resulting weights costs 𝒪𝐵𝑁𝐶. A depthwise 𝑘×𝑘filter across
+all depth planes costs 𝒪𝐵𝑁𝐶𝑒𝑘2. For the fixed kernel set
+𝒦= {1, 3, 5}, the combined depthwise cost is
+𝑇DW = 𝒪
+(︂
+𝐵𝑁𝐶𝑒𝑘∈𝒦
+𝑘2
+)︂
+= 𝒪𝐵𝑁𝐶𝑒,
+(6)
+because 12 32 52 = 35 is constant. Channel expansion and
+projection require 𝒪𝐵𝑁𝐶𝐶𝑒, and the local 3D residual block
+contributes 𝒪𝐵𝑁𝐶2 for fixed kernels. Reshaping, normaliza-
+tion, shuffling, statistical modulation, and residual addition
+are linear in the number of voxels. With a fixed expansion
+factor 𝛼and fixed kernels, the overall bounds are
+𝑇SEMix = 𝒪
+(︀
+𝐵𝑁𝐶𝐶2)︀
+,
+𝑀SEMix = 𝒪𝐵𝑁𝐶,
+(7)
+where 𝑀denotes activation memory. Thus, for fixed channels,
+the spatial cost and memory of SEMix grow linearly with
+the number of voxels. The block never stores an 𝑁× 𝑁
+token-affinity matrix.
+3
+
+
+Nand Kumar Yadav, Debesh Jha, and William C. W. Chen
+In contrast, global multi-head self-attention (MHSA) re-
+quires 𝒪𝐵𝑁𝐶2 𝐵𝑁2𝐶computation and 𝒪𝐵𝑁𝐶𝐵𝑁2 acti-
+vation/affinity memory when projection costs are included.
+Window attention limits the pairwise operation to local win-
+dows. EPA’s spatial branch is also linear in 𝑁when its
+projection dimension is fixed [18], as are Mamba-style selec-
+tive state-space models for a fixed state width [5]. SEMix
+differs in the operation it performs: it combines analytical
+response weighting with multiscale filtering, without learned
+pairwise affinities or a recurrent scan.
+3.4
+Statistical-Energy Mixing vs. Transformer,
+EPA, and Mamba
+SEMix, EPA, and Mamba can all have linear cost in the
+spatial sequence length under fixed model dimensions. Their
+main difference is how they exchange information between
+features.
+Transformer: pairwise interaction. Global self-attention
+computes
+Yattn = softmax
+(︂
+QK⊤
+√
+𝑑
+)︂
+V,
+(8)
+Here Q, K, and V are query, key, and value projections, and
+𝑑is the per-head query/key dimension. Each token combines
+values using similarities with other tokens.
+EPA: projected attention. UNETR++ [18] projects spatial
+keys and values into a smaller representation and also applies
+channel attention. EPA therefore offers an efficient learned-
+interaction alternative to SEMix. Both can scale linearly
+with 𝑁under fixed dimensions, but SEMix uses activation
+statistics and predefined filter sizes rather than projected
+query–key interaction.
+Mamba: state propagation. A selective state-space model [5]
+updates a latent state along an ordered sequence, which can
+be written as
+h𝑡= ¯A𝑡h𝑡−1 ¯B𝑡x𝑡,
+y𝑡= C𝑡h𝑡Dx𝑡,
+(9)
+The selective scan carries information through the sequence.
+Vision models use different traversal directions to cover spatial
+relationships [12, 25].
+SEMix: statistical weighting and local mixing. SEMix first
+weights activations using Eq. (1), and (2) further mixes them
+across three in-plane neighborhoods using Eq. (4). The 3D
+hierarchy provides wider context outside the mixer itself.
+Table 1 places these mechanisms side by side.
+3.5
+DisagreeFiLMGate3D
+A skip connection carries fine encoder features into the de-
+coder, but the decoder may already have recovered some of
+that information. DisagreeFiLMGate3D uses their difference
+to adjust the skip. At stage 𝑖, let E𝑖∈R𝐵×𝐶×𝐷×𝐻×𝑊be the
+encoder feature and D𝑖the decoder feature. We first project
+and resample the decoder feature to match the encoder fea-
+ture:̃︀
+D𝑖= Interp
+(︀
+𝑃𝑑D𝑖
+)︀
+,
+𝚫𝑖=⃒⃒⃒E𝑖−̃︀D𝑖⃒⃒⃒,
+(10)
+The absolute difference 𝚫𝑖measures the mismatch between
+the aligned features at each location.
+Global average pooling (GAP) then summarizes the en-
+coder, aligned decoder, and discrepancy tensors:
+m𝑒= GAPE𝑖,
+m𝑑= GAP̃︀D𝑖,
+u = GAP𝚫𝑖.
+(11)
+A small multilayer perceptron (MLP) uses the three de-
+scriptors to produce feature-wise linear modulation (FiLM)
+parameters:
+𝛾, 𝑏= MLPm𝑒, m𝑑, u,
+(12)
+The encoder channels are modulated aŝ︀
+E𝑖= E𝑖⊙1 𝛽𝜎𝛾𝛽𝑏,
+𝛽= 0.5.
+(13)
+A spatial gate uses the same discrepancy map. We compute
+S = Mean𝐶𝚫𝑖and obtain s = 𝜎𝜑S with lightweight 3×3×3
+and 1×1×1 convolutions. The resulting skip feature is
+E′
+𝑖=̂︀E𝑖⊙1 𝛽s.
+(14)
+The two multiplicative terms range from 1 to 1.5 because 𝛽=
+0.5. They emphasize responses without directly suppressing
+the skip, while the additive FiLM term can shift channel
+values.
+3.6
+Lightweight Grouped Adaptive Attention
+with Dilation
+LGAAD refines the deepest encoder feature, where the lower
+spatial resolution limits the added 3D convolutional cost. It
+combines two grouped-convolution paths, one standard and
+one dilated:
+q = 𝜑1E4 𝜑2E4,
+g = 𝜎
+(︀
+𝑃𝑔ReLUq
+)︀
+,
+(15)
+The output iŝ︀E4 = E4 ⊙g. LGAAD is used only at the
+bottleneck rather than at higher-resolution encoder stages.
+3.7
+Training Objective
+All local variants use the Dice–cross-entropy objective and
+deep supervision from the UNETR++ training pipeline. No
+additional loss is introduced for the disagreement gate. For
+supervised decoder outputs {̂︀Y𝑠}𝑠∈𝒮, the total loss is
+ℒ=
+𝑠∈𝒮
+𝑤𝑠
+(︀
+ℒ𝑠
+Dice ℒ𝑠
+CE
+)︀
+,
+(16)
+with normalized deep-supervision weights 47, 27, 17 ≈0.57, 0.29, 0.14.
+For 𝐾segmentation classes, the Dice term is
+ℒDice = 1 −1
+𝐾
+𝐾
+𝑘=1
+2 𝑗𝑝𝑘,𝑗𝑦𝑘,𝑗𝜖
+𝑗𝑝𝑘,𝑗𝑗𝑦𝑘,𝑗𝜖,
+(17)
+where 𝑝𝑘,𝑗is the predicted probability and 𝑦𝑘,𝑗the target
+label for class 𝑘at voxel 𝑗. DisagreeFiLMGate3D is trained
+through the same segmentation objective as the rest of the
+network.
+4
+
+
+SEMix3D: Statistical-Energy Multiscale Mixing
+Table 1: Operator-level comparison for 𝑁spatial tokens. EPA’s spatial branch is linear in 𝑁for a fixed projection dimension [18];
+Mamba is linear in sequence length [5].
+Family
+Context primitive
+Dense
+𝑁2
+affinity
+Q/K/V
+projec-
+tions
+SSM scan Scaling
+in
+𝑁
+Dominant inductive bias
+Global Transformer
+Token similarity QK⊤
+Yes
+Yes
+No
+𝒪𝑁2
+Direct global relational interaction
+EPA [18]
+Projected spatial + channel attention
+No
+Yes
+No
+𝒪𝑁spatial
+Learned spatial/channel interaction
+Mamba-style SSM [5,
+25]
+Selective state evolution
+No
+No
+Yes
+𝒪𝑁
+Ordered state propagation and long-range
+memory
+SEMix (ours)
+Statistical energy + multiscale DW-
+Conv2D
+No
+No
+No
+𝒪𝑁
+Multiscale in-plane locality within a volu-
+metric hierarchy
+4
+Experiments
+4.1
+Experimental Protocol
+Datasets and splits. We evaluate on Synapse multi-organ
+CT [9] and ACDC cardiac MRI [1]. Our local runs use the UN-
+ETR++/nnFormer preprocessing and training pipeline [18,
+24]. SEMix3D and the local ablations share the same split,
+preprocessing, augmentation, optimizer, loss, and inference
+procedure. Synapse includes 18 training and 12 validation vol-
+umes; ACDC contains 160 training and 40 validation frame
+volumes. The published UNETR++ ACDC protocol instead
+reports 70/10/20 patients for training/validation/test [18].
+Accordingly, comparisons with published network results de-
+scribe the listed scores, while the SEMix–EPA replacement
+uses our shared local evaluation protocol.
+Input geometry and preprocessing. The Synapse crop is
+128×128×64 and the ACDC crop is 160×160×16, following
+UNETR++ [18]. Our tensors use 𝐷×𝐻×𝑊order, giving
+64×128×128 and 16×160×160, respectively. This is an axis
+convention, not a change in crop volume. We follow the UN-
+ETR++/nnFormer pipeline for normalization, resampling,
+dummy-2D processing, spatial and intensity augmentation,
+and mirroring. Spatial augmentation uses rotations up to
+±30∘and scaling in 0.7, 1.4.
+Optimization. Each local model is trained for 1000 epochs
+on one NVIDIA Tesla V100 32 GB GPU. We use SGD with
+Nesterov momentum 0.99, initial learning rate 𝜂0 = 10−2,
+weight decay 3 × 10−5, and the polynomial learning-rate
+schedule
+𝜂𝑡= 𝜂0
+(︁
+1 −𝑡
+𝑇
+)︁0.9
+,
+𝑇= 1000.
+(18)
+Deep-supervision weights are 47, 27, 17, as in Eq. (16). The
+optimization settings are identical across the local ablations.
+Inference, metrics, and profiling. All local models use
+sliding-window inference with a 0.5 step size, Gaussian weight-
+ing, and mirroring. We report Dice similarity coefficient
+(DSC) and 95th-percentile Hausdorff distance (HD95). Com-
+ponent ablations are single fold-0 runs, so their differences
+are reported as observed outcomes rather than statistical
+estimates. The whole-model efficiency measurements in Ta-
+ble 4 use the Synapse 128×128×64 input, while the ACDC
+ablation FLOPs in Table 5 use 16×160×160.
+4.2
+Synapse Multi-Organ Segmentation
+SEMix3D achieves 87.89% mean Dice and an HD95 of 7.54
+on Synapse (Table 2). Its mean Dice is the highest among the
+methods listed, exceeding UNETR++ by 0.67 and nnFormer
+by 1.32 percentage points. SEMix3D has the highest displayed
+Dice for the spleen, both kidneys, and aorta. For the other
+organs, nnFormer leads on liver, pancreas, and stomach, while
+Cascaded MERIT has the best gallbladder score. UNETR++
+has the lowest listed HD95, 7.53, compared with 7.54 for
+SEMix3D. These results compare complete networks and
+may reflect different evaluation protocols. Representative
+segmentation examples are shown in Figure 2.
+4.3
+ACDC Cardiac Segmentation
+On ACDC, SEMix3D reports 91.92% Dice for the right ven-
+tricle (RV), 90.73% for myocardium (Myo), and 96.15% for
+the left ventricle (LV), with a reported mean of 92.94% (Ta-
+ble 3). These are the highest values in each column of the
+listed cross-system comparison. The mean exceeds the listed
+UNETR++ score of 92.83% by 0.11 points and nnFormer’s
+92.06% by 0.88 points. Because the published comparisons
+and the local experiments do not necessarily use the same
+split, the controlled SEMix–EPA comparison in Section 4.5
+is used to examine the mixer directly.
+4.4
+Computational Analysis
+Table 4 reports whole-model measurements for a Synapse
+input crop of 128×128×64. For a computational quantity 𝑞,
+we calculate its percentage reduction relative to baseline 𝑏as
+𝑅𝑞𝑏= 100 𝑞𝑏−𝑞SEMix3D
+𝑞𝑏
+.
+(19)
+SEMix3D has the lowest FLOPs, peak inference memory,
+and latency of the models in the table: 46.31G, 1.68 GB,
+and 52.9 ms, respectively. Relative to Swin-UNETR, this
+corresponds to 87.9% fewer FLOPs, 86.2% less peak memory,
+and 70.0% lower latency. The reductions relative to nnFormer
+are 78.3%, 80.0%, and 58.7%, respectively. SEMix3D is also
+lower on all three measures than nnU-Net, UNETR, and
+CoTr in this profiling table.
+The parameter-count comparison is different. SEMix3D has
+50.98M parameters, compared with 16.8M for nnU-Net and
+41.86M for CoTr. It is smaller than UNETR (92.25M), Swin-
+UNETR (62.8M), and nnFormer (150.2M), corresponding
+to reductions of 44.7%, 18.8%, and 66.1%, respectively. Its
+main efficiency advantage in these measurements is therefore
+5
+
+
+Nand Kumar Yadav, Debesh Jha, and William C. W. Chen
+Table 2: Synapse multi-organ segmentation (DSC, %). Higher Dice and lower HD95 and parameter counts are better. Best and
+second-best values in each column are bold and underlined, respectively. CoTr and Swin-UMamba scores are secondary-source
+comparisons.
+Method
+Spleen Kid.-R Kid.-L Liver Gall. Aorta Pancr. Stomach DSC ↑HD95 ↓Params ↓
+U-Net [16]
+86.67
+68.60
+77.77
+93.43 69.72 89.07
+53.98
+75.58
+76.85
+39.70
+14.8M
+TransUNet [3]
+85.08
+77.02
+81.87
+94.08 63.16 87.23
+55.86
+75.62
+77.49
+31.69
+96.07M
+Swin-UNet [2]
+90.66
+79.61
+83.28
+94.29 66.53 85.47
+56.58
+76.60
+79.13
+21.55
+27.17M
+MISSFormer [8]
+91.92
+82.00
+85.21
+94.41 68.65 86.99
+65.67
+80.81
+81.96
+18.20
+42.46M
+Cascaded MERIT [14]
+92.01
+84.85
+87.79
+95.26 74.40 87.71
+71.81
+85.38
+84.90
+13.22
+147.86M
+UNETR [7]
+85.00
+84.52
+85.60
+94.57 56.30 89.80
+60.47
+70.46
+78.35
+18.59
+92.58M
+CoTr [19]
+94.93
+86.80
+87.67
+96.37 62.90 92.43
+78.84
+80.46
+85.05
+9.04
+46.51M
+nnU-Net [10]
+91.16
+86.21
+86.92
+96.49 69.77 91.78
+83.23
+85.92
+86.44
+10.91
+19.07M
+nnFormer [24]
+90.51
+86.25
+86.57
+96.84 70.17 92.04
+83.35
+86.83
+86.57
+10.63
+149.12M
+MixFormer [11]
+89.98
+83.19
+86.22
+95.23 71.53 87.36
+66.82
+80.77
+82.64
+12.67
+123.35M
+UNETR++ [18]
+95.77
+87.18
+87.54
+96.42 71.25 92.52
+81.10
+86.01
+87.22
+7.53
+42.96M
+Swin-UMamba [12]
+89.95
+81.60
+83.66
+95.23 70.77 86.32
+69.36
+81.14
+82.26
+19.51
+28.52M
+SEMix3D (ours)
+95.79
+87.33
+88.81
+96.66 72.53 92.60
+83.27
+86.13
+87.89
+7.54
+50.98M
+Figure 2: Qualitative Synapse examples. Highlighted regions illustrate representative differences in boundary recovery and
+small-structure segmentation.
+FLOPs, memory, and runtime rather than having the fewest
+parameters.
+Table 5 reports FLOPs separately for the ACDC 16×160×
+160 crop. In that local comparison, SEMix3D records 26.98G
+FLOPs and 50.98M parameters, versus 43.76G and 69.19M
+for the EPA-replacement variant. These are 38.3% and 26.3%
+reductions, respectively, while the mean Dice is 92.94% versus
+92.57%. Because the profiling crops differ, absolute FLOPs
+are compared within, not across, the two tables.
+4.5
+Controlled SEMix–EPA Replacement and
+Component Ablations
+Table 5 compares the architecture choices on the same ACDC
+split and training protocol. The full SEMix3D model achieves
+92.94% mean Dice with 50.98M parameters and 26.98G
+FLOPs. Replacing SEMix with EPA reduces the mean to
+92.57% while increasing the model to 69.19M parameters
+and 43.76G FLOPs. Thus, the full model improves Dice by
+0.37 percentage points and uses 26.3% fewer parameters and
+38.3% fewer FLOPs than the EPA variant. The local UN-
+ETR++ baseline scores 92.83% with 68.80M parameters and
+43.71G FLOPs. Since EPA itself scales linearly in spatial
+sequence length for fixed projection dimensions, this ablation
+compares the two operators within the same network rather
+than claiming a different asymptotic scaling order.
+The component variants show smaller, but informative,
+differences. Direct skip fusion reaches 92.87% mean Dice with
+49.12M parameters and 26.93G FLOPs. The full disagreement-
+gated model improves the mean by 0.07 points, although the
+direct-skip variant has higher Myo (90.84%) and LV (96.23%)
+Dice. Without LGAAD, mean Dice falls from 92.94% to
+92.30%; the table lists 50.12M parameters and 26.96G FLOPs
+for that variant, compared with 50.98M and 26.98G for the
+full model. Replacing the 1, 3, 5 kernel configuration with
+1, 1, 1 or 1, 3, 3 gives mean Dice of 92.84% and 92.85%, re-
+spectively. The SimAM-CBAM variant reaches 92.67%, while
+6
+
+
+SEMix3D: Statistical-Energy Multiscale Mixing
+Figure 3: Activation-map analysis. From top to bottom: direct skip, EPA replacement, channel/spatial modulation only, and full
+SEMix3D. All rows show the same case. The maps compare spatial response patterns qualitatively.
+Table 3: ACDC segmentation (Dice, %). Best listed values
+are bold. †Mean recomputed from the displayed class scores.
+Published secondary reference scores and local results may
+use different evaluation protocols.
+Method
+RV
+Myo
+LV
+Avg
+TransUNet [3]
+88.86
+84.54
+95.73
+89.71
+Swin-UNet [2]
+88.55
+85.62
+95.83
+90.00
+UNETR [7]
+85.29
+86.52
+94.02
+88.61
+CoTr [19]
+89.13
+88.64
+95.16
+90.98†
+nnU-Net [10]
+90.96
+90.34
+95.92
+92.41
+nnFormer [24]
+90.94
+89.58
+95.65
+92.06
+MedNeXt-M-K5 [17]
+88.79
+89.14
+95.06
+91.00
+EMCAD [15]
+90.65
+89.68
+96.02
+92.12
+UNETR++ [18]
+91.89
+90.61
+96.00
+92.83
+MixFormer [11]
+89.02
+88.46
+95.55
+91.01
+Swin-UMamba [12]
+89.80
+88.37
+87.65
+88.61
+Parallel MERIT [14]
+90.87
+90.00
+96.08
+92.32
+SEMix3D (ours)
+91.92
+90.73
+96.15
+92.94
+Table 4: Computational analysis on the Synapse dataset. All
+models use a 128×128×64 3D input crop, consistent with the
+Synapse input configuration used in UNETR++. FLOPs and
+latency are reported per input crop, while memory denotes
+peak GPU memory during a single-model inference pass.
+Model
+Params (M)
+FLOPs (G)
+Mem. (GB)
+Time (ms)
+nnU-Net
+16.8
+205.6
+2.4
+80.5
+UNETR
+92.25
+86.02
+2.2
+74.2
+Swin-UNETR
+62.8
+384.2
+12.2
+176.2
+nnFormer
+150.2
+213.4
+8.4
+128.2
+CoTr
+41.86
+377.48
+6.2
+158.4
+SEMix3D
+50.98
+46.31
+1.68
+52.9
+encoder-only and encoder–decoder statistical-attention vari-
+ants obtain 92.61% and 92.68%. The full configuration has
+the highest mean Dice among the local variants shown.
+Table 5: ACDC ablation under a shared local training protocol
+based on UNETR++. Rows describe SEMix3D variants except
+for the UNETR++ baseline. FLOPs are reported for 16×
+160×160 crops.
+Variant
+Params
+(M)
+FLOPs
+(G)
+RV
+Myo
+LV
+Avg
+UNETR++ (local baseline)
+68.80
+43.71
+91.89
+90.61
+96.00
+92.83
+SEMix3D with EPA
+69.19
+43.76
+91.28
+90.50
+95.92
+92.57
+Encoder-only statistical attention
+37.63
+25.84
+91.11
+90.74
+95.98
+92.61
+Encoder–decoder statistical attention
+41.35
+25.89
+91.56
+90.51
+95.97
+92.68
+SEMix3D with SimAM-CBAM
+45.51
+25.08
+91.54
+90.51
+95.97
+92.67
+SEMix3D with direct skip
+49.12
+26.93
+91.55
+90.84
+96.23
+92.87
+SEMix3D w/o LGAAD
+50.12
+26.96
+90.45
+90.50
+95.97
+92.30
+SEMix3D, k = 1, 1, 1
+49.03
+26.56
+91.81
+90.64
+96.08
+92.84
+SEMix3D, k = 1, 3, 3
+49.10
+26.77
+91.90
+90.53
+96.12
+92.85
+SEMix3D (full)
+50.98
+26.98
+91.92
+90.73
+96.15
+92.94
+(a) 1×1
+Attention
+Overlay
+(b) 1×1 + 3×3
+Attention
+Overlay
+(c) 1×1 + 3×3 + 5×5 (full)
+Attention
+Overlay
+Example 1
+Example 2
+Example 3
+Figure 4: Kernel-scale activation analysis. Activation maps and
+MRI overlays for three examples. Columns show one, two, and
+three distinct in-plane kernel sizes; the full 1×1 3×3 5×5
+configuration is shown at right.
+4.6
+Activation-Map Analysis
+Figure 3 shows activation maps from one example for the
+direct-skip, EPA-replacement, channel/spatial-modulation-
+only, and full SEMix3D configurations. The maps illustrate
+differences in spatial responses; the corresponding quantita-
+tive results are reported in Table 5.
+Figure 4 presents activation maps and MRI overlays for
+one-, two-, and three-scale spatial mixing. The rightmost
+7
+
+
+Nand Kumar Yadav, Debesh Jha, and William C. W. Chen
+configuration uses the full 1×1 3×3 5×5 kernel set. In the
+matched ACDC results of Table 5, the 1, 3, 5 model reaches
+92.94% mean Dice, compared with 92.84% for 1, 1, 1 and
+92.85% for 1, 3, 3.
+5
+Discussion
+The results show a useful distinction between parameter
+count and computational cost. SEMix3D is not the smallest
+model in the Synapse profiling table, but it has the low-
+est measured FLOPs, peak inference memory, and latency
+among the listed networks. Its mixer weights activations
+using statistics and combines them with depthwise filters,
+while the rest of the architecture supplies 3D refinement and
+multiresolution context.
+On Synapse, SEMix3D has the highest mean Dice among
+the methods in Table 2. The HD95 difference from UN-
+ETR++ is small: 7.54 versus 7.53. On ACDC, the full model
+has the highest mean Dice in the cross-system table, but
+those published model scores and our local results are not
+necessarily based on the same splits. The matched EPA re-
+placement therefore provides the more direct comparison
+of the context operator: 92.94% versus 92.57% Dice, with
+50.98M versus 69.19M parameters and 26.98G versus 43.76G
+FLOPs. This difference is observed between two linear-scaling
+context mechanisms implemented within the same network.
+The other local variants help separate the roles of skip
+fusion, bottleneck refinement, and kernel choice. The direct-
+skip model achieves 92.87% mean Dice, just 0.07 points
+below the full configuration, with 1.86M fewer parameters
+and 0.05G fewer FLOPs. Removing LGAAD lowers mean
+Dice to 92.30%, while reducing the reported parameter count
+by 0.86M and FLOPs by 0.02G. Using three distinct kernel
+sizes yields 92.94%, compared with 92.84% and 92.85% for
+the other kernel arrangements. These are the outcomes of
+individual fold-0 ablation runs, not estimates of variability
+across multiple seeds.
+Finally, SEMix’s depthwise filters mix features within indi-
+vidual planes. Through-plane information enters through the
+local 3D residual refinement and the surrounding volumetric
+hierarchy. The experiments presented here cover Synapse and
+ACDC, with single-fold controlled ablations and descriptive
+cross-system comparisons.
+6
+Conclusion
+We presented SEMix3D, a volumetric segmentation network
+that separates feature weighting from spatial mixing. SEMix
+uses activation statistics to emphasize responses and depth-
+wise 1×1, 3×3, and 5×5 in-plane filters to combine information
+at different scales. Local 3D refinement and the network hier-
+archy provide through-plane context, DisagreeFiLMGate3D
+adjusts skip features using encoder–decoder differences, and
+LGAAD refines the bottleneck. The full model achieves
+87.89% mean Dice on Synapse and 92.94% on ACDC. In
+the controlled ACDC replacement, SEMix3D improves mean
+Dice by 0.37 points over EPA while using 26.3% fewer pa-
+rameters and 38.3% fewer FLOPs. The whole-model Synapse
+profile also records 46.31G FLOPs, 1.68 GB peak memory,
+and 52.9 ms latency. Together, these measurements describe
+the accuracy and computational behavior of statistical-energy
+mixing within the evaluated 3D encoder–decoder.
+Acknowledgments
+N. K. Yadav and W. C. Chen was supported in part by the
+National Science Foundation (Grant No. 2346643), the U.S.
+Department of Defense through its Defense Established Pro-
+gram to Stimulate Competitive Research (DEPSCoR; Award
+No. FA9550-23-1-0495), the U.S. Department of Education
+(Grant No. P116Z240151), the University of South Dakota,
+the South Dakota Board of Regents Governor’s Research
+Fund, and the U.S. National Institutes of Health (Grant
+No. 1R01EB038224). D. Jha was supported by the South
+Dakota Biomedical Computation Collaborative (SDBCC) at
+the University of South Dakota. The opinions, interpreta-
+tions, conclusions, and recommendations expressed in this
+work are those of the authors and do not necessarily reflect
+the views of the funding agencies.
+References
+[1] Olivier Bernard, Alain Lalande, Clement Zotti, Frederick Cerve-
+nansky, Xin Yang, Pheng-Ann Heng, Irem Cetin, Karim Lekadir,
+Oscar Camara, Miguel Angel Gonzalez Ballester, et al. 2018. Deep
+learning techniques for automatic MRI cardiac multi-structures
+segmentation and diagnosis: is the problem solved? IEEE trans-
+actions on medical imaging 37, 11 (2018), 2514–2525.
+[2] Hu
+Cao,
+Yueyue
+Wang,
+Joy
+Chen,
+Dongsheng
+Jiang,
+Xi-
+aopeng Zhang, Qi Tian, and Manning Wang. 2021. Swin-Unet:
+Unet-like Pure Transformer for Medical Image Segmentation.
+arXiv:2105.05537.
+https://arxiv.org/abs/2105.05537
+[3] Jieneng Chen, Yongyi Lu, Qihang Yu, Xuan Luo, Ehsan Adeli,
+Yan Wang, Le Lu, Alan Yuille, and Yuyin Zhou. 2021. TransUNet:
+Transformers Make Strong Encoders for Medical Image Segmen-
+tation. arXiv:2102.04306.
+https://arxiv.org/abs/2102.04306
+[4] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov, Dirk
+Weissenborn, Xiaohua Zhai, Thomas Unterthiner, Mostafa De-
+hghani, Matthias Minderer, Georg Heigold, Sylvain Gelly, et al.
+2020. An Image is Worth 16x16 Words: Transformers for Image
+Recognition at Scale. arXiv:2010.11929.
+https://arxiv.org/abs/
+2010.11929
+[5] Albert Gu and Tri Dao. 2023. Mamba: Linear-Time Sequence
+Modeling with Selective State Spaces. arXiv:2312.00752.
+https:
+//arxiv.org/abs/2312.00752
+[6] Ali Hatamizadeh, Vishwesh Nath, Yucheng Tang, Dong Yang,
+Holger R Roth, and Daguang Xu. 2021. Swin UNETR: Swin
+transformers for semantic segmentation of brain tumors in MRI
+images. In International MICCAI brainlesion workshop. 272–
+284.
+[7] Ali Hatamizadeh, Yucheng Tang, Vishwesh Nath, Dong Yang, An-
+driy Myronenko, Bennett Landman, Holger R Roth, and Daguang
+Xu. 2022. UNETR: Transformers for 3D medical image segmen-
+tation. In Proceedings of the IEEE/CVF winter conference on
+applications of computer vision. 574–584.
+[8] Xiaohong Huang, Zhifang Deng, Dandan Li, Xueguang Yuan,
+and Ying Fu. 2023. MISSFormer: An effective transformer for
+2D medical image segmentation. IEEE transactions on medical
+imaging 42, 5 (2023), 1484–1494.
+[9] J Iglesias, M Styner, T Langerak, B Landman, Z Xu, and A
+Klein. 2015. MICCAI multi-atlas labeling beyond the cranial
+vault–workshop and challenge. In Proc. MICCAI Multi-Atlas
+Labeling Beyond Cranial Vault–Workshop Challenge.
+[10] Fabian Isensee, Paul F Jaeger, Simon AA Kohl, Jens Petersen, and
+Klaus H Maier-Hein. 2021. nnU-Net: A Self-Configuring Method
+for Deep Learning-Based Biomedical Image Segmentation. Nature
+Methods 18, 2 (2021), 203–211.
+8
+
+
+SEMix3D: Statistical-Energy Multiscale Mixing
+[11] Jun Liu, Kunqi Li, Chun Huang, Hua Dong, Yusheng Song, and
+Rihui Li. 2025. MixFormer: A Mixed CNN–Transformer Back-
+bone for Medical Image Segmentation. IEEE Transactions on
+Instrumentation and Measurement 74 (2025), 1–20.
+[12] Jiarun Liu, Hao Yang, Hong-Yu Zhou, Yan Xi, Lequan Yu, Cheng
+Li, Yong Liang, Guangming Shi, Yizhou Yu, Shaoting Zhang,
+Hairong Zheng, and Shanshan Wang. 2024.
+Swin-UMamba:
+Mamba-based UNet with ImageNet-based pretraining. In Inter-
+national conference on medical image computing and computer-
+assisted intervention, Vol. 15009. Springer Nature Switzerland,
+615–625.
+[13] Jun Ma, Feifei Li, and Bo Wang. 2024.
+U-Mamba: Enhanc-
+ing long-range dependency for biomedical image segmentation.
+arXiv:2401.04722.
+https://arxiv.org/abs/2401.04722
+[14] Md Mostafijur Rahman and Radu Marculescu. 2024.
+Multi-
+scale Hierarchical Vision Transformer with Cascaded Attention
+Decoding for Medical Image Segmentation. In Proceedings of the
+Medical Imaging with Deep Learning (Proceedings of Machine
+Learning Research, Vol. 227). PMLR, 1526–1544.
+[15] Md Mostafijur Rahman, Mustafa Munir, and Radu Marculescu.
+2024. EMCAD: Efficient multi-scale convolutional attention de-
+coding for medical image segmentation. In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recog-
+nition. 11769–11779.
+[16] Olaf Ronneberger, Philipp Fischer, and Thomas Brox. 2015. U-
+Net: Convolutional Networks for Biomedical Image Segmentation.
+In Medical Image Computing and Computer-Assisted Interven-
+tion – MICCAI 2015. 234–241.
+[17] Saikat Roy, Gregor Koehler, Constantin Ulrich, Michael Baum-
+gartner, Jens Petersen, Fabian Isensee, Paul F. Jäger, and Klaus H.
+Maier-Hein. 2023. MedNeXt: Transformer-Driven Scaling of Con-
+vNets for Medical Image Segmentation. In Medical Image Com-
+puting and Computer Assisted Intervention – MICCAI 2023
+(Lecture Notes in Computer Science, Vol. 14223). 405–415.
+[18] Abdelrahman M. Shaker, Muhammad Maaz, Hanoona Rasheed,
+Salman Khan, Ming-Hsuan Yang, and Fahad Shahbaz Khan. 2024.
+UNETR++: Delving into Efficient and Accurate 3D Medical
+Image Segmentation. IEEE Transactions on Medical Imaging
+43, 9 (2024), 3377–3390.
+[19] Yutong Xie, Jianpeng Zhang, Chunhua Shen, and Yong Xia. 2021.
+CoTr: Efficiently Bridging CNN and Transformer for 3D Medical
+Image Segmentation. arXiv:2103.03024.
+https://arxiv.org/abs/
+2103.03024
+[20] Nand Kumar Yadav, Rodrigue Rizk, William CW Chen, and
+KC Santosh. 2025. MLRU++: Multiscale lightweight residual
+UNETR++ with attention for efficient 3D medical image segmen-
+tation. arXiv:2507.16122.
+https://arxiv.org/abs/2507.16122
+[21] Nand Kumar Yadav, Rodrigue Rizk, William CW Chen, and KC
+Santosh. 2026. Capsule-Expert Routing UNet: A Hybrid 2.5 D
+Convolution–Attention Architecture with Mixture of Experts for
+3D Medical Segmentation. BioMedInformatics 6, 5 (2026), 77.
+[22] Nand K. Yadav, Rodrigue Rizk, William C. W. Chen, and KC San-
+tosh. 2026. DynaFormer: A Dynamic Dual-Attention Transformer
+with Linear-Complexity Fusion for Medical Image Segmentation.
+In 2026 IEEE Conference on Artificial Intelligence (CAI). 1518–
+1523.
+[23] Lingxiao Yang, Ru-Yuan Zhang, Lida Li, and Xiaohua Xie. 2021.
+SimAM: A Simple, Parameter-Free Attention Module for Convo-
+lutional Neural Networks. In Proceedings of the 38th Interna-
+tional Conference on Machine Learning (Proceedings of Machine
+Learning Research, Vol. 139). 11863–11874.
+[24] Hong-Yu Zhou, Jiansen Guo, Yinghao Zhang, Xiaoguang Han,
+Lequan Yu, Liansheng Wang, and Yizhou Yu. 2023. nnFormer:
+volumetric medical image segmentation via a 3D transformer.
+IEEE transactions on image processing 32 (2023), 4036–4045.
+[25] Lianghui Zhu, Bencheng Liao, Qian Zhang, Xinlong Wang, Wenyu
+Liu, and Xinggang Wang. 2024. Vision Mamba: Efficient Visual
+Representation Learning with Bidirectional State Space Model.
+arXiv:2401.09417.
+https://arxiv.org/abs/2401.09417
+9

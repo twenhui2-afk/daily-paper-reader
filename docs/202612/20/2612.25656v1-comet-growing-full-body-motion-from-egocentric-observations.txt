@@ -1,0 +1,3368 @@
+Comet: Growing Full-Body Motion from Egocentric Observations
+Chaitanya Patel1,2
+Mathis Petrovich1
+Davis Rempe1
+Yufei Ye1
+Kevin Xie1
+Ehsan Adeli2
+Umar Iqbal1
+Jiefeng Li1
+1NVIDIA
+2Stanford University
+https://research.nvidia.com/labs/dair/comet/
+Egocentric observations
+Reconstructed full-body motion
+Reprojected into the video
+1
+1
+2
+2
+3
+3
+4
+4
+5
+5
+6
+6
+1
+2
+3
+4
+5
+6
+camera frustum
+3D wrists
+rays through 2D body keypoints
+Figure 1. Comet is a motion diffusion model that reconstructs the full-body motion of the wearer from egocentric observations. Beyond
+the camera trajectory and 3D hand poses, it exploits the body joints that are only partially and intermittently visible. Since accurately
+estimating the 3D positions of all body joints is challenging, Comet adopts a ray-depth representation in which a detected 2D keypoint
+constrains the viewing direction of its joint through imputation. The unobserved depth is completed by the learned motion prior. To handle
+noisy and unreliable detections, Comet assigns an independent diffusion noise level to each observation component.
+Abstract
+Recovering full-body motion from head-mounted sensors is
+severely underconstrained: the camera trajectory is avail-
+able, but the wearer’s hands and body are observed only
+intermittently. Image-based detections introduce additional
+uncertainty, as errors like jitter can propagate into the re-
+constructed motion. We present Comet1, a motion diffusion
+model that formulates egocentric full-body reconstruction
+as generative motion inpainting. Our camera-rooted mo-
+tion representation includes joint ray–depth features, allow-
+ing heterogeneous observations to directly overwrite sub-
+sets of the motion features during generation. The camera
+trajectory specifies root motion, 3D wrist observations pro-
+vide both ray and depth, and 2D body keypoints constrain
+joint rays while leaving depth unknown. Comet learns to
+complete the remaining motion through masked condition-
+ing, accommodating varying combinations of sparse and
+1A comet is a Linckia sea star regrowing its body from one arm.
+intermittent observations. To handle unreliable detections,
+we introduce noise-aware conditioning that pairs each ob-
+servation with a diffusion noise level reflecting its expected
+error.
+This allows Comet to follow clean observations
+closely while refining noisy ones through the learned mo-
+tion prior.
+Comet outperforms prior methods in motion
+accuracy and quality, both on motion-capture benchmarks
+with simulated clean observations and on real-world bench-
+marks with noisy detections.
+We demonstrate its use in
+augmenting egocentric videos with full-body motion anno-
+tations for both human and humanoid robot skeletons.
+1. Introduction
+Estimating a person’s full-body motion from a worn head-
+mounted device, such as an AR/VR headset or smart
+glasses, enables various applications in avatar animation,
+motion-based gaming, health monitoring, and assistive
+technologies. It also offers a scalable way to collect hu-
+1
+arXiv:2612.25656v1  [cs.CV]  16 Dec 2026
+
+
+man motion data for humanoid robots. These devices al-
+ready provide useful signals for reconstruction: on-device
+SLAM estimates the metric trajectory of the camera, and
+hand trackers recover hand motion when the hands are in
+view. However, most of the body is rarely observed. The
+hands are visible mainly during manipulation, while the
+torso and legs appear only occasionally.
+Reconstructing
+full-body motion is therefore heavily underconstrained by
+egocentric observations, requiring a learned motion prior to
+resolve the ambiguity [15, 31, 71].
+The central challenge is to balance observation fidelity
+with motion plausibility. When a body part is reliably ob-
+served, its reconstruction should agree with the available ev-
+idence. When it is unobserved, the model must infer plausi-
+ble motion consistent with the rest of the body. Image-based
+observations introduce an additional challenge: detections
+may contain jitter, drift, or failures, and conditioning on
+these imperfect estimates can degrade the reconstruction.
+An effective method must therefore accommodate observa-
+tions that vary in both availability and reliability.
+Existing approaches address only parts of this problem.
+Sparse-tracking methods [11, 19, 32, 33] reconstruct full-
+body motion from headset and hand-controller poses, while
+egocentric methods [15, 31, 71] combine the headset tra-
+jectory with hand poses estimated from egocentric video.
+These approaches rely on a learned prior to infer the remain-
+ing body motion, leaving other visible body parts without
+explicit constraints. Methods that incorporate holistic im-
+age features [25, 28, 46, 64] capture additional visual con-
+text, but require large-scale paired video–motion data and
+do not explicitly enforce agreement with visible body loca-
+tions. Approaches using dedicated downward-facing cam-
+eras [1, 17, 18, 58, 62, 63, 68] estimate pose directly from
+images, but their dependence on a particular imaging setup
+limits transfer across camera rigs, viewpoints, and lens dis-
+tortions [18]. Furthermore, errors in estimated observations
+can propagate into the generated motion, affecting both the
+observed joints and the inferred body motion.
+To address these limitations, we present Comet, a motion
+diffusion model that formulates egocentric full-body recon-
+struction as generative inpainting. Our key idea is a motion
+representation that enables both 2D and 3D egocentric ob-
+servations to cleanly condition generation through imputa-
+tion. In this representation, the skeleton root is placed at the
+egocentric camera and joints are represented as ray-depth
+features: a unit ray from the camera center to each joint and
+a metric depth along that ray. This provides a common geo-
+metric interface for heterogeneous observations. The head-
+set trajectory specifies root motion, a 3D hand observation
+specifies both ray and depth, and a 2D body keypoint detec-
+tion specifies a ray while leaving depth unobserved. Thus,
+partial observations become known components of the mo-
+tion representation, and reconstruction becomes the task of
+completing its missing components.
+This formulation separates motion generation from im-
+age appearance and camera-specific projection. Comet re-
+ceives geometric observations rather than image features,
+allowing detections from different calibrated cameras to be
+expressed in the same representation. It incorporates obser-
+vations from 2D detectors and 3D hand trackers without re-
+quiring a separately learned 2D-to-3D lifting model. Rather
+than predicting only local motion relative to the headset tra-
+jectory [15, 71] or supplying observations as auxiliary con-
+ditioning inputs [37, 46], Comet directly incorporates the
+observed quantities into the motion being reconstructed.
+To learn this completion task, we follow [51] and adopt
+a masked conditioning scheme that writes observed compo-
+nents into the noisy motion at every denoising step. Trained
+with randomly sampled observation masks, Comet handles
+any combination of 2D and 3D observations. To accom-
+modate unreliable detections, we extend this scheme with
+noise-aware conditioning, which assigns each observed
+component an independent diffusion noise level. Clean ob-
+servations receive level zero and are enforced, while each
+detection receives a level reflecting its expected error and is
+refined through the learned motion prior.
+We evaluate Comet on both clean observations simulated
+from motion capture, along with real-world benchmarks
+with detected observations. Trained on the same data as
+prior egocentric methods, Comet follows clean observations
+exactly, reduces MPJPE by 18% on Bones Seed [9] and
+45% on AMASS [45], and roughly halves foot skate. Com-
+pared to prior work on real-world video (Ego-Exo4D [22]
+and OmniEgoDB [15]), Comet suppresses most of the jitter
+in detected wrist joints thanks to noise-aware conditioning,
+making it more accurate while maintaining motion quality.
+In summary, our contributions are as follows: (1) We
+introduce an egocentric motion representation containing
+joint ray-depth features that express 2D and 3D observa-
+tions as subsets of a shared representation, formulating full-
+body reconstruction as generative inpainting. (2) We de-
+velop Comet, a motion diffusion model with masked, noise-
+aware conditioning that accommodates varying observa-
+tion availability and reliability, enforcing clean observations
+while refining noisy ones. (3) We show that Comet outper-
+forms prior egocentric methods in both accuracy and motion
+quality without passing detection jitter into the motion, and
+2D body keypoints further improve its accuracy and agree-
+ment with the egocentric video.
+2. Related Work
+Egocentric full-body motion estimation.
+Full-body mo-
+tion estimation from head-mounted devices relies on vi-
+sual observations, tracked head and hand poses, or a com-
+bination of the two. Methods using body-facing cameras
+typically regress pose from images using models trained
+2
+
+
+on paired data for a specific camera configuration [1, 10,
+17, 58, 62, 68, 70], sometimes with additional rear cam-
+eras [2]. Several recent methods incorporate motion priors
+learned from motion capture datasets to guide reconstruc-
+tion [18, 61, 63]. REWIND [36] additionally conditions
+motion diffusion prior on stereo 2D keypoints and cam-
+era poses. Three-point tracking methods reconstruct full-
+body motion from headset and hand poses [11, 19, 32],
+with extensions that accommodate intermittent hand ob-
+servations [3, 6, 14, 33].
+For forward-facing cameras,
+EgoEgo [37] and EgoMo3R [47] generate motion from the
+estimated head trajectory, allowing their motion priors to
+be trained on motion capture alone. EgoAllo [71] incorpo-
+rates hand observations through test-time guidance, while
+OmniEgoCap [15] uses wrist poses as a learned, visibility-
+aware condition with optional guidance.
+HMD2 [25],
+EgoLM [28], and UniEgoMotion [46] additionally condi-
+tion on per-frame image features and require paired egocen-
+tric video and motion for training. EgoForce [31] combines
+imputed head and visible-wrist poses with cross-attention to
+image features. Complementary approaches, such as Diffu-
+sionPoser [60] and OmniPoser [40], use body-worn sensors
+to obtain 3D information about the body. Our approach,
+Comet, instead operates on geometric observations through
+a camera-rooted ray-depth representation, accommodating
+different camera configurations and mixtures of 2D and 3D
+conditions.
+Motion representations.
+The motion representation de-
+termines how these observations can constrain the recon-
+structed body. Motion generation models commonly adopt
+the pelvis-rooted HumanML3D representation [23, 54, 56,
+67], which combines velocity-based root motion with root-
+relative joint features. To support spatial control, GMD [34]
+and CondMDI [16] use an absolute root, and Kimodo [51]
+additionally includes global joint rotations. Many egocen-
+tric methods predict joint rotations and recover the body po-
+sition from the head [6, 11, 15, 19, 25, 32, 33, 71]. UniEgo-
+Motion [46] and EgoMo3R [47] use a head-centric repre-
+sentation, while EgoForce [31] defines motion relative to a
+device reference point. Comet also roots the skeleton at a
+virtual camera joint, but it additionally represents each joint
+by its ray direction and depth from this root. A 3D ob-
+servation specifies both components, while a 2D detection
+constrains only the ray, allowing either observation type to
+be incorporated directly through imputation.
+Controllable motion generation.
+For controllability,
+MDM [56] overwrites known components at test time; sub-
+sequent methods introduce guidance [34], project predic-
+tions onto linear constraints [66], or optimize the diffusion
+noise [35, 75]. Other approaches learn to use constraints
+during training. PriorMDM [54] fine-tunes a model for each
+control task, while OmniControl [67] combines a trained
+control branch with guidance. CondMDI [16] trains a sin-
+gle denoiser with randomly masked observations imputed
+into its input and concatenates the masks to identify ob-
+served components. Kimodo [51] scales this approach with
+a two-stage denoiser. ARDY [76] applies imputation to the
+explicit root of an autoregressive diffusion model with a la-
+tent body representation, while supplying body constraints
+and their masks as additional inputs. Among masked to-
+ken models, MMM [49] and MoMask [24] preserve the to-
+kens of known frames during both training and inference.
+MaskControl [50] adds joint-level control through a trained
+branch and sampling-time logit optimization. RoHM [74]
+and GENMO [39] similarly formulate motion estimation
+from video as conditional generation. Comet follows the
+training-time imputation scheme of CondMDI and Kimodo,
+using its ray-depth representation to express both 2D and
+3D observations as known motion components.
+Conditioning on noisy observations.
+Directly enforcing
+observations becomes problematic when detections are un-
+reliable.
+RoHM [74] and OmniEgoCap [15] train with
+synthetically perturbed observations but do not provide the
+perturbation levels to the model.
+DSPoser [14] samples
+hand conditions according to predicted uncertainty, while
+REWIND [36] concatenates keypoint confidences to the de-
+noiser input, tying the learned conditioning to the detector’s
+confidence estimates.
+SceneMI [30] and EgoForce [31]
+impute noisy observations above a fixed diffusion-timestep
+threshold and stop enforcing them below it, using the same
+threshold for all observations. EgoWholeMocap [63] and
+COIN [38] instead account for uncertainty or confidence
+through timestep-dependent weighting at inference.
+Diffusion Forcing [12] assigns independent noise lev-
+els to tokens, allowing unreliable observations to be rep-
+resented with nonzero noise. EgoForce adopts this formu-
+lation with a shared level for all features within a frame,
+without specifying the reliability of individual observations.
+StableHand [72] uses a learned quality signal for each
+hand’s wrist and fingers to condition both a per-channel
+noise schedule and the denoiser. Comet provides the de-
+noiser with an independent noise level for each observed
+feature of each joint in each frame during training. At infer-
+ence, observation errors are mapped to diffusion noise lev-
+els using a simple linear mapping. This calibration allows
+Comet to adapt to different detectors using a small held-out
+dataset.
+3. Comet
+We first formalize the task (Sec. 3.1) and introduce the pro-
+posed egocentric motion representation in which every ego-
+centric observation corresponds to a subset of the motion
+features (Secs. 3.2 and 3.3). We then present a diffusion
+3
+
+
+Input video
+i−1
+i
+i+1
+Observations
+Camera
+3D hands
+2D keypoints
+Observations in 3D
+r,h,o0
+pl,ul,dl
+pr,ur,dr
+ult
+urt
+Motion features
+r
+h
+o0
+pl
+pr
+ul
+dl
+ur
+dr
+ult
+dlt
+urt
+drt
+i−1
+i
+i+1
+Denoiser input
+Xτ
+i
+Mc
+i Mn
+i
+τi
+Denoiser
+Output
+Camera
+3D hands (clean)
+2D keypoints (noisy)
+Unobserved
+Mask
+0
+1
+Noise level
+0
+τ
+t
+Figure 2. Comet overview. Comet casts egocentric full-body reconstruction as generative motion inpainting. From each frame i of the
+egocentric video, off-the-shelf estimators provide the camera pose, 3D hand poses, and 2D keypoints of visible body joints. A 2D keypoint
+gives only a ray direction from the camera, here a dashed arrow to each toe. The observed features (colored) are written into the noisy
+motion Xτ
+i , and Comet generates the remaining ones (gray). To account for noisy detections, the denoiser also receives the clean and
+noisy masks M c
+i and M n
+i , and the per-feature noise levels τi. It then predicts the full-body motion (right).
+model that conditions on these observations by imputation
+(Sec. 3.4), and extend it to noisy observations (Sec. 3.5).
+3.1. Problem Formulation
+Given an egocentric video I1:N
+∈RN×H×W ×3 of N
+frames captured by a head-mounted device, we aim to re-
+cover the full-body motion of its wearer in a metric, gravity-
+aligned world frame. We assume that the camera intrin-
+sics and trajectory are known; the trajectory is typically
+provided by the device [20] or can be obtained with off-
+the-shelf SLAM [29]. Wrist poses are obtained from hand
+controllers or from an off-the-shelf hand motion estima-
+tor [41, 48], and 2D keypoints of the visible body joints,
+obtained from a 2D keypoint detector [69]. Note that wrist
+poses and 2D keypoints are optional and typically available
+only on a subset of frames when corresponding body parts
+are visible. From these inputs, Comet estimates the full-
+body 3D motion, i.e., the global root trajectory, the local
+joint rotations, and the body shape β.
+3.2. Egocentric Motion Representation
+We design a motion representation such that each egocentric
+observation specifies a subset of its entries, so all observa-
+tions can be handled by the same conditioning mechanism.
+Camera-rooted skeleton.
+Common motion representa-
+tions root the kinematic skeleton at the pelvis and express
+the remaining features relative to it. In egocentric video,
+however, the pelvis is rarely observed, whereas the camera
+pose is known in every frame. We therefore root the skele-
+ton at the camera. Since the head-mounted camera moves
+rigidly with the body, we add a virtual camera joint that
+is rigidly attached to its nearest joint, namely the head for
+SMPL [42], and the eye for SOMA [53]. This camera joint
+serves as the root and is indexed by j = 0, and J denotes
+the number of joints of the extended skeleton. We trans-
+late each sequence horizontally such that the root of the first
+frame lies at the origin, and keep heights unchanged.
+Motion features.
+A motion sequence is represented as
+X ∈RN×D, where the features of frame i are
+xi =
+(︁
+ri, hi, pi, ui, di, oi, vi, ci [, β]
+)︁
+.
+(1)
+We omit the frame index i when it is clear from context:
+• r ∈R3 is the world position of the root, and h =
+(sin ψ, cos ψ) ∈R2 is its heading, where ψ is the yaw
+angle of the root about the gravity axis.
+• p ∈R(J−1)×3 denotes the positions of the non-root
+joints, where the horizontal components are expressed
+relative to the root while the height is kept absolute to
+facilitate ground contact.
+• u ∈R(J−1)×3 and d ∈RJ−1 are the ray directions and
+depths of the non-root joints, i.e., uj is the unit vector
+from the root towards joint j and dj is their distance, such
+that r + djuj is the world position of joint j.
+• o ∈RJ×6 are the global rotations of all joints [77].
+• v ∈RJ×3 are the joint velocities computed from p.
+• c ∈{0, 1}4 are binary contact labels for ankles and toes.
+• β is the optional body shape, which we repeat in every
+frame for simplicity.
+The ray-depth features separate the viewing direction of a
+joint from its distance to the camera. Thus, a 2D observation
+4
+
+
+constrains the ray of a joint without requiring its depth.
+3.3. Observations as Motion Features
+Egocentric observations are also expressed in the represen-
+tation above. The observations are collected in a matrix
+Y ∈RN×D, together with a binary mask M ∈{0, 1}N×D
+that is 1 for observed entries and 0 otherwise. Unobserved
+entries of Y are set to zero. After the canonicalization, the
+camera pose of frame i gives the root position ri, the head-
+ing hi, and the global rotation of the root oi,0. For each ob-
+served wrist joint w, the wrist pose gives its position pi,w,
+rotation oi,w, ray direction ui,w and depth di,w. Since the
+camera coincides with the root, a 2D keypoint ki,j ∈R2 of
+joint j directly gives its ray direction ui,j = Ri π−1(ki,j),
+where π−1(·) unprojects a pixel to a unit ray in the camera
+frame using the camera intrinsics, and Ri is the camera ori-
+entation in the canonicalized world frame. The depth di,j
+remains unobserved. 3D and 2D observations therefore dif-
+fer only in which entries of X they specify.
+3.4. Generation with Imputed Observations
+We model the motion X with a diffusion model. The for-
+ward process corrupts a clean motion X0 as
+Xt = √¯αt X0 +
+√
+1 −¯αt ϵ,
+ϵ ∼N(0, I),
+(2)
+where t is the diffusion timestep and ¯αt is given by the noise
+schedule. A denoiser fϕ predicts the clean motion ˆ
+X0 from
+the noisy motion Xt, the timestep t, and the observations.
+Following [51], rather than passing the observations to
+the denoiser as a separate input, we impute them into the
+noisy motion at every denoising step:
+˜
+Xt = (1−M)⊙Xt+M⊙Y ,
+ˆ
+X0 = fϕ
+(︁
+[ ˜
+Xt, M], t
+)︁
+,
+(3)
+where [·, ·] denotes concatenation along the feature dimen-
+sion. Writing the observations directly into the entries they
+describe enforces them more strongly than providing them
+as a separate input.
+Through training with direct impu-
+tation, Comet can generate the remaining features consis-
+tently with the sparse and intermittent observations. As a
+result, the denoiser alone follows clean observations with
+sub-centimeter accuracy, whereas prior works [15, 71] rely
+on Levenberg–Marquardt optimization after every denois-
+ing step. We close this small gap with a few plain gradient-
+descent IK steps on the final sample’s joint rotations, which
+change MPJPE by only a small amount.
+3.5. Generation with Noisy Observations
+The aforementioned formulation treats observations as ex-
+act constraints, since observed entries are overwritten with
+Y at every denoising step. This is desirable when the ob-
+servations come from accurate sources and Comet can be
+applied directly in such settings. In many practical settings,
+however, some observations are estimated from monocular
+video by off-the-shelf detectors and are therefore noisy and
+jittery. These artifacts will be directly transferred to the gen-
+erated motion. Two simple remedies are both unsatisfac-
+tory: i) training with noisy observations prevents the model
+from following clean observations exactly, ii) smoothing
+the observations distorts them and can introduce artifacts;
+for instance, smoothing 2D detections of the feet can cause
+foot sliding. We therefore extend the formulation of Comet
+to a noise-aware variant, in which each observation carries
+its own diffusion noise level reflecting its reliability, while
+clean observations are still enforced exactly.
+Per-entry noise levels.
+We replace the scalar timestep t
+with a timestep map τ ∈NN×D that assigns a noise level to
+every entry of X, and apply the forward process of Eq. (2)
+entrywise:
+Xτ = √¯ατ ⊙X0 +
+√
+1 −¯ατ ⊙ϵ,
+(4)
+where ¯ατ denotes the noise schedule evaluated at each en-
+try of τ. During training, a predefined schedule is used to
+sample the observations and a noise level for each observa-
+tion. Unobserved entries share a common global timestep t.
+Clean observations are assigned level 0, which reproduces
+the imputation of Eq. (3). Noisy observations are assigned
+a level 0 < τ ≤min(t, τmax) where τmax is the maximum
+level of noise that observation is expected to receive during
+inference while ensuring that an observation is never noisier
+than the motion it conditions. With separate masks M c and
+M n for clean and noisy observations, the denoiser predicts
+ˆ
+X0 = fϕ
+(︁
+[Xτ, M c, M n, τ]).
+(5)
+Calibrated noise levels.
+At inference, each noisy obser-
+vation is paired with a level τ that reflects its expected
+error. This requires a mapping from the detector output
+to a noise level, which depends on the detector.
+In our
+experiments, for example, we use a heatmap-based body
+keypoint detector that outputs a confidence sconf for each
+keypoint. We map the confidence sconf and the jitter sjitter
+of the keypoint to an expected pixel error σ with σ2 =
+λconf exp(−sconf) + λjitter sjitter, where λconf and λjitter are fit-
+ted on a held-out validation set of the detector. We then
+map the pixel error to the noise level τ of the correspond-
+ing ray features with
+√︁
+(1 −¯ατ)/¯ατ = σ. More details are
+provided in the supplementary material. During sampling,
+a noisy observation with mapped level τ conditions the de-
+noising steps with t ≥τ and is released for t < τ, where
+the motion estimate is already less noisy than observation.
+We show that Comet is not sensitive to the exact mapping
+and works well with such a heuristic one.
+5
+
+
+3.6. Training
+Sampling observations.
+During training, we sample ob-
+servation masks per clip that imitate the inputs at test time:
+the camera root on most frames, and the wrists and body-
+joint rays on random temporal spans. Position, rotation, ray
+direction, and depth are masked independently, so a single
+model handles any combination of 3D and 2D observations.
+All observations are dropped with probability 0.1, which
+preserves the unconditional prior and enables classifier-free
+guidance [27]. Each observation is independently corrupted
+to a randomly sampled timestep up to τmax. More details are
+provided in the supplementary material.
+Progressive training.
+Comet is trained in three stages,
+each initialized from the previous one.
+Following [51],
+we first pretrain the denoiser for text-to-motion generation
+in our representation, conditioned on a sentence embed-
+ding [7], to learn a general motion prior. We then fine-
+tune it for inpainting by appending the mask M to the input
+with zero-initialized weights, so that the model initially be-
+haves exactly like the pretrained one. The text condition is
+dropped from this stage on and is not needed at inference.
+Finally, we append M n and τ in the same way and train
+with noisy observations, increasing τmax linearly from 0 so
+that the observations become progressively noisier.
+Loss.
+The denoiser is trained with
+L = Lrec + λFK LFK + λray Lray,
+(6)
+LFK = ∑︁
+j ∥FKj(ˆo, ˆβ) −FKj(o, β)∥2,
+(7)
+Lray = ∑︁
+j ∥ˆdj ˆuj −djuj∥2,
+(8)
+averaged over frames for all stages.
+Lrec is a weighted
+smooth-ℓ1 denoising loss between ˆ
+X0 and X0 [51]. LFK
+keeps the predicted rotations consistent with the joint posi-
+tions via forward kinematics, and Lray measures ray-depth
+errors in meters, which weights a direction error by the
+depth of the joint.
+4. Experiments
+Models.
+We train Comet for SMPL [42] on AMASS [45]
+with HumanML3D [23] texts, and on Rigplay 1 [8] retar-
+geted to a fixed-shape SOMA [53] skeleton. The SMPL
+model also infers the body shape. We use the two-stage
+transformer of Kimodo [51] with one token per frame.
+Comet-B has 8 transformer layers of width 512 per de-
+noiser stage (58M parameters), and Comet-L has 16 lay-
+ers of width 1024 (286M). Like both baselines, Comet-B
+(SMPL) is trained on AMASS and adapts to the wearer’s
+shape, making it the most direct comparison.
+Baselines.
+We compare with EgoAllo [71] and OmniEgo-
+Cap [15] using their released checkpoints, with the same
+camera trajectory and wrist observations as Comet. Neither
+accepts 2D keypoints.
+Metrics.
+All metrics are computed in the world frame
+without alignment. MPJPE measures overall accuracy on
+the body joints that all skeletons define. Camera position
+and rotation errors measure how faithfully a method fol-
+lows the given camera trajectory. Wrist position and rota-
+tion errors are measured against the ground truth on every
+frame. With clean observations, they measure how faith-
+fully a method follows its wrist inputs. With detected wrist
+observations, they largely reflect the errors from detection.
+Following detected wrists exactly would copy their jitter,
+so with detected wrists we also report wrist jerk. Body re-
+projection error measures whether the reconstruction agrees
+with what the egocentric camera sees, as the 2D error of the
+visible body joints. Foot skate is the horizontal speed of
+feet when they are touching the floor. Self-penetration is
+the overlap volume between body parts not connected by a
+joint, averaged over frames.
+Implementation details.
+Models are trained on clips of
+up to 10 s at 30 fps with λFK=5 and λray=1; other train-
+ing details are in the supplementary material. At inference,
+we use EMA weights, 100 DDIM steps [55], classifier-free
+guidance [27] with weight 2, and MultiDiffusion [5] for se-
+quences longer than 10 s. The IK optimization runs 100
+gradient steps on the joint rotations and is applied only on
+clean observations.
+4.1. Simulated Observations on Motion Capture
+Benchmarks.
+We first evaluate with clean observa-
+tions simulated from motion capture.
+We sample 200
+test sequences from Bones Seed [9, 51] and 250 from
+AMASS [45], excluding static motions. All methods ob-
+serve the camera trajectory and the wrist poses in every
+frame. Comet is additionally evaluated with 2D keypoints
+of the body joints visible in a simulated egocentric camera
+(512×512 pixels, 150 px focal length).
+Results.
+Table 1 shows that, with camera and wrist ob-
+servations, Comet-B (SMPL) outperforms both baselines
+in MPJPE, body reprojection error, and foot skate on both
+benchmarks. It reduces MPJPE by 18% on Bones Seed and
+45% on AMASS, and roughly halves foot skate. Since the
+observations are imputed at every denoising step, Comet
+follows them exactly while its prior completes the rest of the
+body. EgoAllo’s denoiser is not trained to follow the hands
+and instead enforces them by guidance optimization after
+every denoising step. As a result, its wrists are accurate,
+but its motion often shows unnatural balance and frequent
+hand-body penetration.
+OmniEgoCap conditions its de-
+noiser on the wrists and camera, but conditioning alone does
+6
+
+
+Table 1. Comparison on motion-capture benchmarks with clean observations.
+Bones Seed [9]
+AMASS [45]
+Body
+Wrist
+Camera
+Body
+Wrist
+Camera
+Method
+MPJPE
+reproj.
+pos.
+rot.
+pos.
+rot.
+MPJPE
+reproj.
+pos.
+rot.
+pos.
+rot.
+mm↓
+px↓
+mm↓
+deg↓
+mm↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+mm↓
+px↓
+mm↓
+deg↓
+mm↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+Camera + wrists
+EgoAllo [71]
+109.2
+82.2
+0.8
+0.4
+0.0
+0.0
+18.41
+154.6
+72.7
+61.3
+0.6
+0.3
+0.0
+0.0
+19.71
+43.2
+OmniEgoCap [15]
+100.1
+80.3
+30.3
+5.7
+8.5
+4.7
+22.12
+68.1
+69.5
+63.1
+30.9
+4.7
+6.1
+3.4
+25.33
+12.2
+Comet-B (SMPL)
+81.8
+68.9
+0.6
+0.0
+0.0
+0.0
+9.37
+65.8
+38.1
+37.9
+0.5
+0.0
+0.0
+0.0
+10.66
+15.3
+Comet-B (SOMA)
+46.4
+43.7
+0.1
+0.0
+0.0
+0.0
+5.91
+16.3
+82.6
+66.8
+0.2
+0.0
+0.0
+0.0
+6.94
+6.6
+Comet-L (SOMA)
+27.8
+29.5
+0.1
+0.0
+0.0
+0.0
+5.04
+15.5
+73.9
+56.8
+0.1
+0.0
+0.0
+0.0
+7.47
+2.9
+Camera + wrists + 2D body keypoints
+Comet-B (SMPL)
+77.6
+35.3
+0.6
+0.0
+0.0
+0.0
+8.32
+62.4
+35.5
+17.9
+0.5
+0.0
+0.0
+0.0
+10.08
+12.6
+Comet-B (SOMA)
+41.5
+13.7
+0.1
+0.0
+0.0
+0.0
+5.64
+17.6
+72.6
+12.5
+0.2
+0.0
+0.0
+0.0
+7.82
+6.2
+Comet-L (SOMA)
+24.9
+11.4
+0.1
+0.0
+0.0
+0.0
+5.06
+15.1
+66.4
+12.5
+0.1
+0.0
+0.0
+0.0
+8.09
+3.0
+Table 2. Comparison on real-world benchmarks with detected observations.
+Ego-Exo4D [22]
+OmniEgoDB [15]
+Body
+Wrist
+Camera
+Body
+Wrist
+Camera
+Method
+MPJPE
+reproj.
+pos.
+jerk
+pos.
+rot.
+MPJPE
+reproj.
+pos.
+jerk
+pos.
+rot.
+mm↓
+px↓
+mm↓
+m/s3 ↓
+mm↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+mm↓
+px↓
+mm↓
+m/s3 ↓
+mm↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+Camera + detected wrists
+EgoAllo [71]
+164.7
+84.5
+156.8
+231
+0.0
+0.0
+20.21
+169.3
+135.7
+118.5
+155.1
+295
+0.0
+0.0
+18.86
+147.8
+OmniEgoCap [15]
+156.8
+85.0
+146.8
+196
+13.1
+7.1
+31.42
+68.1
+124.6
+125.4
+144.4
+271
+7.5
+4.2
+25.37
+35.9
+Comet-B (SMPL)
+132.9
+84.8
+141.1
+50
+0.0
+0.0
+8.64
+43.3
+106.0
+106.8
+131.1
+41
+0.0
+0.0
+6.95
+37.1
+Comet-B (SOMA)
+145.9
+89.5
+147.6
+53
+0.0
+0.0
+5.67
+20.0
+119.5
+103.0
+149.2
+43
+0.0
+0.0
+5.57
+23.0
+Comet-L (SOMA)
+138.5
+78.5
+146.6
+63
+0.0
+0.0
+5.73
+22.5
+116.6
+99.7
+141.4
+47
+0.0
+0.0
+7.78
+14.8
+Camera + detected wrists + detected 2D body keypoints
+Comet-B (SMPL)
+122.9
+63.8
+141.5
+50
+0.0
+0.0
+9.38
+45.6
+103.4
+78.3
+130.7
+41
+0.0
+0.0
+6.98
+35.9
+Comet-B (SOMA)
+125.1
+51.9
+148.4
+54
+0.0
+0.0
+6.18
+30.0
+114.5
+69.2
+149.2
+43
+0.0
+0.0
+6.01
+24.8
+Comet-L (SOMA)
+122.3
+52.6
+147.2
+64
+0.0
+0.0
+6.16
+23.7
+112.9
+69.6
+142.0
+48
+0.0
+0.0
+8.17
+16.3
+not ensure that they are followed. Even with guidance opti-
+mization on exact observations, its generated motion shows
+large errors in following wrist and camera. On Bones Seed,
+whose ground truth uses their skeleton, the SOMA mod-
+els are the most accurate, and Comet-L (SOMA) reaches
+27.8 mm MPJPE. On AMASS, their MPJPE is higher than
+that of the baselines, because their single body shape cannot
+match each subject. They nevertheless produce the lowest
+foot skate and penetration. Adding 2D keypoints reduces
+the body reprojection error of every Comet model by 50%–
+80%. Although the keypoints leave joint depth unobserved,
+they also reduce MPJPE by 2.6–10 mm.
+4.2. Detected Observations on Real-World Video
+Benchmarks.
+We next evaluate on real-world egocentric
+videos with detected observations.
+OmniEgoDB [15] is
+recorded with Project Aria glasses [20], a Quest headset, or
+a head-mounted GoPro, with ground-truth motion from an
+Xsens motion-capture suit. We also use Ego-Exo4D [22],
+which includes skilled activities such as cooking, sports,
+and music recorded with Aria glasses. We use the motion
+fits provided by EE4D-Motion [46] as pseudo ground-truth
+motion annotations. From its validation set, we exclude
+takes with low quality or static motion, and sample 250 seg-
+ments uniformly across scenarios and sites. Both datasets
+provide camera trajectory from their visual-inertial SLAM
+which we use for our experiments.
+Detections and noise levels.
+On OmniEgoDB, the wrists
+come from each device’s own tracking: the Aria and Quest
+hand tracking, and HaWoR [73] on the GoPro video. On
+Ego-Exo4D, we estimate them with the video-based ACE-
+Ego-Hand [41]. Together, these span a range of tracking
+accuracies, from relatively accurate Aria estimates to noisy,
+jittery HaWoR predictions. For 2D body keypoints, we fine-
+tune ViTPose [69] on synthetic egocentric images [58, 65].
+The Quest sequences have no video, so they receive no key-
+7
+
+
+Egocentric view
+3D view
+EgoAllo
+self-penetration
+OmniEgoCap
+camera 20° off
+Comet (ours)
+Input camera
+Estimated camera
+Figure 3. Qualitative comparison on Ego-Exo4D. All methods
+receive the same camera trajectory and detected wrists, and Comet
+also uses detected 2D body keypoints.
+points and are excluded from the body reprojection error.
+Keypoints are assigned the calibrated noise levels accord-
+ing to Sec. 3.5. The wrist trackers report no confidence, so
+we predict the error of each wrist from the jitter of its track.
+Results.
+Table 2 shows that, with the camera and detected
+wrists, every Comet model achieves lower MPJPE than both
+baselines. Wrist position errors are high for every method
+because of the detections’ own error. The detected wrists
+are also jittery, and the baselines’ guidance pulls the wrists
+toward every detection, passing much of this jitter to the
+motion. Comet’s noise-aware conditioning suppresses most
+of this jitter, and its prior corrects the detections instead of
+copying them. As a result, Comet-B (SMPL) achieves the
+lowest wrist position error on both benchmarks. Its motion
+is also more physically plausible, with less than half the foot
+skate of either baseline and generally less self-penetration.
+Adding detected 2D keypoints further reduces the body re-
+projection error of every Comet model by 25–42%, and
+MPJPE by 10–21 mm on Ego-Exo4D and 3–5 mm on Om-
+niEgoDB. Although the detections are noisy and intermit-
+tent, Comet’s noise-aware design improves accuracy and
+alignment with the input video while largely maintaining
+motion quality. Qualitative comparisons on Ego-Exo4D are
+shown in Figure 3.
+4.3. Ablation Studies
+Tables 1 and 2 already show the benefit of 2D keypoints
+through the ray-depth features.
+Table 3 ablates Comet-
+B (SOMA) on Bones Seed and AMASS with clean cam-
+era, wrist, and 2D keypoint observations. Without text-to-
+motion pretraining, Comet is less accurate and has more
+foot skate, showing that the prior learned from text-to-
+motion provides a better initialization. Using a single mask
+for both clean and noisy observations likewise reduces ac-
+Table 3. Ablation on Bones Seed / AMASS.
+Method
+MPJPE
+Wrist pos.
+Foot skate
+mm↓
+mm↓
+cm/s↓
+Comet-B (SOMA)
+41.5 / 72.6
+0.1 / 0.2
+5.64 / 7.82
+w/o text-to-motion pretraining
+47.8 / 75.6
+0.1 / 0.1
+6.19 / 9.89
+w/o separate clean/noisy masks 48.1 / 75.7
+0.2 / 0.2
+6.02 / 9.23
+w/o IK optimization
+42.1 / 73.0
+4.7 / 5.3
+5.65 / 7.83
+Table 4. Ablation of the noise-aware design on OmniEgoDB /
+Ego-Exo4D with detected wrists and 2D keypoints. (top) Train-
+ing with noisy observations. (bottom) Scaling test-time noise esti-
+mates with overconfident and underconfident noise levels.
+Method
+MPJPE
+Wrist jerk
+Foot skate
+mm↓
+m/s3 ↓
+cm/s↓
+Comet-B (SOMA)
+114.5 / 125.1
+43 / 54
+6.01 / 6.18
+w/o noise-aware training 117.5 / 128.8
+307 / 132
+8.32 / 8.29
+Noise Scale MPJPE (mm)↓Body reproj. (px)↓Foot skate (cm/s)↓
+×0.25
+120.2 / 127.4
+66.9 / 42.5
+6.60 / 7.67
+×0.5
+117.2 / 122.7
+66.1 / 42.1
+6.32 / 7.12
+×1 (ours)
+114.5 / 125.1
+69.2 / 51.9
+6.01 / 6.18
+×2
+117.9 / 146.2
+98.8 / 89.4
+5.72 / 5.67
+×4
+118.5 / 145.9
+102.1 / 89.5
+5.72 / 5.67
+curacy and increases foot skate on these clean inputs. With-
+out the final optimization, the denoiser alone already fol-
+lows the wrists with sub-centimeter accuracy, and the op-
+timization closes this gap while leaving MPJPE and foot
+skate nearly unchanged.
+Table 4 evaluates the noise-aware design on the real
+benchmarks with detected wrists and keypoints. Without
+noise-aware training, the model takes every detection as
+clean.
+It is only slightly less accurate, but it copies the
+wrists’ jitter into the motion, and its foot skate rises by over
+2 cm/s. We also scale the noise levels given to Comet at
+test time. Underestimating the noise (blue) makes it fol-
+low the detections more closely: the reprojection error on
+Ego-Exo4D falls, but more detection noise reaches the mo-
+tion and foot skate rises. Overestimating it (orange) shifts
+the balance toward the motion prior, which skates less but
+drifts from the image. However, these changes are not catas-
+trophic despite a 16-fold range of scales, which shows that
+Comet does not need an exact noise estimate – a heuristic
+mapping is sufficient.
+5. Conclusion & Future Work
+We presented Comet, a motion diffusion model that casts
+egocentric full-body reconstruction as generative inpaint-
+ing in a camera-rooted ray-depth representation, where 2D
+and 3D observations specify subsets of the motion features.
+Its noise-aware masked conditioning follows clean observa-
+tions exactly while refining noisy ones through the learned
+8
+
+
+motion prior, yielding more accurate and more plausible
+motion than prior works. However, since Comet sees the
+detections but not the images, it cannot correct systematic
+errors that remain consistent with plausible motion, such
+as a biased wrist depth. Future work could further constrain
+the unobserved body by conditioning on the surrounding 3D
+scene and by jointly modeling the body with the 3D objects
+it manipulates. Since Comet works with off-the-shelf detec-
+tors on any calibrated camera, it benefits directly as these
+detectors improve. We believe it will serve both as a drop-
+in tool for annotating egocentric data with high-quality full-
+body motion, for humans and humanoids alike, providing a
+strong foundation for future research in egocentric vision.
+LLM Usage Statement
+We used ChatGPT for language polishing and LaTeX for-
+matting, and Claude Code to write and refine 3D render-
+ing code used to produce figures, including adjustments to
+scene setup, lighting, and material settings. The authors
+take full responsibility for the content and accuracy of the
+final manuscript.
+9
+
+
+Comet: Growing Full-Body Motion from Egocentric Observations
+Supplementary Material
+A. Implementation Details
+Skeletons and features.
+Following Kimodo [51], the
+SOMA models use a reduced 30-joint SOMA skeleton [53]
+with a fixed body shape and without finger joints.
+The
+SMPL model uses the 22 body joints of SMPL-H [52], and
+its features additionally contain the 10 shape coefficients β
+of the gender-neutral body. Both skeletons have a camera
+joint at the left eye. After inference, the predicted wrist
+motion is combined with the detected hand articulation to
+obtain the final full-body motion. The contact labels c mark
+an ankle or toe as in contact when it is both close to the
+floor and not moving. All features are standardized with the
+statistics of the training set.
+Denoiser.
+We adopt the two-stage transformer of Ki-
+modo [51]: the first stage predicts the root features (r, h)
+from the noisy motion, and the second stage predicts the
+remaining features given this root. Each stage is a trans-
+former encoder with one token per frame, 8 attention heads,
+a feed-forward width of 2048, and QK normalization [26]
+for stable bf16 training. Comet-B has 8 layers of width 512
+per stage, and Comet-L has 16 layers of width 1024. The
+masks and, for the noise-aware model, the normalized noise
+levels τ are concatenated with the motion features of each
+frame before the input projection. We use 1000 diffusion
+steps with a cosine noise schedule, and the denoiser predicts
+the clean motion ˆ
+X0. During text-to-motion pretraining,
+the denoiser is conditioned on LLM2Vec [7] embeddings of
+the text.
+Data.
+The SOMA models are trained on Rigplay 1 [8]
+retargeted to the SOMA skeleton, and use its text de-
+scriptions for pretraining. The SMPL model is trained on
+AMASS [45], and uses the HumanML3D [23] captions for
+pretraining. For AMASS, we fit a neutral SMPL-H body to
+each subject’s gendered body and retarget the motion onto
+it, correcting the root and the feet so that planted feet stay in
+place [76]. Training clips are random crops of up to 10 s at
+30 fps, rotated to a random heading and translated to place
+the camera root above the origin.
+Sampling observations during training.
+All observa-
+tions are dropped for 10% of the clips to enable classifier-
+free guidance. In the remaining clips, the camera is ob-
+served on a random 70–100% of the frames, leaving a few
+short gaps. Each wrist is observed on a random set of tem-
+poral spans covering 2–100% of the frames, which mimics
+a hand that enters and leaves the field of view. An observed
+wrist always provides its ray, while its position and depth
+are provided on each of these frames with probability 0.5,
+and its rotation in half of the clips. The elbows, hips, knees,
+ankles, and toes are each observed in 40% of the clips, on
+random spans, and provide only their rays. Joints are ob-
+served only on frames where the camera is observed.
+Noise-aware training.
+All wrist observations of a clip
+are either clean or noisy, since they come from one hand
+tracker, and likewise for all body rays, which come from
+one keypoint detector. Wrists are noisy in 50% of the clips
+and body rays in 80%. Each noisy observation receives its
+own level per frame, drawn uniformly up to min(t, τmax),
+where τmax increases linearly from 0 to 300 over the first
+100k steps.
+Optimization.
+The reconstruction loss Lrec weights the
+root position, joint positions, and global rotations by 10,
+velocities by 3, contacts by 4, the heading by 2, and the
+ray-depth features by 1.
+It is computed on all features,
+including the observed ones. All models are trained with
+AdamAtan2 [21] without weight decay, using bf16 mixed
+precision, gradient clipping, and an exponential moving av-
+erage (EMA) of the weights with decay 0.995, updated ev-
+ery 10 steps. The Comet-B models are trained for 400k
+steps in each of the three stages with a batch size of 1024
+on 8 A100 GPUs and a learning rate of 5×10−5. Comet-
+L is trained for 500k steps in each stage with a batch size
+of 2048 on 16 A100 GPUs and a learning rate of 2×10−5.
+Each stage is initialized from the EMA weights of the pre-
+vious stage, and the input weights of the newly appended
+channels are initialized to zero. Dropout is 0.1 during pre-
+training and disabled afterwards.
+Inference.
+We sample with 100 DDIM steps [55] using
+the EMA weights and classifier-free guidance [27] with
+weight 2. Comet requires no text input at inference. A
+noisy observation y with level τ enters the model as √¯ατ y,
+matching the input seen during training.
+For the SMPL
+model, every denoising step replaces the predicted β of
+each frame with their mean over the sequence, so that the
+sequence keeps a single body shape.
+Sequences longer
+than 10 s are sampled with MultiDiffusion [5] over over-
+lapping 300-frame windows with a stride of 150 frames.
+With clean observations, the final sample is refined by 100
+gradient-descent steps on the joint rotations that pull the
+wrists toward their observed positions and rays. This takes
+less than 0.3 s for 300 frames, whereas the baselines run
+1
+
+
+a Levenberg–Marquardt optimization after every denoising
+step.
+Floor and camera placement.
+The fixed-shape skeleton
+of Comet (SOMA) cannot follow a wearer who is much
+taller than itself.
+We therefore raise the input floor for
+Comet (SOMA) wherever the camera stays out of its reach
+for at least one second.
+Comet (SMPL) generates the
+wearer’s body shape and does not need this. Although our
+models are trained with the camera at the left eye, the root
+trajectory and the 3D observations can be transformed to the
+left eye whenever the camera is rigidly attached at a known
+offset from it. This is not possible for the rays of 2D detec-
+tions, but each ray can be approximately re-aimed from the
+eye through the point on the camera ray at the joint’s mean
+depth, which is available from the dataset statistics used for
+input normalization.
+Calibrating noise levels of detections.
+Given the ex-
+pected error σ of an observation in its own units (pixels
+for a keypoint, meters or degrees for a wrist), we propa-
+gate it through the motion representation and the feature
+normalization to obtain a standard deviation ˜σ in the nor-
+malized feature space. The level τ is the nearest diffusion
+step at which the noise-to-signal ratio matches this devia-
+tion,
+√︁
+(1 −¯ατ)/¯ατ = ˜σ. Observations whose level ex-
+ceeds τmax are discarded. As shown in our ablation (Tab. 4
+of the main paper), the model is robust to changes in this
+calibration over a 4-fold range, from ×0.5 to ×2.
+Our keypoint detector is ViTPose [69] fine-tuned on
+synthetic egocentric images from xR-EgoPose [58] and
+Grounded-Exo2Ego [65], and it runs independently on each
+undistorted frame. As described in Sec. 3.5 of the main
+paper, the confidence sconf and the jitter sjitter of each key-
+point are mapped to an expected pixel error with σ2 =
+λconf exp(−sconf)+λjitter sjitter, where the constants are fitted
+on the detector’s own validation set.
+For the wrists, some hand trackers report only the un-
+certainty of the hand detection [13], and others report no
+uncertainty at all [41]. For these, we replace the confidence
+term of the keypoint mapping with a constant offset and pre-
+dict the error of each wrist from the jitter sjitter of its track
+alone, as σ2 = λoffset + λjitter sjitter, with constants fitted on
+HOT3D [4].
+B. Evaluation
+Mocap benchmarks with simulated observations.
+We
+draw 200 segments from the Bones Seed [9] test set [51],
+with at most one per take and three per content type. They
+cover locomotion and loco-manipulation, such as walking,
+turning, carrying objects, and opening doors, as well as in-
+place manipulation and gestures. We sample 250 segments
+from the unseen test sequences of AMASS [45] with gen-
+dered SMPL-H bodies, after removing motions shorter than
+3 s, treadmill and climbing motions, and overly static mo-
+tions. Predictions are compared directly with the ground
+truth on each subject’s own gendered SMPL-H body, with-
+out retargeting it to the neutral model. On both benchmarks,
+the camera is placed at the left eye with the orientation of
+the head, and the wrist poses are given on every frame. The
+simulated camera has a 512×512 image with a 150 px focal
+length, a field of view of about 120◦. Only the joints inside
+the camera view are given to Comet as 2D keypoints and
+used for the 2D metrics. Since these motions are dominated
+by locomotion, the wrists are in view on only 18% of the
+Bones Seed frames and 11% of the AMASS frames.
+Real-world benchmarks with noisy observations.
+No
+real-world egocentric dataset provides accurate ground-
+truth motion, so we use two datasets with pseudo ground
+truth. The motion annotations of other datasets, such as
+Nymeria [44], are too inaccurate for the level of accuracy
+we evaluate, with frequent foot–floor penetration and un-
+natural artifacts. Even the pseudo ground truth of the two
+benchmarks we use is noisy: for example, their ground-
+truth motions have foot skate above 20 cm/s.
+Ego-Exo4D [22] provides pseudo ground-truth motion
+through EE4D-Motion [46]. We draw 250 segments from
+its validation and test splits, spanning seven scenarios:
+cooking, bike repair, basketball, soccer, COVID test, CPR,
+and music. We discard overly static motions and motions
+with unreliable pseudo ground truth, characterized by fac-
+tors such as too few exocentric views for reliable fitting,
+large temporal jitter, disagreement between the fitted head
+and the Aria trajectory, or unnatural foot–floor contact. The
+camera trajectory is the pose of the Aria RGB camera, and
+the floor height is estimated from the SLAM point cloud,
+following EgoAllo [71].
+Detections and 2D metrics use
+undistorted 512×512 frames with a 200 px focal length.
+OmniEgoDB [15] contains long recordings of four sub-
+jects performing daily activities in offices, apartments, and
+outdoors, captured with different egocentric devices, which
+makes it a diverse testbed for real-world use. We use 42 of
+its 50 recordings, captured with Aria glasses (17), a head-
+mounted GoPro (16), or a Quest headset (9), and remove 8
+recordings whose floor estimates are too unreliable to evalu-
+ate foot contact (mainly due to steps or slopes). The ground-
+truth motion comes from an Xsens inertial suit. Only the
+Aria and GoPro sequences have video, so detected key-
+points and 2D metrics cover only these 33 sequences.
+Baselines.
+We run EgoAllo [71] and OmniEgoCap [15]
+with their released checkpoints and default settings, includ-
+ing their guidance optimization. All methods receive the
+same camera trajectory, wrist observations, and floor height.
+2
+
+
+Metrics.
+Every metric is computed in the benchmark’s
+world frame on its ground-truth skeleton. MPJPE uses the
+15 joints common to all skeletons: the pelvis, hips, knees,
+ankles, toes, shoulders, elbows, and wrists. The body re-
+projection error is the 2D distance between the projected
+predicted and ground-truth joints, computed on the ground-
+truth joints that project inside the image, regardless of oc-
+clusion. Wrist rotation and translation errors are measured
+on every frame, whether or not the wrist is in view. Wrist
+jerk is the mean magnitude of the third temporal derivative
+of the predicted wrist positions. It captures jitter, but overly
+smooth motion also scores low, so it should be read together
+with the wrist position error and compared with the ground
+truth. The camera errors compare each method’s predicted
+camera pose with the input trajectory. EgoAllo predicts the
+body motion relative to the camera, so its camera error is
+zero by construction. OmniEgoCap predicts global body
+motion with a learned alignment to the camera, so its cam-
+era error is nonzero. Although Comet also predicts global
+motion, its root is imputed from the input camera trajectory
+at every denoising step, achieving a zero camera error. For
+the predicted motion, a foot joint (ankle or toe) is in contact
+over an interval if its sole height is below 1 cm, and foot
+skate is the mean horizontal speed of the foot joints over
+these intervals. For self-penetration, the body is split into
+parts by dominant skinning weight, and a vertex penetrates
+if it lies inside a part that is not connected to its own part
+by a joint. The overlap volume is half the sum of the area-
+weighted penetration depths, averaged over frames.
+Additional metrics.
+Tables S1 and S2 report all metrics,
+of which the main paper shows a subset. We additionally
+evaluate the feet (ankles and toes) on their own. The an-
+gle errors of the body, wrists, and feet measure the angle at
+the camera center between the predicted and ground-truth
+joints. They capture the same error as the reprojection error
+but do not depend on the image size or the focal length, so
+they are comparable across devices and benchmarks. They
+are also unaffected by the inflation of the reprojection error
+near the image border, which is strong for the short focal
+lengths of egocentric cameras.
+Wrist smoothness metrics.
+Besides the position jerk, we
+report the angular jerk of the wrists, the second temporal
+derivative of their angular velocity. The jitter pass-through
+is the ratio of the jerk of the predicted wrists to that of the
+input wrists: it is 1 when a method copies the jitter of the
+input and 0 when it removes all of it. These smoothness
+metrics are read differently on the two kinds of benchmarks.
+On the mocap benchmarks, the input wrists are the ground
+truth, whose jerk comes from highly dynamic motion such
+as locomotion and is part of the valid motion. A method
+should follow it, so values closer to the ground truth are
+better. On the real-world benchmarks, the input wrists come
+from hand trackers, and their jerk is mostly detection noise
+that a method should suppress, so lower values are better.
+On both kinds of benchmarks, a method can also lower its
+jerk with an overly smooth output that deviates from the
+input, so the jerk and pass-through should be read together
+with the accuracy metrics.
+The wrist trajectories support this distinction. Table S2
+shows that the position pass-through of the ground truth
+against the detected wrists is only 0.32 on Ego-Exo4D and
+0.21 on OmniEgoDB: the actual motion has about a third
+and a fifth of the jerk of the detections.
+The frequency
+content of the wrist velocity agrees. On the mocap bench-
+marks, less than 0.3% of the variance of the ground-truth
+wrist velocity lies at frequencies above 8 Hz, so the jerk of
+the ground truth reflects actual motion. In contrast, 10%
+(Ego-Exo4D) and 43% (OmniEgoDB) of the variance of the
+detected wrist velocity lies above 8 Hz, so most of the jerk
+of the detections is noise. As noted above, the ground truth
+of the real-world benchmarks is itself noisy and inaccurate,
+so we show its jerk only as a reference (gray in Tab. S2).
+C. Additional Results
+Tables S1 and S2 extend the comparisons of Tabs. 1 and 2 of
+the main paper with all metrics. Table S3 extends Tab. 3 of
+the main paper with all metrics and three more variants that
+ablate the imputation and our egocentric motion representa-
+tion. The first variant passes the observations to the denoiser
+as a separate input, concatenated with the noisy motion and
+the mask, instead of imputing them as in Eq. 3 of the main
+paper. Without imputation, the denoiser has to learn inpaint-
+ing from data alone, which results in a higher MPJPE and
+more foot skate. The second variant roots the skeleton at
+the pelvis: the motion is denoised in a pelvis-rooted repre-
+sentation, while the observations are provided as a separate
+input in our camera-rooted representation. For the final IK
+optimization, the generated sample is re-rooted at the cam-
+era joint, which places the camera on the input trajectory.
+Because of this mismatch between the representations, the
+denoiser has to learn the relation between the pelvis-rooted
+motion and the camera-rooted observations from data, and
+it follows the observations much less closely. Although the
+IK optimization then enforces the observations, such a large
+correction further degrades the motion quality and increases
+foot skate. The third variant does not impute the 2D key-
+points but re-aims the joints to them: after each denoising
+step, every joint with an observed keypoint is rotated about
+the camera onto its keypoint ray, keeping its predicted dis-
+tance to the camera. The generated motion follows the key-
+points less closely, with a higher MPJPE and much larger
+angle errors of the body and feet. Likewise, Tab. S4 extends
+Tab. 4 of the main paper with all metrics and two more noise
+scales. Overall, larger noise levels shift the motion toward
+3
+
+
+the prior, which lowers foot skate and self-penetration but
+raises the angle errors of the body and feet.
+Figure S1 compares Comet with the baselines qualita-
+tively on real-world video. All methods receive the same
+camera trajectory and detected wrists, and Comet also re-
+ceives the detected 2D body keypoints. When the wearer
+squats, stretches a leg, sits, or kicks a ball, the baselines of-
+ten stand or keep both feet on the floor, and they sink into
+the floor, whereas the legs of Comet agree with the input
+frames where the legs are visible. Over time, the baselines
+pass the jitter of the detected wrists on to the body or even
+amplify it, and their feet slide on the floor while in contact,
+whereas Comet produces smooth wrist motion and stable
+foot contacts.
+C.1. Humanoid Robot Motion
+Comet is not limited to human skeletons. We train Comet-
+L (G1) on Rigplay 1 [8] retargeted to the Unitree G1 hu-
+manoid robot [59]. Since the G1 has no neck, we place its
+camera root at the robot’s head, which is rigidly attached to
+its torso.
+Applying this model to human egocentric video raises
+two challenges. First, the G1 is much smaller than an adult
+and has a shorter arm reach, so a human camera trajectory
+and wrist poses are often out of the robot’s reach. We there-
+fore map the observations into a robot-sized world. Second,
+the camera orientation does not transfer to the robot’s head.
+A person looks around largely by moving the head on the
+neck, whereas the G1 can only reorient its head by bending
+or turning its whole torso, so following the camera orienta-
+tion would make the robot bend over whenever the wearer
+looks down. We therefore run Comet (SOMA) on the same
+human observations and transfer its chest orientation to the
+G1 head. This retargeting of the egocentric trajectory can
+also be learned from paired human and robot motions.
+We then track the kinematic motion generated by Comet-
+L (G1) in physics simulation with SONIC [43] in Mu-
+JoCo [57], as shown in Fig. S2. This shows that Comet
+offers a promising way to generate robot data directly from
+egocentric videos.
+4
+
+
+Input
+Baselines
+Comet (ours)
+EgoAllo
+OmniEgoCap
+Comet-B (SMPL)
+Comet-L (SOMA)
+3D view
+3D view
+3D view
+3D view
+egocentric
+views
+egocentric
+views
+11 cm below
+the floor
+8 cm below
+the floor
+Input camera
+Detected 3D hands
+Rays of detected 2D keypoints (Comet only)
+Motion over time.
+detected right wrist, the input (jerk 287 m/s3)
+output wrist (jerk in the corner)
+0
+0.5
+1
+1.5
+2
+0
+1
+2
+3
+4 s
+jerk 248 m/s3
+0
+0.5
+1
+1.5
+2
+0
+1
+2
+3
+4 s
+jerk 453 m/s3
+0
+0.5
+1
+1.5
+2
+0
+1
+2
+3
+4 s
+jerk 50 m/s3
+0
+0.5
+1
+1.5
+2
+0
+1
+2
+3
+4 s
+jerk 58 m/s3
+Wrist speed (m/s)
+skate 23.5 cm/s
+skate 60.5 cm/s
+skate 11.4 cm/s
+skate 5.5 cm/s
+Feet, seen from above
+Toe and ankle paths over the
+clip; thick where the joint is in
+contact with the floor,
+coloured by its speed:
+still
+≥20 cm/s
+no foot–floor contact
+Figure S1. Qualitative comparison with the baselines on real-world video. All methods receive the same camera trajectory and detected
+wrists, and Comet also receives detected 2D body keypoints. Top: from the noisy conditioning, the baselines generate unnatural poses that
+do not match the body parts visible in the input frames (see the overlays). Comet reconstructs natural poses that agree with the visible body
+parts. Bottom: the detected wrist trajectory is noisy, with frequent jerks, which EgoAllo closely reproduces and OmniEgoCap amplifies,
+and the motion of the baselines shows heavy foot sliding (red). Comet suppresses the noise of the input wrists and reconstructs smooth
+motion, and its awareness of the observation noise keeps foot skate minimal.
+5
+
+
+(a) Basketball: running up to the basket and shooting
+0.0 s
+1.2 s
+1.7 s
+2.2 s
+2.6 s
+3.2 s
+0.0 s
+1.2 s
+1.7 s
+2.2 s
+2.6 s
+3.2 s
+(b) Soccer drill: walking to the ball and dribbling it back
+0.0 s
+2.0 s
+3.2 s
+5.0 s
+6.7 s
+7.6 s
+0.0 s
+2.0 s
+3.2 s
+5.0 s
+6.7 s
+7.6 s
+Kinematic motion generated by Comet (translucent)
+Simulated robot: SONIC tracking the kinematic motion in MuJoCo (solid)
+Figure S2. Humanoid robot motion from egocentric video. We generate kinematic G1 motion with Comet-L (G1) and track it with
+SONIC in MuJoCo.
+6
+
+
+Table S1. Comparison on motion-capture benchmarks with clean observations, with all metrics. This table extends Tab. 1 of the main
+paper; the metrics are described in Sec. 4 of the main paper and in Sec. B. Since the input wrists are the ground truth, whose jerk is part of
+the valid motion, we compare the accuracy of the wrist motion rather than its smoothness.
+Body
+Camera
+Wrist
+Feet
+MPJPE
+angle
+reproj.
+pos.
+rot.
+pos.
+rot.
+angle
+reproj.
+jerk
+ang. jerk
+pass.
+ang. pass.
+pos.
+angle
+reproj.
+Method
+mm↓
+deg↓
+px↓
+mm↓
+deg↓
+mm↓
+deg↓
+deg↓
+px↓
+m/s3→
+rad/s3→
+→
+→
+mm↓
+deg↓
+px↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+Bones Seed [9]
+Ground truth
+–
+–
+–
+–
+–
+–
+–
+–
+–
+99
+1059
+1.00
+1.00
+–
+–
+–
+2.71
+14.2
+Camera + wrists
+EgoAllo [71]
+109.2
+10.48
+82.2
+0.0
+0.0
+0.8
+0.4
+0.12
+0.6
+111
+1157
+1.14
+0.99
+166.6
+10.91
+95.9
+18.41
+154.6
+OmniEgoCap [15]
+100.1
+10.41
+80.3
+8.5
+4.7
+30.3
+5.7
+3.61
+19.4
+134
+679
+1.82
+0.69
+153.8
+10.79
+100.2
+22.12
+68.1
+Comet-B (SMPL)
+81.8
+9.15
+68.9
+0.0
+0.0
+0.6
+0.0
+0.03
+0.1
+100
+1059
+1.02
+1.00
+126.1
+8.45
+73.9
+9.37
+65.8
+Comet-B (SOMA)
+46.4
+5.77
+43.7
+0.0
+0.0
+0.1
+0.0
+0.01
+0.0
+98
+1059
+0.99
+1.00
+83.2
+7.11
+66.1
+5.91
+16.3
+Comet-L (SOMA)
+27.8
+3.83
+29.5
+0.0
+0.0
+0.1
+0.0
+0.00
+0.0
+98
+1059
+0.99
+1.00
+50.3
+4.63
+49.9
+5.04
+15.5
+Camera + wrists + 2D body keypoints
+Comet-B (SMPL)
+77.6
+5.11
+35.3
+0.0
+0.0
+0.6
+0.0
+0.03
+0.1
+100
+1059
+1.04
+1.00
+116.9
+3.88
+34.9
+8.32
+62.4
+Comet-B (SOMA)
+41.5
+2.04
+13.7
+0.0
+0.0
+0.1
+0.0
+0.01
+0.0
+98
+1059
+0.99
+1.00
+72.4
+0.97
+6.5
+5.64
+17.6
+Comet-L (SOMA)
+24.9
+1.61
+11.4
+0.0
+0.0
+0.1
+0.0
+0.00
+0.0
+98
+1059
+0.99
+1.00
+43.5
+0.75
+4.6
+5.06
+15.1
+AMASS [45]
+Ground truth
+–
+–
+–
+–
+–
+–
+–
+–
+–
+117
+1249
+1.00
+1.00
+–
+–
+–
+6.91
+6.9
+Camera + wrists
+EgoAllo [71]
+72.7
+7.45
+61.3
+0.0
+0.0
+0.6
+0.3
+0.09
+0.5
+116
+862
+1.00
+0.75
+119.8
+8.12
+65.8
+19.71
+43.2
+OmniEgoCap [15]
+69.5
+6.93
+63.1
+6.1
+3.4
+30.9
+4.7
+3.10
+17.6
+151
+728
+1.42
+0.63
+112.0
+7.13
+63.3
+25.33
+12.2
+Comet-B (SMPL)
+38.1
+4.54
+37.9
+0.0
+0.0
+0.5
+0.0
+0.01
+0.1
+117
+1249
+1.00
+1.00
+66.7
+4.73
+39.0
+10.66
+15.3
+Comet-B (SOMA)
+82.6
+7.92
+66.8
+0.0
+0.0
+0.2
+0.0
+0.00
+0.0
+116
+1249
+0.99
+1.00
+126.2
+7.96
+68.4
+6.94
+6.6
+Comet-L (SOMA)
+73.9
+6.70
+56.8
+0.0
+0.0
+0.1
+0.0
+0.00
+0.0
+117
+1249
+1.00
+1.00
+105.7
+6.41
+56.4
+7.47
+2.9
+Camera + wrists + 2D body keypoints
+Comet-B (SMPL)
+35.5
+2.33
+17.9
+0.0
+0.0
+0.5
+0.0
+0.01
+0.1
+117
+1249
+1.00
+1.00
+60.3
+2.07
+15.9
+10.08
+12.6
+Comet-B (SOMA)
+72.6
+1.85
+12.5
+0.0
+0.0
+0.2
+0.0
+0.01
+0.0
+116
+1249
+0.99
+1.00
+100.6
+1.09
+6.2
+7.82
+6.2
+Comet-L (SOMA)
+66.4
+1.74
+12.5
+0.0
+0.0
+0.1
+0.0
+0.00
+0.0
+117
+1249
+1.00
+1.00
+86.0
+0.87
+5.1
+8.09
+3.0
+7
+
+
+Table S2. Comparison on real-world benchmarks with detected observations, with all metrics. This table extends Tab. 2 of the main paper;
+the metrics are described in Sec. 4 of the main paper and in Sec. B. The pseudo ground truth is itself inaccurate, as its foot skate shows, so
+its wrist smoothness metrics (gray) serve only as a reference. The input detected wrists are noisy: the ground truth has a pass-through of
+only 0.21–0.32 against them. The large wrist errors of all methods stem from these detections, so we gray out the wrist accuracy metrics
+and instead compare the quality of the wrist motion with the jerk and pass-through. See Wrist smoothness metrics in Sec. B.
+Body
+Camera
+Wrist
+Feet
+MPJPE
+angle
+reproj.
+pos.
+rot.
+pos.
+rot.
+angle
+reproj.
+jerk
+ang. jerk
+pass.
+ang. pass.
+pos.
+angle
+reproj.
+Method
+mm↓
+deg↓
+px↓
+mm↓
+deg↓
+mm↓
+deg↓
+deg↓
+px↓
+m/s3↓
+rad/s3↓
+↓
+↓
+mm↓
+deg↓
+px↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+Ego-Exo4D [22]
+Ground truth
+–
+–
+–
+–
+–
+–
+–
+–
+–
+134
+603
+0.32
+0.54
+–
+–
+–
+20.60
+88.4
+Detected wrists
+–
+–
+–
+–
+–
+–
+–
+–
+–
+400
+1142
+1.00
+1.00
+–
+–
+–
+–
+–
+Camera + detected wrists
+EgoAllo [71]
+164.7
+10.75
+84.5
+0.0
+0.0
+156.8
+38.7
+6.84
+44.6
+231
+709
+0.77
+0.83
+215.3
+8.87
+65.0
+20.21
+169.3
+OmniEgoCap [15]
+156.8
+11.44
+85.0
+13.1
+7.1
+146.8
+37.0
+7.18
+44.6
+196
+729
+0.52
+0.66
+217.6
+9.39
+63.0
+31.42
+68.1
+Comet-B (SMPL)
+132.9
+9.31
+84.8
+0.0
+0.0
+141.1
+39.6
+6.20
+40.1
+50
+295
+0.12
+0.25
+178.0
+7.51
+52.4
+8.64
+43.3
+Comet-B (SOMA)
+145.9
+10.35
+89.5
+0.0
+0.0
+147.6
+38.8
+6.39
+40.3
+53
+298
+0.13
+0.26
+204.9
+8.28
+59.6
+5.67
+20.0
+Comet-L (SOMA)
+138.5
+9.66
+78.5
+0.0
+0.0
+146.6
+37.7
+6.40
+40.9
+63
+412
+0.16
+0.34
+184.9
+7.92
+60.2
+5.73
+22.5
+Camera + detected wrists + detected 2D body keypoints
+Comet-B (SMPL)
+122.9
+7.37
+63.8
+0.0
+0.0
+141.5
+39.5
+6.13
+39.4
+50
+300
+0.12
+0.26
+154.0
+5.83
+39.4
+9.38
+45.6
+Comet-B (SOMA)
+125.1
+6.57
+51.9
+0.0
+0.0
+148.4
+38.8
+6.36
+39.8
+54
+303
+0.13
+0.26
+153.5
+5.09
+34.0
+6.18
+30.0
+Comet-L (SOMA)
+122.3
+6.93
+52.6
+0.0
+0.0
+147.2
+37.9
+6.29
+39.7
+64
+416
+0.16
+0.35
+147.8
+5.19
+35.8
+6.16
+23.7
+OmniEgoDB [15]
+Ground truth
+–
+–
+–
+–
+–
+–
+–
+–
+–
+84
+603
+0.21
+0.26
+–
+–
+–
+22.39
+–
+Detected wrists
+–
+–
+–
+–
+–
+–
+–
+–
+–
+852
+2384
+1.00
+1.00
+–
+–
+–
+–
+–
+Camera + detected wrists
+EgoAllo [71]
+135.7
+9.41
+118.5
+0.0
+0.0
+155.1
+48.7
+12.25
+155.9
+295
+1208
+0.64
+0.78
+162.8
+8.43
+103.1
+18.86
+147.8
+OmniEgoCap [15]
+124.6
+9.95
+125.4
+7.5
+4.2
+144.4
+45.5
+12.91
+155.8
+271
+1147
+0.52
+0.55
+160.1
+8.87
+108.8
+25.37
+35.9
+Comet-B (SMPL)
+106.0
+8.40
+106.8
+0.0
+0.0
+131.1
+49.8
+10.57
+129.2
+41
+267
+0.10
+0.11
+133.4
+7.65
+94.5
+6.95
+37.1
+Comet-B (SOMA)
+119.5
+8.31
+103.0
+0.0
+0.0
+149.2
+48.7
+10.86
+131.2
+43
+294
+0.11
+0.13
+143.9
+7.17
+86.0
+5.57
+23.0
+Comet-L (SOMA)
+116.6
+8.21
+99.7
+0.0
+0.0
+141.4
+47.0
+10.68
+126.8
+47
+391
+0.12
+0.17
+140.9
+7.12
+84.7
+7.78
+14.8
+Camera + detected wrists + detected 2D body keypoints
+Comet-B (SMPL)
+103.4
+6.47
+78.3
+0.0
+0.0
+130.7
+50.0
+10.18
+123.7
+41
+270
+0.10
+0.11
+127.4
+5.86
+68.5
+6.98
+35.9
+Comet-B (SOMA)
+114.5
+5.85
+69.2
+0.0
+0.0
+149.2
+48.8
+10.78
+130.5
+43
+300
+0.11
+0.13
+132.6
+5.07
+57.5
+6.01
+24.8
+Comet-L (SOMA)
+112.9
+6.00
+69.6
+0.0
+0.0
+142.0
+47.2
+10.51
+124.7
+48
+396
+0.12
+0.17
+131.6
+4.98
+55.1
+8.17
+16.3
+Table S3. Ablation of Comet-B (SOMA) on motion-capture benchmarks with clean camera, wrist, and 2D body keypoint observations.
+This table extends Tab. 3 of the main paper (top) with three variants (bottom): with the observations given to the denoiser as a separate
+input instead of imputed, with a pelvis-rooted instead of a camera-rooted skeleton, and with the 2D keypoints applied by re-aiming the
+joints to them instead of imputed. We omit the camera errors, which are zero for all variants except the pelvis-rooted skeleton without IK
+optimization (32.6 / 39.7 mm and 0.94 / 0.94◦on Bones Seed / AMASS). The metrics are described in Sec. 4 of the main paper and in
+Sec. B.
+Bones Seed [9]
+AMASS [45]
+Body
+Wrist
+Feet
+Body
+Wrist
+Feet
+Method
+MPJPE
+angle
+reproj.
+pos.
+rot.
+angle
+MPJPE
+angle
+reproj.
+pos.
+rot.
+angle
+mm↓
+deg↓
+px↓
+mm↓
+deg↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+mm↓
+deg↓
+px↓
+mm↓
+deg↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+Comet-B (SOMA)
+41.5
+2.04
+13.7
+0.1
+0.0
+0.97
+5.64
+17.6
+72.6
+1.85
+12.5
+0.2
+0.0
+1.09
+7.82
+6.2
+w/o text-to-motion pretraining
+47.8
+2.11
+14.9
+0.1
+0.0
+0.91
+6.19
+17.6
+75.6
+1.74
+12.3
+0.1
+0.0
+1.02
+9.89
+7.3
+w/o separate clean/noisy masks
+48.1
+2.28
+16.3
+0.2
+0.0
+1.10
+6.02
+18.9
+75.7
+1.93
+13.3
+0.2
+0.0
+1.31
+9.23
+4.9
+w/o IK optimization
+42.1
+2.05
+13.7
+4.7
+0.0
+0.97
+5.65
+17.1
+73.0
+1.83
+12.2
+5.3
+0.0
+1.09
+7.83
+6.1
+w/ observations as separate input
+47.7
+2.41
+16.2
+0.1
+0.0
+1.31
+7.04
+19.0
+76.0
+2.00
+13.8
+0.2
+0.0
+1.27
+10.46
+8.4
+w/o IK optimization
+48.4
+2.41
+16.3
+4.6
+0.0
+1.31
+7.04
+19.4
+76.5
+1.99
+13.6
+5.3
+0.0
+1.27
+10.46
+8.3
+w/ pelvis-rooted skeleton
+50.5
+3.06
+20.9
+0.1
+0.0
+1.48
+8.10
+16.5
+82.1
+2.70
+18.4
+0.2
+0.0
+1.18
+11.33
+6.7
+w/o IK optimization
+65.7
+4.50
+36.0
+33.1
+2.5
+2.72
+7.46
+15.0
+96.5
+3.98
+28.0
+40.2
+2.6
+2.35
+10.32
+6.7
+w/ re-aiming joints to keypoints
+44.0
+3.26
+23.0
+0.1
+0.0
+3.11
+6.14
+15.3
+77.0
+3.58
+27.5
+0.2
+0.0
+2.85
+8.82
+5.5
+8
+
+
+Table S4. Ablation of the noise-aware design of Comet-B (SOMA) on real-world benchmarks with detected wrists and 2D body keypoints.
+This table extends Tab. 4 of the main paper with all metrics and two more noise scales. (bottom) Scaling the test-time noise levels. As
+in Tab. S2, the wrist position errors (gray) mainly reflect the detections. We omit the camera errors, which are zero for all variants. The
+metrics are described in Sec. 4 of the main paper and in Sec. B.
+Ego-Exo4D [22]
+OmniEgoDB [15]
+Body
+Wrist
+Feet
+Body
+Wrist
+Feet
+Method
+MPJPE angle reproj.
+pos.
+jerk
+pass. angle
+MPJPE angle reproj.
+pos.
+jerk
+pass. angle
+mm↓
+deg↓
+px↓
+mm↓m/s3 ↓
+↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+mm↓
+deg↓
+px↓
+mm↓m/s3 ↓
+↓
+deg↓
+Foot
+skate
+cm/s↓
+Self-
+pene.
+cm3 ↓
+Comet-B (SOMA)
+125.1
+6.57
+51.9
+148.4
+54
+0.13
+5.09
+6.18
+30.0
+114.5
+5.85
+69.2
+149.2
+43
+0.11
+5.07
+6.01
+24.8
+w/o noise-aware training
+128.8
+6.55
+51.7
+151.2
+132
+0.44
+5.28
+8.29
+30.4
+117.5
+5.80
+68.9
+146.9
+307
+0.57
+4.94
+8.32
+38.6
+Scaled test-time noise levels
+×0.25
+127.4
+5.88
+42.5
+149.0
+55
+0.13
+4.47
+7.67
+59.4
+120.2
+5.65
+66.9
+146.8
+50
+0.13
+4.82
+6.60
+33.3
+×0.5
+122.7
+5.79
+42.1
+149.1
+54
+0.13
+4.34
+7.12
+44.0
+117.1
+5.59
+66.1
+147.3
+46
+0.12
+4.76
+6.32
+29.1
+×0.75
+121.7
+5.84
+43.2
+148.7
+54
+0.13
+4.50
+6.58
+36.2
+115.4
+5.65
+66.9
+148.3
+44
+0.11
+4.86
+6.15
+26.9
+×1 (ours)
+125.1
+6.57
+51.9
+148.4
+54
+0.13
+5.09
+6.18
+30.0
+114.5
+5.85
+69.2
+149.2
+43
+0.11
+5.07
+6.01
+24.8
+×1.5
+141.3
+9.52
+81.6
+148.0
+53
+0.13
+7.49
+5.72
+18.6
+115.3
+6.80
+83.8
+150.8
+41
+0.10
+5.88
+5.83
+21.3
+×2
+146.2
+10.33
+89.4
+148.0
+53
+0.13
+8.32
+5.67
+20.2
+117.9
+7.92
+98.8
+152.4
+40
+0.10
+7.05
+5.72
+21.1
+×4
+145.9
+10.35
+89.5
+147.6
+53
+0.13
+8.28
+5.67
+20.0
+118.5
+8.14
+102.1
+153.9
+39
+0.10
+7.08
+5.72
+19.1
+9
+
+
+References
+[1] Hiroyasu Akada, Jian Wang, Soshi Shimada, Masaki Taka-
+hashi, Christian Theobalt, and Vladislav Golyanik.
+Un-
+realEgo: A new dataset for robust egocentric 3D human mo-
+tion capture. In ECCV, pages 1–17, 2022. 2, 3
+[2] Hiroyasu Akada, Jian Wang, Vladislav Golyanik, and Chris-
+tian Theobalt. Bring your rear cameras for egocentric 3D
+human pose estimation. In ICCV, pages 9497–9507, 2025. 3
+[3] Sadegh Aliakbarian, Fatemeh Saleh, David Collier, Pash-
+mina Cameron, and Darren Cosker. HMD-NeMo: Online
+3D avatar motion generation from sparse observations. In
+ICCV, pages 9588–9597, 2023. 3
+[4] Prithviraj Banerjee,
+Sindi
+Shkodrani,
+Pierre
+Moulon,
+Shreyas Hampali, Shangchen Han, Fan Zhang, Linguang
+Zhang, Jade Fountain, Edward Miller, Selen Basol, et al.
+HOT3D: Hand and object tracking in 3D from egocentric
+multi-view videos. In CVPR, 2025. 2
+[5] Omer Bar-Tal, Lior Yariv, Yaron Lipman, and Tali Dekel.
+Multidiffusion: Fusing diffusion paths for controlled image
+generation. arXiv preprint arXiv:2302.08113, 2023. 6, 1
+[6] German Barquero, Nadine Bertsch, Manojkumar Marram-
+reddy, Carlos Chac´on, Filippo Arcadu, Ferran Rigual,
+Nicky Sijia He, Cristina Palmero, Sergio Escalera, Yuting
+Ye, and Robin Kips. From sparse signal to smooth motion:
+Real-time motion generation with rolling prediction models.
+In CVPR, pages 1850–1860, 2025. 3
+[7] Parishad BehnamGhader, Vaibhav Adlakha, Marius Mos-
+bach, Dzmitry Bahdanau, Nicolas Chapados, and Siva
+Reddy. Llm2vec: Large language models are secretly pow-
+erful text encoders. arXiv preprint arXiv:2404.05961, 2024.
+6, 1
+[8] Bones Studio.
+BONES RP01:
+Ground truth at scale.
+https://bones.studio/datasets#rp01, 2026.
+Accessed: 2026-11-10. 6, 1, 4
+[9] Bones Studio. BONES-SEED: Skeletal everyday embodied
+dataset. https://bones.studio/datasets/seed,
+2026. Accessed: 2026-11-10. 2, 6, 7, 8
+[10] Andrea Boscolo Camiletto, Jian Wang, Eduardo Alvarado,
+Rishabh Dabral, Thabo Beeler, Marc Habermann, and Chris-
+tian Theobalt.
+FRAME: Floor-aligned representation for
+avatar motion from egocentric video.
+In CVPR, pages
+17497–17507, 2025. 3
+[11] Angela Castillo, Maria Escobar, Guillaume Jeanneret, Al-
+bert Pumarola, Pablo Arbel´aez, Ali Thabet, and Artsiom
+Sanakoyeu. Bodiffusion: Diffusing sparse observations for
+full-body human motion synthesis. In ICCVW, pages 4223–
+4233, 2023. 2, 3
+[12] Boyuan Chen, Diego Mart´ı Mons´o, Yilun Du, Max Sim-
+chowitz, Russ Tedrake, and Vincent Sitzmann.
+Diffusion
+forcing: Next-token prediction meets full-sequence diffu-
+sion. NeurIPS, 37:24081–24125, 2024. 3
+[13] Chao-Yeh Chen, Tiffany Chen, Lin Duan, Tianyi Hu, Yu-
+Hsiang Huang, Umar Iqbal, Jiefeng Li, Edy Lim, Yanchen
+Liu, Yihan Pang, et al.
+Egohand: Monocular 3d hand
+reconstruction from egocentric video.
+arXiv preprint
+arXiv:2610.30293, 2026. 2
+[14] Seunggeun Chi, Pin-Hao Huang, Enna Sachdeva, Hengbo
+Ma, Karthik Ramani, and Kwonjoon Lee. Estimating ego-
+body pose from doubly sparse egocentric video data.
+In
+NeurIPS, pages 55178–55203, 2024. 3
+[15] Kyungwon Cho, Jeonghyeon Na, and Hanbyul Joo.
+Om-
+niEgoCap: Device-agnostic sequence-level egocentric mo-
+tion reconstruction. In NeurIPS, 2026. 2, 3, 5, 6, 7, 8, 9
+[16] Setareh Cohan, Guy Tevet, Daniele Reda, Xue Bin Peng, and
+Michiel van de Panne. Flexible motion in-betweening with
+diffusion models. In SIGGRAPH, pages 1–9, 2024. 3
+[17] Hanz Cuevas-Velasquez, Charlie Hewitt, Sadegh Aliakbar-
+ian, and Tadas Baltruˇsaitis. SimpleEgo: Predicting proba-
+bilistic body pose from egocentric cameras. In 3DV, pages
+1446–1455, 2024. 2, 3
+[18] Peng Dai, Yu Zhang, Yiqiang Feng, Zhen Fan, and Yang
+Zhang. Egocentric visibility-aware human pose estimation.
+In CVPR, pages 7047–7057, 2026. 2, 3
+[19] Yuming Du, Robin Kips, Albert Pumarola, Sebastian Starke,
+Ali Thabet, and Artsiom Sanakoyeu.
+Avatars grow legs:
+Generating smooth human motion from sparse tracking in-
+puts with diffusion model. In CVPR, pages 481–490, 2023.
+2, 3
+[20] Jakob Engel, Kiran Somasundaram, Michael Goesele, Albert
+Sun, Alexander Gamino, Andrew Turner, Arjang Talattof,
+Arnie Yuan, Bilal Souti, Brighid Meredith, et al. Project aria:
+A new tool for egocentric multi-modal ai research. arXiv
+preprint arXiv:2308.13561, 2023. 4, 7
+[21] Katie Everett, Lechao Xiao, Mitchell Wortsman, Alexan-
+der A Alemi, Roman Novak, Peter J Liu, Izzeddin Gur,
+Jascha Sohl-Dickstein, Leslie Pack Kaelbling, Jaehoon Lee,
+et al. Scaling exponents across parameterizations and opti-
+mizers. arXiv preprint arXiv:2407.05872, 2024. 1
+[22] Kristen Grauman, Andrew Westbury, Lorenzo Torresani,
+Kris Kitani, Jitendra Malik, Triantafyllos Afouras, Kumar
+Ashutosh, Vijay Baiyya, Siddhant Bansal, Bikram Boote,
+et al. Ego-exo4d: Understanding skilled human activity from
+first-and third-person perspectives. In CVPR, pages 19383–
+19400, 2024. 2, 7, 8, 9
+[23] Chuan Guo, Shihao Zou, Xinxin Zuo, Sen Wang, Wei Ji,
+Xingyu Li, and Li Cheng. Generating diverse and natural
+3d human motions from text. In CVPR, pages 5152–5161,
+2022. 3, 6, 1
+[24] Chuan Guo, Yuxuan Mu, Muhammad Gohar Javed, Sen
+Wang, and Li Cheng. MoMask: Generative masked mod-
+eling of 3D human motions. In CVPR, pages 1900–1910,
+2024. 3
+[25] Vladimir Guzov, Yifeng Jiang, Fangzhou Hong, Gerard
+Pons-Moll, Richard Newcombe, C Karen Liu, Yuting Ye,
+and Lingni Ma. Hmd2: Environment-aware motion gener-
+ation from single egocentric head-mounted device. In 3DV,
+pages 1394–1405, 2025. 2, 3
+[26] Alex Henry, Prudhvi Raj Dachapally, Shubham Shantaram
+Pawar, and Yuxuan Chen.
+Query-key normalization for
+transformers. In Findings of EMNLP, 2020. 1
+[27] Jonathan Ho and Tim Salimans.
+Classifier-free diffusion
+guidance. arXiv preprint arXiv:2207.12598, 2022. 6, 1
+[28] Fangzhou Hong, Vladimir Guzov, Hyo Jin Kim, Yuting Ye,
+Richard Newcombe, Ziwei Liu, and Lingni Ma.
+Egolm:
+10
+
+
+Multi-modal language model of egocentric motions.
+In
+CVPR, pages 5344–5354, 2025. 2, 3
+[29] Jiahui Huang, Qunjie Zhou, Hesam Rabeti, Aleksandr Ko-
+rovko, Huan Ling, Xuanchi Ren, Tianchang Shen, Jun Gao,
+Dmitry Slepichev, Chen-Hsuan Lin, Jiawei Ren, Kevin Xie,
+Joydeep Biswas, Laura Leal-Taixe, and Sanja Fidler. Vipe:
+Video pose engine for 3d geometric perception. In NVIDIA
+Research Whitepapers, 2025. 4
+[30] Inwoo Hwang, Bing Zhou, Young Min Kim, Jian Wang, and
+Chuan Guo. SceneMI: Motion in-betweening for modeling
+human-scene interactions. In ICCV, pages 6034–6045, 2025.
+3
+[31] Inwoo Hwang, Donggeun Lim, Hojun Jang, and Young Min
+Kim.
+EgoForce: Robust online egocentric motion recon-
+struction via diffusion forcing. In NeurIPS, 2026. 2, 3
+[32] Jiaxi Jiang, Paul Streli, Huajian Qiu, Andreas Fender, Larissa
+Laich, Patrick Snape, and Christian Holz. Avatarposer: Ar-
+ticulated full-body pose tracking from sparse motion sens-
+ing. In ECCV, pages 443–460, 2022. 2, 3
+[33] Jiaxi Jiang, Paul Streli, Manuel Meier, and Christian Holz.
+Egoposer: Robust real-time egocentric pose estimation from
+sparse and intermittent observations everywhere. In ECCV,
+pages 277–294, 2024. 2, 3
+[34] Korrawe Karunratanakul, Konpat Preechakul, Supasorn
+Suwajanakorn, and Siyu Tang. Guided motion diffusion for
+controllable human motion synthesis. In ICCV, pages 2151–
+2162, 2023. 3
+[35] Korrawe Karunratanakul, Konpat Preechakul, Emre Aksan,
+Thabo Beeler, Supasorn Suwajanakorn, and Siyu Tang. Op-
+timizing diffusion noise can serve as universal motion priors.
+In CVPR, pages 1334–1345, 2024. 3
+[36] Jihyun Lee, Weipeng Xu, Alexander Richard, Shih-En Wei,
+Shunsuke Saito, Shaojie Bai, Te-Li Wang, Minhyuk Sung,
+Tae-Kyun Kim, and Jason Saragih.
+REWIND: Real-time
+egocentric whole-body motion diffusion with exemplar-
+based identity conditioning.
+In CVPR, pages 7095–7104,
+2025. 3
+[37] Jiaman Li, Karen Liu, and Jiajun Wu. Ego-body pose estima-
+tion via ego-head pose estimation. In CVPR, pages 17142–
+17151, 2023. 2, 3
+[38] Jiefeng Li, Ye Yuan, Davis Rempe, Haotian Zhang, Pavlo
+Molchanov, Cewu Lu, Jan Kautz, and Umar Iqbal. COIN:
+Control-inpainting diffusion prior for human and camera
+motion estimation. In ECCV, pages 426–446, 2024. 3
+[39] Jiefeng Li, Jinkun Cao, Haotian Zhang, Davis Rempe, Jan
+Kautz, Umar Iqbal, and Ye Yuan. GENMO: A GENeralist
+model for human MOtion. In ICCV, pages 11766–11776,
+2025. 3
+[40] Minghao Liu and Tutian Tang. OmniPoser: Flexible human
+motion recovery in the wild with masked flow matching. In
+ECCV, pages 1–19, 2026. 3
+[41] Yufei Liu, Xixi Wang, Hao Li, Ganlong Zhao, Kaitong Cai,
+Chengkai Jin, Chunxiao Liu, Jianbo Liu, Siyuan Huang, Xin-
+gang Pan, and Hongsheng Li. Ace-ego-hand: Repurposing
+video diffusion models for occlusion-robust egocentric 3d
+hand motion recovery, 2026. 4, 7, 2
+[42] Matthew Loper, Naureen Mahmood, Javier Romero, Ger-
+ard Pons-Moll, and Michael J. Black.
+SMPL: A skinned
+multi-person linear model.
+ACM Trans. Graphics (Proc.
+SIGGRAPH Asia), 34(6):248:1–248:16, 2015. 4, 6
+[43] Zhengyi Luo et al.
+SONIC: Supersizing motion tracking
+for natural humanoid whole-body control.
+arXiv preprint
+arXiv:2511.07820, 2025. 4
+[44] Lingni Ma, Yuting Ye, Fangzhou Hong, Vladimir Guzov,
+Yifeng Jiang, Rowan Postyeni, Luis Pesqueira, Alexander
+Gamino, Vijay Baiyya, Hyo Jin Kim, et al.
+Nymeria: A
+massive collection of multimodal egocentric daily motion in
+the wild. In ECCV, pages 445–465, 2024. 2
+[45] Naureen Mahmood, Nima Ghorbani, Nikolaus F Troje, Ger-
+ard Pons-Moll, and Michael J Black. Amass: Archive of mo-
+tion capture as surface shapes. In ICCV, pages 5442–5451,
+2019. 2, 6, 7, 1, 8
+[46] Chaitanya Patel, Hiroki Nakamura, Yuta Kyuragi, Kazuki
+Kozuka, Juan Carlos Niebles, and Ehsan Adeli. Uniegomo-
+tion: A unified model for egocentric motion reconstruction,
+forecasting, and generation. In ICCV, pages 10318–10329,
+2025. 2, 3, 7
+[47] Chaitanya Patel,
+Yusuke Kato,
+Rin Takahira,
+Kazuki
+Kozuka, Juan Carlos Niebles, and Ehsan Adeli. EgoMo3R:
+Joint egocentric motion and scene reconstruction.
+In
+NeurIPS, 2026. 3
+[48] Georgios Pavlakos, Dandan Shan, Ilija Radosavovic, Angjoo
+Kanazawa, David Fouhey, and Jitendra Malik. Reconstruct-
+ing hands in 3D with transformers. In CVPR, pages 9826–
+9836, 2024. 4
+[49] Ekkasit Pinyoanuntapong, Pu Wang, Minwoo Lee, and Chen
+Chen. MMM: Generative masked motion model. In CVPR,
+pages 1546–1555, 2024. 3
+[50] Ekkasit Pinyoanuntapong, Muhammad Usama Saleem, Kor-
+rawe Karunratanakul, Pu Wang, Hongfei Xue, Chen Chen,
+Chuan Guo, Junli Cao, Jian Ren, and Sergey Tulyakov.
+MaskControl: Spatio-temporal control for masked motion
+synthesis. In ICCV, pages 9955–9965, 2025. 3
+[51] Davis Rempe, Mathis Petrovich, Ye Yuan, Haotian Zhang,
+Xue Bin Peng, Yifeng Jiang, Tingwu Wang, Umar Iqbal,
+David Minor, Michael de Ruyter, et al.
+Kimodo: Scal-
+ing controllable human motion generation. arXiv preprint
+arXiv:2603.15546, 2026. 2, 3, 5, 6, 1
+[52] Javier Romero, Dimitrios Tzionas, and Michael J. Black.
+Embodied hands: Modeling and capturing hands and bodies
+together. ACM Transactions on Graphics (Proc. SIGGRAPH
+Asia), 36(6), 2017. 1
+[53] Jun Saito, Jiefeng Li, Michael de Ruyter, Miguel Guer-
+rero, Edy Lim, Ehsan Hassani, Roger Blanco Ribera, Hyejin
+Moon, Magdalena Dadela, Marco Di Lucca, et al. Soma:
+Unifying parametric human body models.
+arXiv preprint
+arXiv:2603.16858, 2026. 4, 6, 1
+[54] Yonatan Shafir, Guy Tevet, Roy Kapon, and Amit H.
+Bermano. Human motion diffusion as a generative prior. In
+ICLR, pages 8717–8733, 2024. 3
+[55] Jiaming
+Song,
+Chenlin
+Meng,
+and
+Stefano
+Ermon.
+Denoising diffusion implicit models.
+arXiv preprint
+arXiv:2010.02502, 2020. 6, 1
+[56] Guy Tevet, Sigal Raab, Brian Gordon, Yonatan Shafir,
+Daniel Cohen-Or, and Amit H. Bermano. Human motion
+diffusion model. In ICLR, 2023. 3
+11
+
+
+[57] Emanuel Todorov, Tom Erez, and Yuval Tassa. MuJoCo: A
+physics engine for model-based control. In IEEE/RSJ In-
+ternational Conference on Intelligent Robots and Systems
+(IROS), pages 5026–5033, 2012. 4
+[58] Denis Tome, Patrick Peluse, Lourdes Agapito, and Hernan
+Badino. xR-EgoPose: Egocentric 3D human pose from an
+HMD camera. In ICCV, pages 7727–7737, 2019. 2, 3, 7
+[59] Unitree Robotics. Unitree G1 humanoid robot. https:
+//www.unitree.com/g1/, 2024. Accessed: 2026-11-
+10. 4
+[60] Tom Van Wouwe, Seunghwan Lee, Antoine Falisse, Scott
+Delp, and C. Karen Liu. DiffusionPoser: Real-time human
+motion reconstruction from arbitrary sparse sensors using
+autoregressive diffusion. In CVPR, pages 2513–2523, 2024.
+3
+[61] Jian Wang, Lingjie Liu, Weipeng Xu, Kripasindhu Sarkar,
+and Christian Theobalt.
+Estimating egocentric 3D human
+pose in global space. In ICCV, pages 11480–11489, 2021. 3
+[62] Jian Wang, Diogo Luvizon, Weipeng Xu, Lingjie Liu, Kri-
+pasindhu Sarkar, and Christian Theobalt. Scene-aware ego-
+centric 3D human pose estimation. In CVPR, pages 13031–
+13040, 2023. 2, 3
+[63] Jian Wang, Zhe Cao, Diogo Luvizon, Lingjie Liu, Kri-
+pasindhu Sarkar, Danhang Tang, Thabo Beeler, and Chris-
+tian Theobalt. Egocentric whole-body motion capture with
+FisheyeViT and diffusion-based motion refinement.
+In
+CVPR, pages 777–787, 2024. 2, 3
+[64] Jian Wang, Rishabh Dabral, Diogo Luvizon, Zhe Cao,
+Lingjie Liu, Thabo Beeler, and Christian Theobalt. Ego4o:
+Egocentric human motion capture and understanding from
+multi-modal input. In CVPR, pages 22668–22679, 2025. 2
+[65] Shengze Wang, Michael Stengel, Tianye Li, Seonwook
+Park, Amrita Mazumdar, Koki Nagano, Alex Trevithick, and
+Shalini De Mello. Grounded-exo2ego: Structured semantic
+grounding for robust exocentric-to-egocentric video genera-
+tion. In NeurIPS, 2026. 7, 2
+[66] Akihisa Watanabe, Qing Yu, Edgar Simo-Serra, and Kent
+Fujiwara. ProjFlow: Projection sampling with flow matching
+for zero-shot exact spatial motion control. In CVPR, pages
+2305–2315, 2026. 3
+[67] Yiming Xie, Varun Jampani, Lei Zhong, Deqing Sun, and
+Huaizu Jiang. OmniControl: Control any joint at any time
+for human motion generation. In ICLR, pages 28176–28194,
+2024. 3
+[68] Weipeng Xu, Avishek Chatterjee, Michael Zollh¨ofer, Helge
+Rhodin, Pascal Fua, Hans-Peter Seidel, and Christian
+Theobalt. Mo2Cap2: Real-time mobile 3D motion capture
+with a cap-mounted fisheye camera.
+IEEE TVCG, 25(5):
+2093–2101, 2019. 2, 3
+[69] Yufei Xu, Jing Zhang, Qiming Zhang, and Dacheng Tao. Vit-
+pose: Simple vision transformer baselines for human pose
+estimation. NeurIPS, 35:38571–38584, 2022. 4, 7, 2
+[70] Chenhongyi Yang, Anastasia Tkach, Shreyas Hampali, Lin-
+guang Zhang, Elliot J. Crowley, and Cem Keskin. EgoPose-
+Former: A simple baseline for stereo egocentric 3D human
+pose estimation. In ECCV, pages 401–417, 2024. 3
+[71] Brent Yi, Vickie Ye, Maya Zheng, Yunqi Li, Lea M¨uller,
+Georgios Pavlakos, Yi Ma, Jitendra Malik, and Angjoo
+Kanazawa.
+Estimating body and hand motion in an ego-
+sensed world. In CVPR, pages 7072–7084, 2025. 2, 3, 5,
+6, 7, 8
+[72] Huajian Zeng, Chaohua Yao, Yuantai Zhang, Jiaqi Yang,
+Rolandos Alexandros Potamias, and Xingxing Zuo. Stable-
+Hand: Quality-aware flow matching for world-space dual-
+hand motion estimation from egocentric video. In NeurIPS,
+2026. 3
+[73] Jinglei Zhang, Jiankang Deng, Chao Ma, and Rolan-
+dos Alexandros Potamias. Hawor: World-space hand mo-
+tion reconstruction from egocentric videos. In CVPR, pages
+1805–1815, 2025. 7
+[74] Siwei Zhang, Bharat Lal Bhatnagar, Yuanlu Xu, Alexan-
+der Winkler, Petr Kadlecek, Siyu Tang, and Federica Bogo.
+RoHM: Robust human motion reconstruction via diffusion.
+In CVPR, pages 14606–14617, 2024. 3
+[75] Kaifeng Zhao, Gen Li, and Siyu Tang.
+DartControl: A
+diffusion-based autoregressive motion model for real-time
+text-driven motion control. In ICLR, pages 23569–23592,
+2025. 3
+[76] Kaifeng Zhao, Mathis Petrovich, Haotian Zhang, Tingwu
+Wang, Siyu Tang, and Davis Rempe. Autoregressive diffu-
+sion with hybrid representation for interactive human motion
+generation. ACM TOG, 45(4):86:1–86:14, 2026. 3, 1
+[77] Yi Zhou, Connelly Barnes, Jingwan Lu, Jimei Yang, and Hao
+Li. On the continuity of rotation representations in neural
+networks. In CVPR, pages 5745–5753, 2019. 4
+12

@@ -1,0 +1,2438 @@
+Anatomy-Guided Tokenization for 3D Medical Vision–Language Learning
+Fabian Ozga1
+Wenxuan Li2,3,4
+Pedro R. A. S. Bassi2,3,4
+Zongwei Zhou2
+Arkadiusz Sitek3,4
+Łukasz Struski1
+Jacek Tabor1
+Szymon Płotka1
+1Jagiellonian University
+2Johns Hopkins University
+3Massachusetts General Hospital
+4Harvard Medical School
+1
+Anatomy
+2
+Tokens
+3
+Scan order
+What the model reads
+Findings
+STANDARD 3D VLM
+external model
+AG-VLM (OURS)
+in-model
+CT volume
+liver
+kidney
+spleen
+pancreas
+background
+other
+first → last
+Figure 1. Comparison between standard 3D VLM vs. our proposed AG-VLM. Each column is one stage. Anatomy: anatomy-aware
+models obtain organ masks from a separate segmentation network; AG-VLM predicts them inside the same network. Tokens: uniform
+12 mm patches everywhere vs. 6–48 mm blocks guided by the predicted anatomy. Scan order: every token is colored by its position in
+the sequence; raster order sweeps through the volume regardless of anatomy, whereas AG-VLM scans organ by organ. What the sequence
+model reads? 24 consecutive tokens of each sequence, read row by row, each shown as a 36 mm coronal CT crop through the token (white
+square: token extent; frame and tint: the token’s organ; grey frame: background). In raster order, organs and background alternate; in
+AG-VLM’s order, one organ follows the other (here the spleen, then the kidney). Adaptive tokens and the dropped background run shorten
+the sequence from 26.9k to 6.0k tokens for this Merlin test study.
+Abstract
+Uniform patching and raster serialization in 3D medical
+vision–language models allocate tokens independently of
+anatomy and can interleave organ-specific evidence with
+background.
+We introduce the Anatomy-Guided Vision–
+Language Model (AG-VLM), which uses internally pre-
+dicted anatomy to guide token allocation, sequence con-
+struction, and feature aggregation. Adaptive patching al-
+locates finer spatial resolution to anatomical structures and
+reduces token allocation to background regions. Anatomi-
+cal token sorting groups tokens by organ identity while re-
+taining spatial ordering within each organ, forming con-
+tiguous anatomical subsequences for a bidirectional state-
+space backbone. An anatomy-guided readout then aggre-
+gates contextualized organ representations for alignment
+with corresponding radiology report text. These compo-
+nents integrate anatomical localization and volumetric en-
+coding within a single network, without requiring exter-
+nally supplied segmentation masks at inference. We train
+AG-VLM on two publicly available datasets, Merlin and
+CancerVerse, and evaluate zero-shot and supervised dis-
+1
+arXiv:2612.19862v1  [eess.IV]  12 Dec 2026
+
+
+ease classification, alongside downstream anatomical seg-
+mentation probing. Qualitative comparisons further show
+that AG-VLM grounds zero-shot classification in the rele-
+vant anatomy, concentrating finding-specific score contri-
+butions within the target organs, while competing VLMs ex-
+hibit more diffuse and off-organ activations. Code for AG-
+VLM is publicly available at https://github.com/
+gmum/AGVLM.
+1. Introduction
+Many patch-based 3D medical vision-language models
+(VLMs) represent CT volumes using uniform, fixed-size
+blocks [8, 13, 36, 51].
+However, anatomical structures
+vary substantially in size, shape, and spatial extent, creating
+a mismatch between geometric tokenization and anatomi-
+cal organization. Fine patches preserve spatial detail but
+produce long sequences throughout the volume, whereas
+coarse patches may mix small structures with surround-
+ing tissue. Token ordering introduces a related limitation:
+raster serialization follows spatial coordinates, so tokens be-
+longing to the same organ can be interleaved with tokens
+from other structures. For sequential backbones, integrating
+organ-specific information may therefore require propagat-
+ing it through intervening tokens from unrelated tissues.
+Recent medical VLMs incorporate anatomy through re-
+gional image–text alignment, organ-specific pooling, or
+anatomy-conditioned feature processing [7, 10, 26, 30, 35,
+36]. Although these approaches improve anatomical guid-
+ance, using anatomy to supervise or aggregate features does
+not necessarily adapt the spatial resolution or ordering of
+the encoder’s input tokens. Approaches that additionally
+require external organ masks at inference introduce a sepa-
+rate segmentation stage before VLM processing. As illus-
+trated in Figure 2, these distinctions motivate using anatomy
+to guide both token allocation and sequence organization,
+reflecting the anatomy-centered interpretation of scans in
+clinical practice [25].
+To address these limitations, we introduce the Anatomy-
+Guided Vision-Language Model (AG-VLM), which pre-
+dicts organ masks internally and uses them to guide tok-
+enization and sequence construction. Our Adaptive Patch-
+ing strategy allocates smaller blocks to anatomical struc-
+tures and larger blocks to background, reducing the number
+of tokens devoted to less informative regions. Our Anatom-
+ical Token Sorting strategy then groups tokens by organ
+identity, presenting each organ as a contiguous subsequence
+to the sequence model.
+Together, these components in-
+tegrate anatomical localization, adaptive tokenization, and
+sequence organization within a single model, without re-
+quiring an external segmentation network at inference. We
+evaluate the resulting representations on abnormality and
+disease classification, alongside anatomical segmentation
+probing. In summary, our main contributions are as follows:
+1. Anatomy-guided tokenization and ordering. We in-
+troduce Adaptive Patching and Anatomical Token Sort-
+ing to adapt token resolution to predicted anatomy and
+group tokens by organ identity. Together, these opera-
+tions reduce token allocation to background regions and
+present each organ as a contiguous subsequence.
+2. Integrated anatomy prediction.
+AG-VLM predicts
+coarse organ maps internally and uses them to guide to-
+kenization and ordering within the same forward pass.
+This integrates anatomical localization and volume en-
+coding in a single network, without requiring an external
+segmenter or precomputed organ masks at inference.
+3. Efficient 3D vision-language modeling.
+We com-
+bine anatomy-guided tokenization and ordering with
+a Mamba-based backbone for efficient CT encoding.
+We evaluate the resulting representations across disease
+classification, abnormality classification, and anatomical
+probing.
+We train and evaluate AG-VLM on two publicly avail-
+able computed tomography (CT) datasets, including Merlin
+[5] and CancerVerse [21], comprising 49,662 scans across
+32,194 patients. Experimental results demonstrate that AG-
+VLM consistently surpasses baseline medical VLMs across
+zero-shot abnormality and disease classification, as well
+as anatomical probing tasks in multimodal representation
+learning. Notably, AG-VLM exhibits a strong capability for
+accurate clinical finding identification in zero-shot classifi-
+cation settings.
+2. Related Work
+Medical Vision-Language Models (MedVLMs).
+Med-
+VLMs learn transferable representations from medical im-
+ages and associated text. Contrastive approaches align vi-
+sual and textual representations [14, 41, 49, 50], while
+instruction-tuned models connect visual encoders to lan-
+guage models for question answering and interactive in-
+terpretation [20, 27, 34]. Extending these approaches to
+volumetric CT requires capturing 3D context while asso-
+ciating localized abnormalities with report content. Strate-
+gies include selecting representative slices [40] and trans-
+ferring knowledge from 2D radiographs to volumetric en-
+coders [6]. Native volumetric models learn directly from
+CT–report pairs. CT-CLIP [13] learns scan-level image–text
+alignment for zero-shot classification and retrieval, while
+Merlin [5] additionally incorporates structured electronic
+health record supervision. Generative frameworks, includ-
+ing RadFM [43], M3D [1], and CT-CHAT [13], connect
+volumetric representations to language models for question
+answering and report generation. CTInstruct [19] combines
+multi-granular visual pretraining with instruction tuning for
+diagnosis, segmentation, and generation. These develop-
+ments establish the importance of representations that sup-
+2
+
+
+Merlin
+3D CNN, no tokens
+CT-CLIP
+uniform tokens, spatial +
+temporal attention
+HLIP
+uniform tokens, slice-level
+then scan-level attention
+SPECTRE
+uniform tokens in local
+windows + global transformer
+fVLM
+uniform tokens, organ pooling
+with external masks
+AG-VLM (ours)
+adaptive tokens, anatomy
+predicted in-model
+Figure 2. How the compared models process the same CT under the shared benchmark settings (field of view 320×256×320 voxels at
+1.5 mm). Merlin is a 3D CNN without tokens on a 224×224×320 crop. CT-CLIP, HLIP, SPECTRE and fVLM use uniform 163 tokens
+(24 mm) and differ in how they attend. CT-CLIP uses factorized spatial (highlighted row) and temporal (column) attention. HLIP attends
+within slices, then across the scan (bands). SPECTRE uses 96 mm windows plus a global combiner (thick lines). fVLM pools organs with
+external TotalSegmentator masks. AG-VLM uses 6–48 mm tokens placed by its own predicted anatomy.
+port both whole-scan interpretation and localized anatomi-
+cal reasoning.
+Anatomy-Guided Modeling.
+Anatomy-guided vision-
+language learning introduces regional structure by associ-
+ating anatomical representations with corresponding report
+descriptions. CT-GLIP [24], fVLM [36], and RADAR [48]
+investigate anatomical correspondence beyond global scan–
+report alignment. Mask-dependent approaches use predic-
+tions from pretrained segmenters, such as TotalSegmentator
+[42], to define regional inputs or extract anatomy-specific
+features. TotalFM [46] encodes organ-separated volumes,
+while anatomy-contextualized adaptation [17] constructs
+organ embeddings from frozen CT encoders and models
+their relationships. Other approaches introduce anatomi-
+cal grounding through different supervision and aggregation
+mechanisms. MedVista3D [23] studies multi-scale global
+and local alignment, while anatomical normality model-
+ing [7] emphasizes regional abnormalities. CT-DiagVLM
+[35] combines online organ-mask prediction with disease-
+level contrastive learning. Jolia [18] instead learns concept-
+specific cross-attention pooling without segmentation su-
+pervision, and ASAP [39] combines anatomical supervi-
+sion with semantically adaptive visual–textual alignment.
+Anatomical structure also supports complementary learning
+objectives. Mask-guided self-supervision uses spatial re-
+gions to learn volumetric representations [10]; AnatoMask
+[22] adapts pretraining masks using reconstruction diffi-
+culty; and AIC-Net [15] incorporates deformable anatom-
+ical priors into segmentation. Language grounding further
+enables text-prompted volumetric segmentation [33, 52],
+while segmentation and report supervision can support re-
+port generation and tumor segmentation, respectively [2, 3].
+AG-VLM uses anatomical predictions to determine token
+resolution and organ-wise ordering before the main se-
+quence backbone. Its anatomy predictor uses segmentation
+supervision during training, but generates the maps inter-
+nally at inference, removing the need for an external seg-
+mentation network.
+Efficient
+Volumetric
+Encoding.
+Processing
+high-
+resolution CT volumes requires efficient modeling of
+long spatial sequences.
+HLIP [51] organizes attention
+hierarchically across slices, scans, and studies. SPECTRE
+[8] combines local and global transformers [9] with
+self-distillation and vision-language alignment, making
+volumetric feature extraction more tractable. State-space
+models such as Mamba [11] provide an alternative mech-
+anism for long-sequence modeling. Related segmentation
+architectures
+explore
+mixture-of-experts
+designs
+with
+transformer [29] and Mamba [31, 44, 45] backbones.
+These developments motivate considering both the cost
+of processing tokens and how the token sequence is
+constructed.
+Figure 2 compares the evaluated CT en-
+coders under our benchmark configuration, highlighting
+differences in spatial partitioning, context aggregation, and
+reliance on external organ masks. AG-VLM combines a
+bidirectional state-space backbone with anatomy-guided
+spatial partitioning and serialization.
+Adaptive patching
+reduces token allocation to background regions, while
+organ-wise ordering places tokens with the same anatom-
+ical identity in contiguous subsequences.
+This couples
+efficient sequence modeling with explicit control over
+where tokens are allocated and how anatomical information
+enters the backbone.
+3. Methodology
+AG-VLM encodes a CT volume X ∈R1×D×H×W into
+K = 19 organ embeddings aligned with organ-specific re-
+port descriptions. The pipeline predicts anatomy, allocates
+variable-size tokens, orders them by organ identity, and ag-
+gregates their contextualized features (Figure 3). Anatomi-
+cal localization and visual encoding share one convolutional
+3
+
+
+INFERENCE
+TRAINING
+Predicted anatomy also weights the readout
+In-model anatomy
+1
+Adaptive tokens
+2
+Organ-wise scan
+3
+Anatomy readout
+4
+organ masks
+coarse
+fine
+first → last
+readout weight
+liver
+liver
+Bidirectional Mamba
+Output
+liver
+kidney
+spleen
+pancreas
+CT volume
+Convolutional
+Stem
+Dice vs. TotalSegmentator pseudo-masks
+Matched to the organ’s report sentence
+Figure 3. Overview of AG-VLM. AG-VLM uses internally predicted anatomy to guide CT tokenization, sequence organization, and
+readout, without requiring an external segmenter or precomputed organ masks at inference. Following a convolutional stem, the four
+anatomy-guided components (orange) comprise: (i) internal anatomy prediction, supervised with a Dice loss using TotalSegmentator
+masks; (ii) Adaptive Patching, which assigns finer blocks to predicted anatomical structures and coarser blocks to background; (iii) Anatom-
+ical Token Sorting, which groups tokens into contiguous organ-specific subsequences and removes background tokens; and (iv) anatomy-
+guided readout, which pools the bidirectional Mamba features using one query per organ, with pooling weights guided by predicted organ
+membership. Panels (iii) and (iv) illustrate the liver: (iii) shows token order within its subsequence (dark: first; yellow: last; white line:
+scan path), while (iv) shows the liver-query pooling weights (orange) and the TotalSegmentator reference outline (white). The resulting 19
+organ-specific embeddings are aligned with corresponding organ-level report sentences during pretraining and used for downstream tasks.
+Additional architectural and component details are provided in Appendix Figures 8 and 11–15.
+stem, allowing inference without an external segmenter or
+supplied masks. We describe the core operations below;
+formal partition properties and implementation details are
+provided in Appendices C–E.
+3.1. In-Model Anatomy Prediction
+A stride-8 convolutional stem produces a shared feature
+field F = Φstem(X). A decoder-free, pointwise anatomy
+head predicts K organ logits from F, while the same fea-
+tures are reused to embed visual tokens. Trilinear upsam-
+pling and a sigmoid yield organ probabilities, which are
+pooled onto a 43-voxel lattice:
+P = σ(Upsample(fmask(F))) ,
+P4 = stopgrad(AvgPool43(P)) .
+(1)
+Dice
+supervision
+against
+TotalSegmentator
+pseudo-
+masks [42] trains the anatomy head.
+The coarse lattice
+matches the finest token size:
+it supplies block-level
+anatomical guidance without an upsampling decoder. At
+inference, probabilities above 0.5 determine anatomical
+presence for partitioning and sorting; soft probabilities
+are retained for readout.
+During training tokenization
+follows a teacher-to-prediction schedule, where reference
+masks guide token sizes and sorting early in training, while
+the model’s own predicted anatomy takes over in later
+epochs and at inference. To preserve the anatomy head’s
+dedicated Dice supervision, gradients are detached from
+P4, preventing the alignment objective from influencing
+anatomical predictions through routing or readout weights.
+Importantly, the shared stem remains fully end-to-end
+trainable, receiving gradients from downstream objectives
+through its reuse as input to the Mamba trunk, as well as
+from anatomy supervision. Architecture and gradient paths
+are detailed in Appendix E.
+3.2. Adaptive Patching
+Uniform patching spends equal spatial resolution on small
+structures and homogeneous regions. We instead partition
+the volume into non-overlapping cubic blocks with edge
+lengths {32, 16, 8, 4} voxels. For each finest-grid cell c, an
+anatomical prior specifies a target edge length q(c): 4 for
+designated small structures, 8 for other labeled anatomy, 16
+for tissue without a labeled organ, and 32 for air. Tissue
+is identified using an intensity threshold of −900 HU; the
+small-structure set and exact rules are given in Appendix C.
+Starting from 323-voxel blocks, we recursively split a
+block B into eight equal children whenever:
+e(B) > e∗(B),
+e∗(B) = min
+c⊆B
+q(c),
+(2)
+where e(B) is its current edge length. Otherwise, the block
+4
+
+
+is retained as one token. This rule refines any block con-
+taining a cell that requires finer resolution, while retaining
+larger tokens elsewhere. The resulting leaves {Ωi}L
+i=1 tile
+the padded volume without overlap. Bottom-up pooling of
+anatomical statistics and top-down splitting require O(N)
+time and memory for N finest-grid cells. Appendix C gives
+the construction, proof, and complexity bound.
+3.3. Anatomical Token Sorting
+Token grid (one 2D slice)
+Morton order (baseline)
+Anatomy-first order (ours)
+spleen
+kidney
+liver
+background: dropped
+Figure 4. Anatomical token sorting on a toy 8×8 token grid.
+Morton (Z-curve) order interleaves the organs with background.
+Sorting by organ turns every organ, including both kidneys, into
+one contiguous run and keeps Morton order inside it. The back-
+ground forms the terminal run, which is dropped. In AG-VLM,
+the same key orders the 3D adaptive blocks.
+State-space models are sensitive to sequence order [11].
+Raster and Morton scans can interleave an organ’s tokens
+with unrelated anatomy and background.
+We therefore
+group tokens by organ identity and preserve Morton local-
+ity within each group [12]. Let f(c) ∈{0, . . . , K} be the
+anatomical label of cell c, with 0 denoting background. To-
+ken i receives the lowest nonzero label present in Ωi, or
+ai = 0 if none is present. This assignment is used only
+for ordering; readout retains multi-organ probabilities for
+boundary blocks.
+We sort tokens lexicographically by (νi, µ(si)), where
+si is the block’s lower corner, µ is its 3D Morton code [28],
+and νi = ai −1 for organs and νi = K for background
+(see Figure 4). Each organ consequently occupies one con-
+tiguous run, and background forms a terminal suffix. We
+discard this suffix before the trunk, leaving n ≤L tokens.
+Here, background includes all blocks with no labeled or-
+gan, regardless of block size. The sort costs O(L log L);
+its implementation and an illustrative comparison appear in
+Appendix D.
+3.4. Anatomy-Guided Vision–Language Learning
+Token encoding and sequence modeling. Each block is
+embedded from stem features fi sampled trilinearly at its
+normalized center ˜ci, its mean intensity µi, and learned tier
+and spatial embeddings:
+zi = Wv[fi ∥µi] + bv + eλi + Φ(˜ci).
+(3)
+Here, Φ is a learned, continuously sampled 3D positional
+field, so physical position is preserved after anatomical re-
+ordering. The ordered sequence is processed by a bidirec-
+tional Mamba-2 trunk with independent forward and back-
+ward mixers, whose updates are averaged within each resid-
+ual block. The output tokens {ti}n
+i=1 retain intra-organ con-
+text in both directions. Sampling, positional encoding, and
+the residual update are specified in Appendix E.
+Organ readout.
+For each organ k, we pool the de-
+tached anatomy probabilities over each block to obtain
+a spatial prior mk,i.
+A pointwise affinity head predicts
+ak,i = σ(MLP(ti)k) from contextual features. Their prod-
+uct Wk,i = mk,iak,i weights tokens for readout, combin-
+ing anatomical support with learned appearance affinity. A
+learned query qk aggregates the tokens through weighted
+cross-attention:
+ek = L2(gk CrossAttn(qk, {ti}; {Wk,i})) ,
+(4)
+where gk is an organ-specific projection. The affinity head
+receives binary cross-entropy supervision from reference
+token labels during training.
+Training objective. A frozen BiomedBERT encoder and
+a trainable linear projection produce normalized text em-
+beddings uk from organ-specific report sentences. For each
+organ, we apply a SigLIP-style loss [47] to all image–text
+pairs in a batch of b studies:
+Ltext =
+∑︂
+k
+1
+b2
+b
+∑︂
+j,l=1
+ℓBCE(Sjl
+k , yjl
+k ),
+Sjl
+k = exp(τ)⟨ej
+k, ul
+k⟩.
+(5)
+Here, ℓBCE takes logits and τ is a learned log-scale. A
+pair is positive if it comes from the same study or both
+studies are normal for organ k, avoiding false negatives be-
+tween normal organs. Organs cut by the field of view are
+excluded from alignment. Training combines this objec-
+tive with anatomy Dice loss and token-affinity binary cross-
+entropy; the anatomy head receives only Dice gradients.
+Appendix E details the supervision and readout.
+4. Experimental setup
+4.1. Dataset
+Pre-training. For training and evaluation, we utilize two
+3D abdominal CT datasets paired with clinical radiology re-
+ports, encompassing 49,662 volumetric scans in total: Can-
+cerVerse [21] (24,168 scans across 13,863 patients) and
+Merlin [4, 5] (25,494 scans). Overall, our combined train-
+ing set comprises 44,537 scans, integrating CancerVerse
+with the Merlin training split (20,369 scans). Evaluation
+is conducted strictly on Merlin’s test set of 5,125 scans.
+Downstream tasks. To evaluate downstream tasks, we use
+two publicly available datasets, including in-distribution
+AMOS-CT [16], and out-of-distribution, GEPAR3D [37].
+5
+
+
+Table 1. Classification performance and computational efficiency on the official Merlin test set. We compare baselines and AG-VLM
+using AUROC (%) for zero-shot and supervised abnormality and disease classification. Efficiency metrics include parameter count (M),
+computation (GFLOPs), GPU memory usage (GB), and throughput (voxels/s). Parameter counts exclude the text encoder. Bold indicates
+the highest AUROC in each classification column.
+Method
+Params
+FLOPS
+VRAM
+Throughput
+Zero-shot (AUC %)
+Supervised (AUC %)
+(M)
+(GFLOPs)
+(GB)
+(voxels/s)
+Abnormality
+Disease
+Abnormality
+Disease
+CT-CLIP [13]
+194.0
+366.3
+8.95
+1.90×109
+54.6
+64.3
+59.9
+62.7
+fVLM [36]
+99.2
+1381.3
+3.25
+9.48×108
+53.2
+65.1
+71.5
+77.0
+HLIP [51]
+94.3
+972.0
+2.51
+3.60×109
+68.0
+74.7
+67.2
+74.2
+Merlin [5]
+121.9
+2658.4
+12.50
+6.16×108
+66.8
+65.4
+71.0
+79.5
+SPECTRE [8]
+408.4
+4482.3
+7.29
+4.17×108
+60.2
+45.1
+71.9
+79.7
+AG-VLM
+99.4
+1441.2
+6.93
+4.06×108
+68.1
+76.7
+73.2
+80.0
+4.2. Implementation details
+We resample CT volumes to 1.5 mm isotropic voxel spac-
+ing, clip intensities to [−1000, 1000] Hounsfield Units
+(HU), and linearly scale them to [0, 1]. Volumes are cropped
+to at most 320×256×320 voxels, using random crops dur-
+ing training and center crops during evaluation. Training
+augmentation includes independent flips along each spatial
+axis with probability 0.5. AG-VLM uses Mamba-2 back-
+bone, blocks with a token dimension of 512 and an or-
+gan embedding dimension of 512. We train using AdamW
+for 40 epochs, with an effective batch size of 40, a learn-
+ing rate of 1e-4, and weight decay of 5e-2. We train AG-
+VLM and baseline methods with 4 × NVIDIA H100 94 GB
+VRAM. Additional implementation details are provided in
+Appendix E.
+4.3. Evaluation details
+Metrics. We report the area under the receiver operating
+characteristic curve (AUC) for both abnormality detection
+and disease classification under zero-shot and supervised
+evaluation, and the Dice similarity coefficient (DSC) for se-
+mantic segmentation. We assess computational efficiency
+via floating-point operations (FLOPs), peak GPU memory
+usage (VRAM), and throughput in voxels per second.
+Evaluation protocol.
+We evaluate classification on the
+Merlin test set. Merlin test masks label abdominal struc-
+tures, so all models are compared on the common panel of
+19 organs and 30 findings, keeping only units with at least
+20 positives. In the zero-shot setting, encoders are frozen;
+each study is represented by a study-level embedding and,
+for organ-grounded models, organ-pooled embeddings. Ab-
+normality is scored from one negative prompt and an organ-
+specific positive prompt ensemble using a logit-scaled soft-
+max over the maximum positive cosine. Disease is scored as
+the mean presence cosine minus the mean absence cosine.
+In the supervised setting, encoders are frozen, embeddings
+are standardized, and a balanced logistic-regression probe is
+trained with 5-fold stratified cross-validation. All methods
+share the same prompts, units, masks, and splits.
+Efficiency.
+Parameter counts exclude the text encoder.
+GFLOPs are measured per study with a PyTorch FLOP
+counter; custom state-space kernels are not intercepted, so
+the AG-VLM value is a lower bound. Peak VRAM and
+throughput are measured encode-only on preprocessed in-
+puts at batch size 8 on an H100 with bf16+TF32.
+Anatomical probing. We fine-tune each pretrained encoder
+with a lightweight decoder head on the target dataset. We
+report macro DSC over 16 AMOS organs and 33 GEPAR3D
+structures.
+Statistical significance.
+Statistical significance was as-
+sessed with the two-sided Wilcoxon–Mann–Whitney U test
+on per-unit AUROC.
+4.4. Zero-shot classification
+We assess the cross-modal alignment of our scan represen-
+tations through zero-shot abnormality and disease classi-
+fication on the Merlin abdominal CT test set [5]. Unlike
+linear probing or end-to-end fine-tuning, zero-shot evalua-
+tion directly measures whether visual features are seman-
+tically grounded in the text embedding space without re-
+lying on task-specific supervision. We score organ abnor-
+malities through a logit-scaled softmax between a negative
+prompt cosine and the max cosine of an organ-specific pos-
+itive ensemble, and score diseases as the mean presence-
+minus-absence ensemble cosine difference. We report the
+mean AUROC over 19 organs and 30 findings using study-
+level embeddings, alongside organ-pooled views for organ-
+grounded models.
+We compare AG-VLM with several
+MedVLM-based baselines, including Merlin [5], fVLM
+[36], HLIP [51], SPECTRE [8], and CT-CLIP [13]. As
+shown in Table 1, AG-VLM achieves the highest mean
+zero-shot AUROC among the evaluated models, reaching
+68.1% for abnormality classification and 76.7% for dis-
+ease classification. On abnormalities, AG-VLM performs
+similarly to HLIP (68.0%) and exceeds Merlin (66.8%) by
+6
+
+
+Figure 5. Qualitative attribution of zero-shot finding scores. For each finding, we compare token-level score contributions from AG-
+VLM, fVLM†, HLIP, and Merlin. Heatmaps show the strongest token activation along the anterior–posterior axis, overlaid on coronal CT
+views. Dashed contours denote target-organ silhouettes from reference masks for visual comparison. In the illustrated cases, AG-VLM
+exhibits more anatomically focused score contributions, while the competing methods also assign contributions to regions outside the target
+organs. †fVLM requires externally generated organ segmentation masks as additional input; AG-VLM predicts anatomy internally.
+1.3 percentage points. The advantage is more pronounced
+for disease classification, where AG-VLM improves over
+HLIP, the strongest baseline, by 2.0 points and over Mer-
+lin by 11.3 points. These results show stronger disease-
+level discrimination under the evaluated zero-shot protocol,
+alongside a marginal improvement in organ-level abnor-
+mality classification. AG-VLM achieves 73.2% and 80.0%
+AUROC for abnormality and disease classification, respec-
+tively, exceeding the strongest baseline, SPECTRE, by 1.3
+and 0.3 points. Thus, AG-VLM attains the highest reported
+AUROC across all four settings. The improvements of AG-
+VLM in Table 1 are statistically significant (p < 0.05) over
+all baselines, except HLIP on zero-shot abnormality and
+SPECTRE on supervised disease, where differences are not
+significant.
+4.5. Where does the evidence for a finding come
+from?
+A zero-shot classifier can be right for the wrong reasons: a
+scan embedding may score splenomegaly from body habitus
+or from the liver rather than from the spleen.
+We therefore measure which visual tokens carry the
+score of a disease prompt in AG-VLM and in the two next
+best competitors, HLIP and Merlin, on Merlin test scans.
+In each model, the image embedding is a sum of per-token
+terms and a token-free term, so the zero-shot score of a find-
+ing, the presence-minus-absence margin of the evaluation
+protocol, splits exactly into token activations, sd = ∑︁
+i ai+
+a0, without gradients or perturbations: through the readout
+of the finding’s organ in AG-VLM, as a class activation map
+in Merlin, and through the direct contributions of all atten-
+tion layers in HLIP. Figure 6 summarizes this quantitative
+attribution across findings on the Merlin test set, compar-
+0.3%
+1%
+3%
+10%
+30%
+100%
+share of attribution inside the target organ (+1 cm)
+Splenomegaly
+Hepatomegaly
+Hepatic steatosis
+Renal cyst
+Renal hypodensities
+Hydronephrosis
+Pancreatic atrophy
+Prostatomegaly
+Gallstones
+Bowel obstruction
+(a) Attribution in the target organ
+0%
+50%
+100%
+share of attribution
+AG-VLM
+HLIP
+Merlin
+fVLM
+22%
+83%
+81%
+50%
+66%
+3%
+3%
+32%
+target
+(b) Where it goes
+target organ (model colour)
+other labelled organs
+unlabelled tissue
+AG-VLM (ours)
+HLIP
+Merlin
+fVLM (input mask)
+chance: organ's volume share in the field of view
+Figure 6. Which tokens carry the score of a disease prompt.
+(a) Per finding, the share of the absolute token activation within
+1 cm of the target organ and its chance level, the organ’s share of
+the volume covered by the model’s tokens. (b) Where the activa-
+tion goes, averaged over the findings.
+ing how much absolute token activation concentrates within
+1 cm of the target organ relative to chance (a) and where ac-
+tivations fall on average (b), confirming that AG-VLM al-
+locates a larger share of its score to the target anatomy than
+competing baselines. Figure 5 shows qualitative examples
+for hepatic steatosis, hepatomegaly, gallstones, and renal
+cyst on Merlin test scans. For visualization, we project the
+strongest token activation along the anterior–posterior axis
+onto a coronal view; dashed contours indicate target-organ
+silhouettes derived from reference masks. In these exam-
+ples, AG-VLM’s strongest score contributions are concen-
+trated within the corresponding liver, gallbladder, or kid-
+ney regions, whereas HLIP and Merlin exhibit additional
+responses outside the target organs. These examples qual-
+7
+
+
+itatively illustrate the anatomical specificity of AG-VLM’s
+zero-shot readout.
+4.6. Probing anatomical transferability
+Table 2.
+Probing anatomical transferability through seg-
+mentation. AMOS-CT is in-domain and GEPAR3D is out-of-
+distribution relative to AG-VLM’s pretraining distribution. We re-
+port the DSC. Bold indicates the highest DSC on each dataset.
+Method
+AMOS-CT [16]
+GEPAR3D [37]
+CT-CLIP [13]
+39.0
+51.1
+HLIP [51]
+44.6
+46.7
+fVLM [36]
+40.8
+47.3
+Merlin [5]
+36.0
+35.6
+SPECTRE [8]
+34.5
+53.7
+AG-VLM
+49.4
+48.1
+We investigate whether AG-VLM can support dense
+anatomical prediction with a lightweight decoder. We attach
+a single-layer segmentation head to each pretrained visual
+encoder and jointly fine-tune the encoder and head on each
+target dataset. We evaluate on AMOS-CT and GEPAR3D,
+representing in-domain and external-domain downstream
+tasks relative to AG-VLM’s pretraining distribution. Re-
+sults are presented in Table 2.
+AG-VLM achieves the
+highest DSC on AMOS-CT (49.4%), exceeding HLIP, the
+strongest baseline, by 4.8 points. On GEPAR3D, it achieves
+48.1% DSC, ranking slightly below CT-CLIP (51.1%) and
+SPECTRE (53.7%). These results support AG-VLM’s abil-
+ity to adapt to anatomical segmentation with a single-layer
+decoder, including on a dataset outside its pretraining do-
+main.
+4.7. Ablation studies
+We perform ablation studies to investigate the impact of
+the key components of the AG-VLM models. Specifically,
+we run five configurations: (1) Drop keeps terminal back-
+ground tokens; (2) Adaptive investigates fixed partitioning
+by using a uniform 16-cubed grid; (3) Sort uses a standard
+raster scan order. (4) Affinity tests the token-affinity head by
+removing it entirely; (5) Small measures multi-scale han-
+dling by removing the 4-cubed small-organ tier partition.
+(0) is our AG-VLM model. Table 3 presents the quanti-
+tative results of our ablation studies on the Merlin test set
+for zero-shot classification of diseases and abnormalities.
+Table 3 shows that the full AG-VLM achieves the high-
+est AUROC for both abnormality and disease classification,
+with every ablated configuration performing below the com-
+plete model. Removing the token-affinity head (configura-
+tion 4) causes the largest degradation, reducing abnormality
+and disease AUROC by 6.9 and 8.6 percentage points, re-
+spectively. Retaining terminal background tokens (configu-
+Table 3. Ablation of AG-VLM components on the Merlin test
+set. We report mean AUROC (%; higher is better) for zero-shot
+abnormality and disease classification. Drop: background-token
+removal; Adaptive: variable-resolution patching; Sort: anatomi-
+cal token ordering; Affinity: token-affinity head; Small: 43 small-
+organ partitioning tier. ✓and ✗indicate enabled and disabled com-
+ponents, respectively. Configuration 0 is the full AG-VLM; each
+subsequent configuration disables one component.
+No.
+Configurations
+AUROC
+Drop
+Adaptive
+Sort
+Affinity
+Small
+Abnormality
+Disease
+0
+✓
+✓
+✓
+✓
+✓
+68.1
+76.7
+1
+✗
+✓
+✓
+✓
+✓
+64.5
+73.5
+2
+✓
+✗
+✓
+✓
+✓
+67.2
+75.7
+3
+✓
+✓
+✗
+✓
+✓
+67.4
+75.5
+4
+✓
+✓
+✓
+✗
+✓
+61.2
+68.1
+5
+✓
+✓
+✓
+✓
+✗
+67.5
+73.7
+ration 1) reduces performance by 3.6 and 3.2 points, sup-
+porting the benefit of excluding background tokens from
+the organ-wise sequence. Adaptive patching and anatom-
+ical ordering provide smaller, consistent gains across both
+tasks. Replacing adaptive partitioning with a uniform 163
+grid reduces abnormality and disease AUROC by 0.9 and
+1.0 points, respectively, while replacing anatomical sorting
+with raster ordering reduces them by 0.7 and 1.2 points. Re-
+moving the 43 small-organ tier decreases abnormality AU-
+ROC by 0.6 points and disease AUROC by 3.0 points, sug-
+gesting that the finest partitioning tier is particularly ben-
+eficial for disease discrimination.
+Together, these com-
+parisons support the contribution of anatomical guidance,
+background exclusion, and variable-resolution processing
+to the full model’s classification performance.
+5. Conclusion
+We introduce AG-VLM, which integrates anatomy pre-
+diction, adaptive patching, anatomical token sorting, and
+anatomy-guided readout within a single volumetric VLM,
+without requiring an external segmenter at inference. On
+the Merlin benchmark, AG-VLM achieves the highest mean
+AUROC among the evaluated models across zero-shot and
+supervised abnormality and disease classification. Quali-
+tative attribution further shows that AG-VLM concentrates
+finding-specific score contributions within the relevant
+anatomy, with more spatially focused evidence and fewer
+off-organ responses than competing VLMs. These observa-
+tions support anatomically grounded zero-shot recognition
+of clinical findings.
+Limitations.
+AG-VLM requires segmentation pseudo-
+labels during training and remains sensitive to errors in its
+8
+
+
+predicted anatomical maps. Missed or misidentified struc-
+tures can affect token allocation, ordering, and aggregation,
+particularly for small organs and atypical anatomy.
+Future work. Future research will investigate uncertainty-
+aware routing and selective retention of contextual tokens
+to improve robustness under imperfect anatomical predic-
+tions. Extending the anatomical vocabulary and incorpo-
+rating pathology-aware guidance could improve coverage
+beyond predefined organs. Further evaluation across insti-
+tutions, acquisition protocols, and anatomical regions will
+help establish generalization and characterize the trade-off
+between computational cost and downstream performance.
+Acknowledgments
+This research was funded in part by National Science
+Center, Poland 2025/57/B/ST6/03100. We gratefully ac-
+knowledge Polish high-performance computing infrastruc-
+ture PLGrid (HPC Center: ACK Cyfronet AGH) for pro-
+viding computer facilities and support within computational
+grant no. PLG/2026/020100.
+References
+[1] Fan Bai, Yuxin Du, Tiejun Huang, Max Q-H Meng, and
+Bo Zhao.
+M3d: Advancing 3d medical image analysis
+with multi-modal large language models.
+arXiv preprint
+arXiv:2404.00578, 2024. 2
+[2] Pedro RAS Bassi, Mehmet Can Yavuz, Ibrahim Ethem
+Hamamci, Sezgin Er, Xiaoxi Chen, Wenxuan Li, Bjoern
+Menze, Sergio Decherchi, Andrea Cavalli, Kang Wang, et al.
+Radgpt: Constructing 3d image-text tumor datasets. In 2025
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 23720–23730. IEEE, 2025. 3
+[3] Pedro RAS Bassi, Xinze Zhou, Wenxuan Li, Szymon
+Płotka, Jieneng Chen, Qi Chen, Zheren Zhu, Jakub Prz ˛ado,
+Ibrahim E Hamacı, Sezgin Er, et al. Scaling artificial intel-
+ligence for multi-tumor early detection with more reports,
+fewer masks. arXiv preprint arXiv:2510.14803, 2025. 3
+[4] Pedro RAS Bassi, Wenxuan Li, Szymon Płotka, Ruby Hon-
+jol, Jakub Prz ˛ado, Xinze Zhou, Kang Wang, Yang Yang,
+Malte Jensen, Akshay S Chaudhari, et al. Merlin plus: A
+large-scale, multi-cancer, image-mask-report dataset. In In-
+ternational Conference on Medical Image Computing and
+Computer-Assisted Intervention, pages 194–204. Springer,
+2026. 5, 13
+[5] Louis Blankemeier, Ashwin Kumar, Joseph Paul Cohen, Ji-
+aming Liu, Longchao Liu, Dave Van Veen, Syed Jamal Saf-
+dar Gardezi, Hongkun Yu, Magdalini Paschali, Zhihong
+Chen, et al.
+Merlin:
+a computed tomography vision–
+language foundation model and dataset. Nature, 652(8112):
+1318–1328, 2026. 2, 5, 6, 8, 13
+[6] Weiwei Cao, Jianpeng Zhang, Yingda Xia, Tony CW Mok,
+Zi Li, Xianghua Ye, Le Lu, Jian Zheng, Yuxing Tang, and
+Ling Zhang.
+Bootstrapping chest ct image understand-
+ing by distilling knowledge from x-ray expert models. In
+2024 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 11238–11247. IEEE, 2024.
+2
+[7] Weiwei Cao, Jianpeng Zhang, Zhongyi Shui, Sinuo Wang,
+Zeli Chen, Xi Li, Le Lu, Xianghua Ye, Qi Zhang, Tingbo
+Liang, et al.
+Boosting vision semantic density with
+anatomy normality modeling for medical vision-language
+pre-training. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, pages 23041–23050, 2025.
+2, 3
+[8] Cris
+Claessens,
+Christiaan
+Viviers,
+Giacomo
+D’Amicantonio, Egor Bondarev, and Fons van der Sommen.
+Scaling self-supervised and cross-modal pretraining for
+volumetric ct transformers. In Proceedings of the IEEE/CVF
+conference on computer vision and pattern recognition,
+pages 13636–13647, 2026. 2, 3, 6, 8
+[9] Alexey Dosovitskiy.
+An image is worth 16x16 words:
+Transformers for image recognition at scale. arXiv preprint
+arXiv:2010.11929, 2020. 3
+[10] Yunhe Gao, Yabin Zhang, Chong Wang, Jiaming Liu, Maya
+Varma, Jean-Benoit Delbrouck, Akshay Chaudhari, and Cur-
+tis Langlotz.
+Learning generalizable 3d medical image
+representations from mask-guided self-supervision.
+arXiv
+preprint arXiv:2603.13660, 2026. 2, 3
+[11] Albert Gu and Tri Dao.
+Mamba: Linear-time sequence
+modeling with selective state spaces.
+arXiv preprint
+arXiv:2312.00752, 2023. 3, 5, 12
+[12] Hang Guo, Yong Guo, Yaohua Zha, Yulun Zhang, Wenbo
+Li, Tao Dai, Shu-Tao Xia, and Yawei Li. Mambairv2: Atten-
+tive state space restoration. In 2025 IEEE/CVF conference
+on computer vision and pattern recognition (CVPR), pages
+28124–28133. IEEE, 2025. 5
+[13] Ibrahim Ethem Hamamci, Sezgin Er, Chenyu Wang, Furkan
+Almas, Ayse Gulnihan Simsek, Sevval Nil Esirgun, Irem
+Dogan, Omer Faruk Durugol, Benjamin Hou, Suprosanna
+Shit, et al. Generalist foundation models from a multimodal
+dataset for 3d computed tomography. Nature Biomedical En-
+gineering, pages 1–19, 2026. 2, 6, 8
+[14] Shih-Cheng Huang, Liyue Shen, Matthew P Lungren, and
+Serena Yeung. Gloria: A multimodal global-local represen-
+tation learning framework for label-efficient medical image
+recognition. In 2021 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 3922–3931. IEEE, 2021. 2
+[15] Young Seok Jeon, Hongfei Yang, Huazhu Fu, and Mengling
+Feng. Teaching ai the anatomy behind the scan: Addressing
+anatomical flaws in medical image segmentation with learn-
+able prior. In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 24024–24033. IEEE, 2025.
+3
+[16] Yuanfeng Ji, Haotian Bai, Chongjian Ge, Jie Yang, Ye Zhu,
+Ruimao Zhang, Zhen Li, Lingyan Zhanng, Wanling Ma, Xi-
+ang Wan, et al. Amos: A large-scale abdominal multi-organ
+benchmark for versatile medical image segmentation. Ad-
+vances in neural information processing systems, 35:36722–
+36732, 2022. 5, 8, 13
+[17] Roshan Kenia, Stephanie L McNamara, and William Lotter.
+Anatomy contextualized adaptation of ct foundation models.
+arXiv preprint arXiv:2607.27154, 2026. 3
+9
+
+
+[18] Julien Khlaut, Charles Corbière, Baptiste Callard, Amaury
+Prat, Leo Butsanets, Antoine Saporta, Théo Danielou, Leo
+Machado, Korentin Le Floch, Tom Boeken, et al.
+Jo-
+lia: Concept-level vision-language alignment for 3d ct con-
+trastive learning. arXiv preprint arXiv:2606.24570, 2026. 3
+[19] Jiayu Lei, Ziqing Fan, Yanyong Zhang, Weidi Xie, Ya
+Zhang, and Yanfeng Wang. Versatile vision-language model
+for 3d computed tomography. In Proceedings of the AAAI
+Conference on Artificial Intelligence, pages 5945–5954,
+2026. 2
+[20] Chunyuan Li, Cliff Wong, Sheng Zhang, Naoto Usuyama,
+Haotian Liu, Jianwei Yang, Tristan Naumann, Hoifung Poon,
+and Jianfeng Gao. Llava-med: Training a large language-
+and-vision assistant for biomedicine in one day. Advances
+in neural information processing systems, 36:28541–28564,
+2023. 2
+[21] Wenxuan Li,
+Pedro RAS Bassi,
+Xinze Zhou,
+Jakob
+Wasserthal, Ibrahim E Hamamci, Sezgin Er, Bjoern Menze,
+Gulhan E Akan, Szymon Płotka, Jakub Prz ˛ado, et al. Cancer-
+verse: A fully open longitudinal and multimodal dataset for
+multicancer screening. In International Conference on Med-
+ical Image Computing and Computer-Assisted Intervention,
+pages 77–87. Springer, 2026. 2, 5, 13
+[22] Yuheng Li, Tianyu Luan, Yizhou Wu, Shaoyan Pan, Yenho
+Chen, and Xiaofeng Yang.
+Anatomask: Enhancing med-
+ical image segmentation with reconstruction-guided self-
+masking.
+In European Conference on Computer Vision,
+pages 146–163. Springer, 2024. 3
+[23] Yuheng Li, Yenho Chen, Yuxiang Lai, Jike Zhong, Vanessa
+Wildman, and Xiaofeng Yang. Medvista3d: Vision-language
+modeling for reducing diagnostic errors in 3d ct disease
+detection, understanding and reporting.
+arXiv preprint
+arXiv:2509.03800, 2025. 3
+[24] Jingyang Lin, Yingda Xia, Jianpeng Zhang, Ke Yan, Kai
+Cao, Le Lu, Jiebo Luo, and Ling Zhang.
+Ct-glip:
+3d
+grounded language-image pretraining with ct scans and ra-
+diology reports for full-body scenarios.
+arXiv preprint
+arXiv:2404.15272, 2024. 3
+[25] Hong Liu, Dong Wei, Yefeng Zheng, Xian Wu, and Lian-
+sheng Wang.
+Mimicking radiologists:
+A coarse-to-fine
+framework with structural sparse tokens for dual-llm com-
+puted tomography report generation. In European Confer-
+ence on Computer Vision, pages 376–393. Springer, 2026.
+2
+[26] Gizem Mert, Szymon Płotka, Pedro RAS Bassi, Wenxuan
+Li, Zongwei Zhou, Jarosław B ´Cwikła, Arkadiusz Sitek, and
+Ewa Szczurek. Multimodal hierarchical mixture-of-experts
+for 3d medical vision-language modeling.
+arXiv preprint
+arXiv:2611.08185, 2026. 2
+[27] Michael Moor, Qian Huang, Shirley Wu, Michihiro Ya-
+sunaga, Yash Dalmia, Jure Leskovec, Cyril Zakka, Ed-
+uardo Pontes Reis, and Pranav Rajpurkar. Med-flamingo:
+a multimodal medical few-shot learner. In Machine learning
+for health (ML4H), pages 353–367. PMLR, 2023. 2
+[28] Guy M Morton. A computer oriented geodetic data base and
+a new technique in file sequencing. International Business
+Machines Company, 1966. 5, 12
+[29] Szymon Płotka,
+Maciej Chrabaszcz,
+and Przemyslaw
+Biecek. Swin smt: Global sequential modeling for enhancing
+3d medical image segmentation. In International Conference
+on Medical Image Computing and Computer-Assisted Inter-
+vention, pages 689–698. Springer, 2024. 3
+[30] Szymon Plotka, Gizem Mert, Pedro R. A. S. Bassi, Wenx-
+uan Li, Zongwei Zhou, Anna M Marcinkiewicz, Wikto-
+ria Roma´nczyk, Jarosław B. ´Cwikła, Łukasz Struski, Ewa
+Szczurek, Jacek Tabor, and Arkadiusz Sitek.
+Anatomy-
+activated mixture-of-experts for 3d medical vision-language
+pre-training. In The Fortieth Annual Conference on Neural
+Information Processing Systems, 2026. 2
+[31] Szymon Płotka, Gizem Mert, Maciej Chrabaszcz, Ewa
+Szczurek, and Arkadiusz Sitek. Mamba goes home: Hierar-
+chical soft mixture-of-experts for 3d medical image segmen-
+tation. Advances in Neural Information Processing Systems,
+38:97871–97909, 2026. 3
+[32] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable visual
+models from natural language supervision. In Proceedings
+of the 38th International Conference on Machine Learning,
+pages 8748–8763, 2021. 13
+[33] Maximilian Rokuss, Moritz Langenberg, Yannick Kirchhoff,
+Fabian Isensee, Benjamin Hamm, Constantin Ulrich, Se-
+bastian Regnery, Lukas Bauer, Efthimios Katsigiannopulos,
+Tobias Norajitra, et al. Voxtell: Free-text promptable uni-
+versal 3d medical image segmentation. In Proceedings of
+the IEEE/CVF conference on computer vision and pattern
+recognition, pages 37538–37557, 2026. 3
+[34] Andrew Sellergren et al. An open vision-language model
+for diverse medical applications. Nature Medicine, 32(10):
+3695–3704, 2026. 2
+[35] Bowen Shi, Weiwei Cao, Ruifeng Yuan, Wanxing Chang,
+Wenrui Dai, Hongkai Xiong, Ling Zhang, and Jianpeng
+Zhang. Disease-centric vision-language pretraining with hy-
+brid visual encoding for 3d computed tomography. In Forty-
+third International Conference on Machine Learning, 2026.
+2, 3
+[36] Zhongyi Shui, Jianpeng Zhang, Weiwei Cao, Sinuo Wang,
+Ruizhe Guo, Le Lu, Lin Yang, Xianghua Ye, Tingbo Liang,
+Qi Zhang, et al.
+Large-scale and fine-grained vision-
+language pre-training for enhanced ct image understanding.
+In International Conference on Learning Representations,
+pages 24094–24107, 2025. 2, 3, 6, 8
+[37] Tomasz Szczepa´nski, Szymon Płotka, Michal K Grzeszczyk,
+Arleta
+Adamowicz,
+Piotr
+Fudalej,
+Przemysław
+Ko-
+rzeniowski,
+Tomasz
+Trzci´nski,
+and
+Arkadiusz
+Sitek.
+Gepar3d:
+geometry prior-assisted learning for 3d tooth
+segmentation.
+In International Conference on Medical
+Image Computing and Computer-Assisted Intervention,
+pages 218–228. Springer, 2025. 5, 8, 13
+[38] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszko-
+reit, Llion Jones, Aidan N Gomez, Łukasz Kaiser, and Illia
+Polosukhin. Attention is all you need. Advances in neural
+information processing systems, 30, 2017. 12
+10
+
+
+[39] Rongsheng Wang, Fenghe Tang, Zihang Jiang, Yingtai Li,
+Xu Zhang, Haoran Lai, Wenxin Ma, Wei Wei, Zhiyang He,
+Xiaodong Tao, et al. Asap: Advancing medical volumetric
+representation learning with anatomy-aware semantically-
+adaptive pre-training.
+arXiv preprint arXiv:2606.00602,
+2026. 3
+[40] Yuli Wang, Jian Peng, Yuwei Dai, Craig Jones, Haris Sair,
+Jinglai Shen, Nicolas Loizou, Jing Wu, Wen-Chi Hsu, Mal-
+iha Imami, et al. Enhancing vision-language models for med-
+ical imaging: bridging the 3d gap with innovative slice selec-
+tion. Advances in Neural Information Processing Systems,
+37:99947–99964, 2024. 2
+[41] Zifeng Wang, Zhenbang Wu, Dinesh Agarwal, and Jimeng
+Sun. Medclip: Contrastive learning from unpaired medical
+images and text. In Proceedings of the 2022 Conference on
+Empirical Methods in Natural Language Processing, pages
+3876–3887, 2022. 2
+[42] Jakob Wasserthal, Hanns-Christian Breit, Manfred T Meyer,
+Maurice Pradella, Daniel Hinck, Alexander W Sauter, Tobias
+Heye, Daniel T Boll, Joshy Cyriac, Shan Yang, et al. To-
+talsegmentator: robust segmentation of 104 anatomic struc-
+tures in ct images. Radiology: Artificial Intelligence, 5(5):
+e230024, 2023. 3, 4, 14
+[43] Chaoyi Wu, Xiaoman Zhang, Ya Zhang, Hui Hui, Yanfeng
+Wang, and Weidi Xie. Towards generalist foundation model
+for radiology by leveraging web-scale 2d&3d medical data.
+Nature Communications, 16(1):7866, 2025. 2
+[44] Zhaohu Xing, Tian Ye, Yijun Yang, Guang Liu, and Lei Zhu.
+Segmamba: Long-range sequential modeling mamba for 3d
+medical image segmentation, 2024. 3
+[45] Zhaohu Xing, Tian Ye, Yijun Yang, Du Cai, Baowen Gai,
+Xiao-Jian Wu, Feng Gao, and Lei Zhu.
+Segmamba-v2:
+Long-range sequential modeling mamba for general 3d med-
+ical image segmentation.
+IEEE Transactions on Medical
+Imaging, 2025. 3
+[46] Kohei Yamamoto and Tomohiro Kikuchi. Totalfm: an organ-
+separated framework for 3d-ct vision foundation models.
+arXiv e-prints, pages arXiv–2601, 2026. 3
+[47] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and
+Lucas Beyer. Sigmoid loss for language image pre-training.
+In 2023 IEEE/CVF International Conference on Computer
+Vision (ICCV), pages 11941–11952. IEEE, 2023. 5, 13
+[48] Qi Zhang, Jianpeng Zhang, Weiwei Cao, Zilin Lu, Wanxing
+Chang, Haonan Ding, Cao Chen, Zhi Li, Xing Xue, Sinuo
+Wang, et al. An expert-level generalist ai for abdominal ct
+diagnosis. Science, 393(6817):eaec6129, 2026. 3
+[49] Sheng Zhang, Yanbo Xu, Naoto Usuyama, Hanwen Xu,
+Jaspreet Bagga, Robert Tinn, Sam Preston, Rajesh Rao,
+Mu Wei, Naveen Valluri, et al. Biomedclip: a multimodal
+biomedical foundation model pretrained from fifteen million
+scientific image-text pairs. arXiv preprint arXiv:2303.00915,
+2023. 2
+[50] Yuhao Zhang, Hang Jiang, Yasuhide Miura, Christopher D
+Manning, and Curtis P Langlotz.
+Contrastive learning of
+medical visual representations from paired images and text.
+In Machine learning for healthcare conference, pages 2–25.
+PMLR, 2022. 2
+[51] Chenhui Zhao, Yiwei Lyu, Asadur Zaman Chowdury, Ed-
+ward S Harake, Akhil Kondepudi, Akshay T Rao, Xinhai
+Hou, Honglak Lee, and Todd C Hollon. Towards scalable
+language-image pre-training for 3d medical imaging. Trans-
+actions on Machine Learning Research, 2026. 2, 3, 6, 8
+[52] Ziheng Zhao, Yao Zhang, Chaoyi Wu, Xiaoman Zhang,
+Xiao Zhou, Ya Zhang, Yanfeng Wang, and Weidi Xie.
+Large-vocabulary segmentation for medical images with text
+prompts. NPJ Digital Medicine, 8(1):566, 2025. 3
+11
+
+
+Supplementary material
+A. Preliminaries
+A.1. Volumetric images and organ-specific reports
+We consider volumetric medical images paired with textual
+radiology reports. Let X ∈R1×D×H×W denote a three-
+dimensional CT volume, where vi denotes the intensity of
+voxel i, and let R denote its associated free-text report. A
+structured report can be obtained by decomposing R into
+organ-specific descriptions. We denote the resulting set of
+organ–finding tuples by
+R = {(ok, rk)}K
+k=1,
+where ok denotes an anatomical structure and rk denotes
+the corresponding textual finding. During training, anatom-
+ical information may additionally be available in the form
+of organ segmentation masks. We denote the collection of
+masks by
+M = {Mk}K
+k=1,
+where Mk ∈{0, 1}D×H×W specifies the spatial extent of
+organ ok. In our setting, these masks are generated automat-
+ically using TotalSegmentator and are available only during
+training. Details of structured reports and organ masks are
+provided in Appendix B.
+CT volumes and their corresponding organ segmenta-
+tion masks are three-dimensional voxel grids and are there-
+fore associated with voxel spacing δ = (δd, δh, δw), mea-
+sured in millimeters. The physical extent of a patch con-
+sequently depends on the voxel spacing and its size in
+voxel coordinates (Pd, Ph, Pw), yielding a physical extent
+of (Pdδd, Phδh, Pwδw). We use isotropic spacing of 1.5
+mm along all three dimensions.
+A.2. Transformers and state-space models
+In Transformer architectures [38], self-attention computes
+softmax(QK⊤/√dk)V, where Q, K, and V are linear
+projections of the input sequence. Every token gets a global
+receptive field, but time and memory scale as O(L2), which
+is prohibitive for high-resolution volumes. Attention is also
+permutation-equivariant, so position must be injected ex-
+plicitly.
+SSMs map an input sequence to an output sequence
+through a latent state sl ∈Rn:
+sl = ¯A sl−1 + ¯B xl,
+yl = C sl,
+where ( ¯A, ¯B) is a discretization of (A, B) with step size
+∆. Mamba [11] makes B, C, and ∆functions of xl, letting
+the state keep or discard information depending on content,
+with computation being O(L). However, the fixed-size re-
+current state makes the representation of each token depen-
+dent on the sequence order, making the choice of volume
+serialization an important factor in determining how spatial
+information is propagated.
+A.3. Volume-to-sequence serialization
+Both Transformers and state-space models operate on se-
+quences of tokens and therefore require a volumetric in-
+put to be serialized. While self-attention is permutation-
+equivariant and can explicitly model interactions between
+arbitrary token pairs, SSMs process tokens sequentially,
+making their representations dependent on the chosen or-
+dering.
+Consequently, the serialization strategy plays an
+important role in preserving spatial relationships within vol-
+umetric data.
+Consider a medical volume X ∈R1×D×H×W , which is
+partitioned into non-overlapping 3D patches of size Pd ×
+Ph × Pw. Each patch is projected into a d-dimensional em-
+bedding, yielding a sequence of patch tokens
+X = [x1, . . . , xL] ∈RL×d,
+where L denotes the total number of patches.
+A standard approach uses raster-scan ordering. We use
+zero-based grid coordinates and let ρ denote the result-
+ing zero-based sequence index; the corresponding token is
+x1+ρ(d,h,w). Let Nd, Nh, Nw denote the number of patches
+along each spatial dimension, such that L = NdNhNw.
+The mapping from grid coordinates (d, h, w) to a linear in-
+dex is given by
+ρ(d, h, w) = d(NhNw) + hNw + w.
+This ordering can introduce large sequence distances be-
+tween physically adjacent patches, particularly along the
+depth and height axes. For example, patches at (d, h, w)
+and (d + 1, h, w) are separated by exactly NhNw positions
+in the sequence. Consequently, an SSM must propagate in-
+formation across NhNw sequence steps to capture interac-
+tions between these neighboring patches.
+An alternative approach to volumetric serialization em-
+ploys space-filling curves. The 3D Morton curve [28], also
+known as Z-order, interleaves the binary representations of
+the three spatial coordinates. Specifically, let dj, hj, and
+wj denote the j-th binary digits of the corresponding co-
+ordinates. The Morton mapping µ : {0, . . . , 2b −1}3 →
+{0, . . . , 23b −1} is defined as
+µ(d, h, w) =
+b−1
+∑︂
+j=0
+(︁
+dj23j+2 + hj23j+1 + wj23j)︁
+,
+where b is the number of bits used to represent each co-
+ordinate.
+By interleaving the coordinate bits, the Mor-
+ton curve aims to preserve spatial locality in the result-
+ing one-dimensional ordering, clustering spatially proxi-
+mate patches within the sequence.
+12
+
+
+A.4. Contrastive vision–language alignment
+Given paired volumes and reports, a vision encoder and a
+text encoder produce one image embedding ai per organ
+and align it with the sentence embedding uj of that organ
+by a contrastive objective. CLIP-style [32] training applies
+a softmax cross-entropy over the batch, which requires nor-
+malization across all pairs. SigLIP [47] instead treats every
+pair as an independent binary classification:
+LSigLIP = −1
+B
+B
+∑︂
+i=1
+B
+∑︂
+j=1
+log σ
+(︁
+yij (τ a⊤
+i uj + β)
+)︁
+,
+where yij ∈{−1, +1} indicates whether the image and text
+embeddings form a matching pair, with +1 denoting a pos-
+itive pair and −1 a negative pair. Here, B denotes the batch
+size, while τ and β are learnable temperature and bias pa-
+rameters. This formulation removes the softmax normal-
+ization across examples and permits independent pairwise
+supervision. Batch composition still determines the avail-
+able positive and negative pairs. This distinction is relevant
+to volumetric medical imaging, where the memory require-
+ments of 3D encoders constrain feasible batch sizes. The
+organ-specific extension used here is given in Section E.7.
+B. Data and preprocessing
+B.1. Pretraining datasets and held-out evaluation
+Table 4 summarizes the data used in the experiments.
+Dataset counts below describe the releases used in the main
+paper, rather than subsequent additions to the public reposi-
+tories. The pretraining pool contains 44,537 CT volumes:
+20,369 non-test Merlin volumes and 24,168 CancerVerse
+volumes. The 5,125-volume Merlin test partition is reserved
+for evaluation.
+Merlin.
+Merlin [5] contains 25,494 abdominal and pelvic
+CT scans from 18,317 patients, collected at Stanford Hospi-
+tal between 2012 and 2018. Each volume is paired with the
+findings section of its radiology report. The source dataset
+retains the series with the largest number of axial slices from
+each examination and distributes the volumes in NIfTI for-
+mat. In the experiments described here, 20,369 volumes
+form the pretraining pool and 5,125 volumes form the held-
+out test set. This separation distinguishes the size of the
+public dataset from the number of scans used for learning.
+CancerVerse.
+CancerVerse [21] is a longitudinal, mul-
+timodal resource for multicancer screening, covering the
+chest, abdomen, and pelvis. The release used here contains
+24,168 CT scans from 13,863 patients, acquired at Univer-
+sity Hospital Basel, Switzerland, and Medipol University
+Hospital, Türkiye. CT examinations are paired with radi-
+ology reports and complemented by pathology results and
+Table 4. CT volumes used in this study. CancerVerse counts
+refer to the release used for the experiments. The visual anatomy
+analyses use a subset of the held-out Merlin data, not an additional
+training split.
+Dataset
+Total
+Pretraining
+Test
+Merlin
+25,494
+20,369
+5,125
+CancerVerse
+24,168
+24,168
+—
+Combined
+49,662
+44,537
+5,125
+clinical variables. The dataset additionally provides tumor
+annotations for 13 cancer types and a verified healthy co-
+hort. We use its CT–report pairs for pretraining; the avail-
+ability of tumor annotations does not imply that they super-
+vise the organ anatomy head.
+B.2. Downstream and anatomy-analysis data
+Classification is evaluated on the held-out Merlin test set.
+The anatomy-coverage analysis summarizes 1,229 Merlin
+test studies and reports 12 anatomical structures; this anal-
+ysis should not be interpreted as evaluations of every model
+organ channel on all 5,125 test volumes. Anatomical refer-
+ences and the associated Merlin resource are described in
+Merlin Plus [4]. For downstream segmentation, AMOS-
+CT [16] and GEPAR3D [37] provide the in-domain and
+external-domain evaluations used in the main paper. The
+evaluation reports macro Dice over 16 AMOS organs and
+33 GEPAR3D structures.
+B.3. Image preprocessing and augmentation
+Volumes are resampled to 1.5 mm isotropic voxel spacing.
+Intensities are clipped to [−1000, 1000] Hounsfield units
+(HU) and linearly scaled to [0, 1]. During training only, a
+foreground crop derived from reference masks uses a mar-
+gin of 20 voxels around the labeled anatomy. A random
+crop then caps the training volume at 320 × 256 × 320
+voxels.
+Evaluation uses a center crop to this cap with-
+out the reference-mask foreground-cropping step. Training
+independently flips each spatial axis with probability 0.5.
+Within a batch, spatial dimensions are padded to the largest
+extent along each axis and rounded up to a multiple of 32.
+Image padding is zero after intensity scaling, and segmenta-
+tion padding uses background label zero. Padding ensures
+that all four partition tiers tile the padded domain without
+partial boundary blocks.
+B.4. Structured radiology reports
+Qwen3.8-27B converts free-text reports into organ-specific
+descriptions associated with the fixed anatomical vocabu-
+lary. The resulting organ–finding tuples, rather than a single
+whole-report embedding, supply the text inputs for organ-
+level alignment. A frozen BiomedBERT encoder maps each
+13
+
+
+organ description to a sentence representation, followed by
+a trainable projection and L2 normalization. Organ nor-
+mality indicators determine which off-diagonal image–text
+pairs are treated as positives, as specified in Section E.7.
+B.5. Anatomical pseudo-labels
+TotalSegmentator [42] generates the reference organ masks
+used to train the anatomy head and supervise the token-
+affinity head.
+These automatically generated masks are
+anatomical pseudo-labels, not manual tumor annotations.
+Early training uses reference masks for token-layout con-
+struction; later training switches to predicted layouts ac-
+cording to the schedule in Section E.3.
+Evaluation and
+inference construct the AG-VLM layout from predicted
+anatomy. Reference contours overlaid in qualitative figures
+are for comparison and do not constitute inference-time in-
+put.
+C. Adaptive Partition: Definition and Proper-
+ties
+This section specifies the adaptive patching rule and estab-
+lishes its partition and complexity properties. We separate
+the anatomical resolution prior from the hierarchical parti-
+tion it induces.
+C.1. Resolution levels and blocks
+Let e0 > e1 > · · · > eΛ be dyadic edge lengths,
+eλ = e0 2−λ,
+λ = 0, . . . , Λ.
+(6)
+Our configuration uses Λ
+=
+3 and (e0, e1, e2, e3)
+=
+(32, 16, 8, 4) voxels, corresponding to (48, 24, 12, 6) mm at
+1.5 mm isotropic spacing. Spatial dimensions are padded to
+multiples of e0. The padded voxel domain is
+V = ([0, D) × [0, H) × [0, W)) ∩Z3.
+For z ∈Z3, define
+Bλ,z =
+(︁
+eλz + [0, eλ)3)︁
+∩Z3,
+Bλ = {Bλ,z : Bλ,z ⊆V},
+B =
+Λ
+⋃︂
+λ=0
+Bλ.
+(7)
+Write e(B) = eλ for B ∈Bλ. At every level, the blocks
+form a disjoint tiling of V. For λ < Λ, a block’s eight
+children are
+ch(Bλ,z) = {Bλ+1,2z+b : b ∈{0, 1}3},
+Bλ,z =
+⋃︂
+C∈ch(Bλ,z)
+C.
+(8)
+C.2. Anatomy-dependent resolution prior
+Let c ∈BΛ be a finest-resolution cell and let f(c) denote
+its anatomical label. At inference, organ presence is de-
+termined by thresholding the corresponding channel of P4
+at 0.5; if multiple organs are present, the lowest positive
+organ ID defines f(c). The value is 0 when no organ is
+present. Soft probabilities for all organs remain available
+to readout. During training, the source of these labels fol-
+lows the scheduled transition from reference masks to pre-
+dictions, including the token-budget fallback described in
+Appendix E.
+Let S contain the designated small structures: adrenal
+glands, gallbladder, pancreas, and prostate. For the input
+intensity I(v) in HU, define
+t(c) = max
+v∈c
+I[I(v) > −900].
+The target edge length for a cell is
+q(c) =
+⎧
+⎪
+⎪
+⎪
+⎨
+⎪
+⎪
+⎪
+⎩
+e3,
+f(c) ∈S,
+e2,
+f(c) > 0, f(c) /∈S,
+e1,
+f(c) = 0, t(c) = 1,
+e0,
+otherwise.
+(9)
+After clipping to [−1000, 1000] HU and scaling to [0, 1],
+the tissue threshold is 0.05. Padded cells have no anatomy
+and are assigned q(c) = e0.
+For any candidate block, its finest required edge length
+is
+e∗(B) = min
+c⊆B
+q(c).
+(10)
+Equivalently, the block’s tier is determined by whether it
+contains any small-structure cell, any other labeled anatom-
+ical cell, or any tissue cell, in that priority order. The mini-
+mum is conservative: a single cell requiring fine resolution
+forces subdivision of a coarser containing block.
+For nested blocks B ⊆B′, taking the minimum over a
+larger cell set gives
+e∗(B′) ≤e∗(B).
+(11)
+Thus, if a block is admissible, every descendant is admis-
+sible: its edge length is no larger and its target edge length
+is no smaller. If a block is inadmissible, every ancestor is
+inadmissible: its edge length is larger while its target edge
+length cannot increase.
+C.3. Top-down construction
+A block is admissible when
+e(B) ≤e∗(B).
+(12)
+The adaptive partition is the collection of inclusion-
+maximal admissible blocks:
+T = max
+⊆
+{B ∈B : e(B) ≤e∗(B)} = {Ωi}L
+i=1.
+(13)
+14
+
+
+Here, max⊆denotes maximality under set inclusion. This
+definition has an equivalent top-down implementation. Let
+Aλ contain reached blocks that require subdivision and Lλ
+the reached blocks retained as leaves. Initialize
+A0 = {B ∈B0 : e(B) > e∗(B)},
+L0 = B0 \ A0.
+(14)
+For 0 ≤λ < Λ, propagate only to children of split blocks:
+Aλ+1 =
+⋃︂
+B∈Aλ
+{C ∈ch(B) : e(C) > e∗(C)},
+Lλ+1 =
+⋃︂
+B∈Aλ
+{C ∈ch(B) : e(C) ≤e∗(C)}.
+(15)
+The output is T = ⋃︁Λ
+λ=0 Lλ. Every finest-level block is
+admissible because eΛ ≤q(c), so AΛ = ∅and recursion
+terminates.
+C.4. Computational cost
+Anatomical statistics are first reduced onto the finest grid.
+Coarser grids reuse these statistics through pooling with
+kernel size and stride two. Boolean masks then record the
+blocks reached and split at each top-down level, propagat-
+ing splits to their eight children. For N = |V|/e3
+Λ finest
+cells, the total number of candidate blocks satisfies
+Ntotal = N
+Λ
+∑︂
+j=0
+8−j < 8
+7N.
+(16)
+Both multilevel aggregation and top-down construction
+consequently use O(N) time and memory.
+This bound
+concerns statistics already on the finest-cell grid; obtaining
+them from a dense voxel volume additionally requires read-
+ing that volume. The output is a compact list of L ≤N
+block locations and tiers, without embedding all finest-grid
+cells as tokens.
+C.5. Illustrated construction and token accounting
+Figure 12 applies the construction to one CT study. The uni-
+form 12 mm comparison contains 26,880 tokens, whereas
+the adaptive partition contains 11,823 blocks:
+1,832 at
+6 mm, 7,611 at 12 mm, and 2,380 at 24 mm. No 48 mm
+block remains in this example.
+These are counts before
+background removal; the final sequence has 6,007 tokens
+(Section D). Subdivision follows the finest requirement any-
+where inside a block, rather than independently selecting a
+resolution for every organ voxel. Thus, a small structure
+may force neighboring unlabeled tissue to be represented
+by fine blocks as well. The proof above guarantees a com-
+plete partition before truncation, not complete anatomical
+coverage after blocks without an organ label have been re-
+moved.
+D. Anatomical Serialization Details
+D.1. Organ assignment and ordering
+For token block Ωi, define
+ai = min{f(c) : c ⊆Ωi, f(c) > 0},
+(17)
+with ai = 0 for an empty set. Using the minimum positive
+label resolves a boundary token to a single group without
+expanding the block or modifying the anatomy probabili-
+ties used by readout. Organ vocabulary order, rather than
+anatomical adjacency or organ size, determines the order of
+runs:
+νi =
+{︄
+ai −1,
+ai > 0,
+K,
+ai = 0.
+(18)
+Within each run, tokens follow the Morton code µi = µ(si)
+of the lower block corner si = (di, hi, wi) in voxel coor-
+dinates. The Morton bit-interleaving definition is given in
+Section A. Sorting by (νi, µi) defines a permutation π from
+sequence positions to original token indices. Embedding
+and positional encoding precede this permutation, so the
+trunk receives ˜zj = zπ(j) with physical positions preserved.
+D.2. Unique keys and contiguous runs
+Disjoint blocks have distinct lower corners, and Morton
+bit-interleaving is injective over the coordinate range rep-
+resented by its bits. The Morton keys are therefore unique,
+making the lexicographic order independent of tie-breaking.
+For coordinates represented by 10 bits per axis, µi < 230,
+and the pair can be packed into one integer:
+κi = νi 230 + µi.
+(19)
+The coordinate bound is satisfied by the stated ROI cap.
+More generally, bcoord bits per axis require a shift of 3bcoord
+bits rather than a fixed 30-bit shift. The integer type must
+also accommodate the organ-rank bits. Sorting these keys
+takes O(L log L) time.
+Because organ rank is the primary key, each organ oc-
+cupies one contiguous interval. The vocabulary order does
+not guarantee spatial adjacency between successive organs;
+Morton order supplies spatial locality within each interval.
+All ai = 0 blocks form the terminal run, which is removed
+before sequence modeling. This includes unlabeled tissue
+blocks as well as air blocks, and does not depend on their
+tier. Figure 13 shows the volumetric sequence construction.
+D.3. Illustrated sequence construction
+In the volumetric example (Figure 13), the liver is frag-
+mented into 214 runs under raster ordering and 256 under
+Morton ordering; the corresponding kidney counts are 128
+and 157. Anatomy-first ordering produces one run for each
+label by construction. The adaptive partition has 11,823
+15
+
+
+Table 5.
+AG-VLM configuration and optimization.
+Spatial
+block edges are given in voxels; physical edges assume 1.5 mm
+isotropic spacing.
+Parameter
+Value
+Organ vocabulary
+K = 19
+Maximum crop
+320 × 256 × 320
+Stem width / stride
+48 / 8
+Token dimension
+512
+Organ-embedding dimension
+512
+Bidirectional residual blocks
+18
+Block edges
+32, 16, 8, 4
+Physical block edges (mm)
+48, 24, 12, 6
+Anatomy threshold
+0.5
+Routing switch (documented default)
+Epoch 25
+Optimizer
+AdamW
+Training epochs
+40
+Effective batch size
+40
+Learning rate
+10−4
+Weight decay
+5 × 10−2
+Training hardware
+4× H100, 94 GB
+blocks in this study. Its 5,816 background blocks form a
+terminal suffix and are removed, leaving 6,007 tokens for
+the trunk. Dropping the background is a computational and
+modeling decision, not a claim that unlabeled tissue con-
+tains no useful clinical information. Its consequences for
+coverage are examined in Section G.
+E. Architecture and Training Details
+E.1. Configuration and padding
+The configuration uses K = 19 organs, an ROI cap of
+320 × 256 × 320 voxels, a stem width of 48, a token width
+of d = 512, a trunk depth of T = 18, and an organ-
+embedding width of 512. A batch is padded to its largest ex-
+tent along each axis, rounded up to a multiple of 32, so every
+tier tiles the volume without partial boundary blocks. The
+padded extent is denoted by (D, H, W). Image padding is
+0, corresponding to air after intensity scaling; segmentation
+padding is the background label 0.
+E.2. Shared stem and decoder-free anatomy head
+The convolutional stem produces
+F ∈RC×D/8×H/8×W/8,
+C = 48.
+The same tensor feeds the anatomy head and token embed-
+der. The anatomy head applies pointwise channel transfor-
+mations to predict K logits per feature cell, with no spatial
+upsampling decoder. Its probabilities are defined by
+P = σ(Upsample(fmask(F))) ∈[0, 1]K×D×H×W . (20)
+Trilinear upsampling here is an interpolation operation,
+rather than a learned decoder. Dice loss compares these
+probabilities with the training masks.
+Average pooling
+yields the downstream lattice
+P4 = stopgrad(AvgPool43(P)) ∈[0, 1]K×D/4×H/4×W/4.
+(21)
+These equations define the full-resolution probabilities con-
+ceptually; loss evaluation and pooling can consume them
+in chunks to avoid retaining the full tensor. Routing oper-
+ates on 43-voxel cells, so its resolution does not require a
+learned voxel-level refinement decoder. Thresholding sup-
+plies hard presence labels, whereas readout uses the soft
+multi-organ lattice. The threshold trades token coverage
+against sequence length, as illustrated in Figure 7; it does
+not guarantee complete organ coverage.
+E.3. Training and inference routing
+Reference masks supervise the anatomy head throughout
+training, regardless of which source defines the token lay-
+out.
+Let t denote the epoch index and tsw the config-
+ured switch epoch, predicted_after_epoch (default
+25). For t < tsw, reference masks determine token sizes
+and anatomical sorting labels.
+For t ≥tsw, the model
+uses its predicted anatomy to construct the layout.
+If
+the predicted token count for a study exceeds the con-
+figured max_predicted_tokens_per_study, that
+study uses the reference-mask layout instead. This fallback
+applies only during training; evaluation and inference al-
+ways use predicted layouts without reference masks. The
+predicted, detached lattice supplies the soft readout prior
+in both training phases. At inference, the predicted lattice
+supplies partition resolution, token labels, and the organ-
+readout prior, and no reference masks or separate segmen-
+tation network are required. The anatomy head’s parame-
+ters receive Dice gradients only. Detachment prevents con-
+trastive gradients from flowing through the predicted spa-
+tial prior, including its use in readout.
+The shared stem
+remains trainable through the sampled token features, re-
+ceiving the downstream representation-learning gradients
+as well as Dice gradients. The affinity head is supervised
+with token-label binary cross-entropy and also participates
+in organ readout.
+E.4. Embedding variable-size blocks
+All tiers use one embedding layer despite their different
+block sizes.
+A mean-intensity pyramid is computed by
+pooling the raw volume at the four supported resolutions.
+For token i, the entry at its tier and block location gives
+its mean-intensity input µi in constant time after pyramid
+construction. The learned feature input is sampled at the
+token’s normalized center:
+fi = U(F, ˜ci),
+16
+
+
+where U is trilinear interpolation. Concatenating these in-
+puts gives the content and tier embedding
+zcontent
+i
+= Wv[fi ∥µi] + bv + eλi.
+Sampling the shared field preserves a differentiable path
+from the VLM objective to the convolutional stem.
+Continuous positional encoding.
+A learned volumetric
+field Φ : [0, 1]3 →Rd is sampled trilinearly at ˜ci and added
+to the content embedding, as specified by
+zi = zcontent
+i
++ Φ(˜ci).
+(22)
+The encoding depends on physical location rather than se-
+quence rank, so anatomical sorting does not change a to-
+ken’s spatial encoding. Tier embeddings separately identify
+block size.
+E.5. Bidirectional Mamba trunk
+Each of the T residual blocks has independent forward and
+backward Mamba-2 mixers. For the sequence tensor X(ℓ),
+the update is
+X(ℓ+1) = X(ℓ) + 1
+2
+[︁⃗
+∆(LN(X(ℓ)))
++←−
+∆(LN(X(ℓ)))
+]︁
+.
+(23)
+The backward output is aligned to the original sequence
+positions before averaging. Anatomy-first ordering makes
+each organ contiguous in both directions; it does not restrict
+information flow to within organs.
+E.6. Spatial prior, token affinity, and readout
+For a retained block Ωi, its organ-specific prior is the mean
+of the detached lattice probabilities over its finest cells:
+mk,i =
+1
+|Ci|
+∑︂
+c∈Ci
+P4,k(c),
+Ci = {c ∈BΛ : c ⊆Ωi}.
+(24)
+A two-layer pointwise affinity MLP predicts one sigmoid
+score per organ from each contextualized token:
+ak,i = σ(MLP(ti)k),
+Wk,i = mk,iak,i.
+These scores provide appearance-dependent support inside
+the spatial prior. The multiplicative gate reduces a token’s
+contribution when either source gives low support; it can-
+not guarantee recovery of anatomy omitted by the prior or
+by background truncation. A learned query qk uses these
+weights in cross-attention. An organ-specific projection gk
+and L2 normalization give
+ek = L2
+(︁
+gk CrossAttn
+(︁
+qk,
+{ti}n
+i=1; {Wk,i}n
+i=1
+)︁)︁
+.
+(25)
+The readout uses all organ channels for each block, even
+though sorting assigns only one hard organ label to that
+block. Reference token labels supervise the affinity head
+with binary cross-entropy. Figure 14 visualizes the prior,
+affinity, and resulting attention separately.
+E.7. Organ-level vision–language supervision
+Structured reports provide one description per organ.
+A
+frozen BiomedBERT encoder, followed by a trainable linear
+projection and L2 normalization, produces the text embed-
+dings. For studies j, l and organ k, define the binary pair
+label
+yjl
+k = I[j = l or (normalk(j) ∧normalk(l))] .
+(26)
+The binary cross-entropy is evaluated on logits:
+ℓBCE(S, y) = −y log σ(S) −(1 −y) log σ(−S).
+For a batch of b studies, the text objective is
+Sjl
+k = exp(τ)⟨ej
+k, ul
+k⟩,
+Ltext =
+∑︂
+k
+1
+b2
+b
+∑︂
+j,l=1
+ℓBCE(Sjl
+k , yjl
+k ).
+(27)
+Here, τ is a learned log-scale. The 0/1 labels above cor-
+respond to signed labels 2yjl
+k −1 in the generic sigmoid
+formulation in Section A. Thus, off-diagonal pairs of nor-
+mal organs are positive in addition to matched image–report
+pairs. Organs truncated by the field of view are left out
+of alignment. The text objective, anatomy Dice loss, and
+token-affinity binary cross-entropy jointly train their respec-
+tive paths. Figure 15 illustrates the organ-wise pairing.
+E.8. Optimization and supervision paths
+We train for 40 epochs using AdamW, an effective batch
+size of 40, a learning rate of 10−4, and weight decay of
+5×10−2 on four NVIDIA H100 GPUs with 94 GB memory
+each. Table 5 summarizes the model and optimization set-
+tings. The objectives have different roles: Dice supervises
+anatomy prediction, token-label binary cross-entropy super-
+vises organ affinity, and the image–text objective learns the
+shared representation space. Because the stem is shared,
+it receives representation-learning gradients through sam-
+pled token features as well as anatomy-supervision gradi-
+ents. Detaching the predicted spatial lattice prevents down-
+stream readout and routing from optimizing the anatomy
+head indirectly.
+F. Evaluation protocol
+F.1. Zero-shot classification
+All encoders are frozen for zero-shot evaluation on the
+Merlin test partition. The common evaluation panel com-
+prises 19 organs and 30 findings, retaining units with at
+17
+
+
+least 20 positives. Study-level embeddings are evaluated
+for all models, with organ-pooled views additionally used
+for organ-grounded encoders. Models share prompts, eval-
+uation units, reference masks where required by the proto-
+col, and data partitions. For organ abnormality, the score is
+obtained from a logit-scaled softmax between one negative-
+prompt similarity and the maximum similarity over the
+organ-specific positive-prompt ensemble.
+Disease scores
+use the mean cosine similarity to presence prompts minus
+the mean cosine similarity to absence prompts.
+We re-
+port AUROC for each eligible unit and macro-average over
+units, so the reported mean does not pool all organ predic-
+tions into a single binary task.
+F.2. Supervised classification
+The supervised evaluation uses frozen image encoders. Ex-
+tracted embeddings are standardized and classified with
+a class-balanced logistic-regression probe using five-fold
+stratified cross-validation, following the main-paper proto-
+col. This evaluation measures separability of the learned
+representations rather than end-to-end adaptation of the vi-
+sual encoder. The classification endpoint remains the held-
+out Merlin partition described in Section B.
+F.3. Anatomical transfer through segmentation
+For AMOS-CT and GEPAR3D, we attach a single-layer
+segmentation head and jointly fine-tune the head and pre-
+trained visual encoder. We report macro Dice across 16
+AMOS organs and 33 GEPAR3D structures. Encoder pa-
+rameters are updated on the downstream segmentation data,
+so these experiments assess anatomical transfer after fine-
+tuning, separately from frozen classification probing and the
+quality of the routing masks.
+F.4. Computational measurements
+Parameter counts exclude the text encoder. GFLOPs are
+measured per study using a PyTorch FLOP counter. Cus-
+tom state-space kernels are not intercepted by that counter,
+so the AG-VLM GFLOP value is a lower bound, rather
+than an exhaustive operation count.
+Peak GPU memory
+and throughput are measured for image encoding of prepro-
+cessed inputs at batch size eight on an H100 with bf16 and
+TF32 enabled. These encode-only measurements exclude
+data loading and preprocessing.
+G. Anatomy coverage and
+architectural overview
+G.1. Segmentation agreement and coverage
+Figure 7a compares voxel Dice, 43-cell recall, and retained-
+token coverage. Dice measures mask agreement; cell re-
+call measures selection of reference-positive anatomy on
+the routing lattice.
+0
+.25
+.5
+.75
+1
+median over 1,229 test studies (bar: IQR of coverage)
+Liver
+Small bowel
+Colon
+Kidney
+Stomach
+Spleen
+Bladder
+Pancreas
+Gallbladder
+Prostate
+Esophagus
+Adrenal gl.
+1,585
+901
+760
+320
+231
+209
+173
+69
+25
+24
+11
+7.5
+mL
+(a) In-model anatomy vs. TotalSegmentator labels
+voxel Dice
+43-cell recall
+kept-token coverage
+≤0.1
+1
+10
+100
+predicted volume [mL]
+Gallbladder, present
+Gallbladder, absent
+Prostate, present
+Prostate, absent
+Spleen, present
+Spleen, absent
+(b) Absent organs
+6
+8
+kept tokens per study [k]
+0.00
+0.25
+0.50
+0.75
+1.00
+coverage
+t = 0.5 (trained)
+t = 0.1
+t = 0.7
+(c) Threshold sweep
+12 organs
+Gallbladder
+Adrenal gl.
+Figure 7. Anatomical agreement and routing coverage. Anal-
+ysis of 1,229 Merlin test studies and 12 reported structures. (a)
+Voxel Dice, 43-cell recall, and retained-token coverage, ordered
+by median reference volume; bars show the coverage interquartile
+range. (b) Predicted volumes when an organ is present or absent
+from reference labels. (c) Coverage versus retained-token count as
+the routing threshold varies; the highlighted operating point is 0.5.
+If K is the union of blocks passed to the trunk, coverage is
+Coveragek = |Mk ∩K|
+|Mk|
+,
+|Mk| > 0.
+(28)
+Coverage can exceed Dice because retained blocks extend
+beyond thresholded mask support. Fine blocks neverthe-
+less do not guarantee coverage when erroneous labels cause
+anatomical regions to be discarded. Median coverage is at
+least 0.7 for 10 of the 12 reported structures, but is lower
+for the gallbladder (0.66) and adrenal glands (0.46). The
+references are anatomical labels rather than expert tumor
+delineations.
+G.2. Responses when a reference organ is absent
+Figure 7b compares predicted volumes when reference la-
+bels contain or omit the gallbladder, prostate, or spleen.
+Nonzero predictions in the omitted group expose false sup-
+port relative to the reference. Label absence alone does not
+establish its clinical cause. Because the prediction guides
+token retention and readout, focused attention does not by
+itself establish organ presence.
+18
+
+
+STANDARD 3D VLM
+AG-VLM
+Uniform patches
+12 mm everywhere
+Raster order
+Row by row
+Encoder
+Transformer
+or SSM
+Global pooling
+One embedding
+per scan
+Image↔report
+One pair per scan
+1
+In-model
+anatomy
+Masks from the same
+network, no decoder
+2
+Adaptive
+tokens
+6-48 mm blocks, fine
+only where needed
+3
+Organ-wise
+scan
+One run per organ,
+background dropped
+4
+Organ
+readout
+One query per organ,
+weighted by anatomy
+5
+Organ↔finding
+Positive: same study
+or both normal
+Liver sentences
+Liver  embed
+Conv stem
+Bidirectional
+Mamba-2
+18 blocks
+CT volume
++ New
+Organ label of every token
+Readout prior (no gradient)
+Standard component
+Changed or added by AG-VLM
+Figure 8. Architectural changes introduced by AG-VLM. The schematic comparison identifies five mechanisms: in-model anatomy
+prediction, adaptive patching, anatomy-first serialization, organ-specific readout, and organ–sentence alignment. The stem is shared by
+anatomy prediction and token embedding. Predicted anatomy determines hard layouts and labels and supplies the detached soft readout
+prior; these quantities differ from query attention. A bidirectional Mamba-2 trunk contextualizes the tokens. The mechanisms are detailed
+in Figures 11–15.
+G.3. Coverage–token trade-off
+Lowering the threshold on P4 retains more blocks and in-
+creases coverage, including for the gallbladder and adrenal
+glands (Figure 7c). The configured threshold is 0.5. The
+sweep changes routing with the trained model; it does not
+measure a corresponding classification improvement.
+G.4. Scope of the evidence
+The partition guarantee applies before background trunca-
+tion. Neither readout nor affinity can recover features from
+discarded tokens. Sorting guarantees contiguity of assigned
+labels, rather than their correctness or spatial adjacency be-
+tween organs. These anatomical analyses concern a Merlin
+subset and the reported structures. Their coverage, attention
+maps, and classification results address different questions
+and do not alone establish robustness across body regions,
+scanners, postoperative states, or rare findings.
+G.5. Architectural overview
+Figure 8 shows how the components illustrated in Section I
+fit together in AG-VLM.
+H. Organ-specific readout and
+cross-study tokenization
+H.1. Readout across anatomical structures
+Figure 9 shows where each of the twelve organ queries as-
+signs weight relative to the reference contours.
+H.2. Variation across studies
+The five studies in Figure 10 illustrate how anatomy and
+scan extent change adaptive blocks and sequence lengths
+under one resolution policy, retaining approximately 4.5k–
+8.9k tokens.
+19
+
+
+Liver
+Spleen
+Kidney
+Stomach
+Pancreas
+Gallbladder
+Adrenal gl.
+Bladder
+Small bowel
+Colon
+Esophagus
+Prostate
+Figure 9. Organ-query readout across twelve structures. Orange maps show query weights and white contours show reference anatomy.
+Liver, spleen, kidney, and bladder queries concentrate much of their support within the reference anatomy. Pancreas, adrenal-gland,
+and esophageal panels include narrow or small regions; stomach, bowel, colon, and prostate panels also show omissions or extra-organ
+responses. These weights describe feature aggregation rather than segmentation boundaries or calibrated lesion probabilities, motivating
+separate evaluation of coverage and false anatomical support.
+coronal
+axial
+scan order
+first
+last
+Figure 10. Tokenization across studies. Each column shows one study. Coronal and axial views show anatomy and block boundaries.
+The bottom row shows sequence position after removing the gray background tokens.
+20
+
+
+I. Mechanism illustrations
+I.1. In-model anatomy prediction
+CT (the only input)
+predicted masks P
+lattice P4 (6 mm cells)
+zoom: cells vs. reference
+Liver
+Kidney
+Spleen
+Stomach
+Pancreas
+Gallbladder
+Adrenal gl.
+Bladder
+other labelled structures
+Figure 11. Predicting the anatomical lattice. A shared stride-8 stem and pointwise head produce organ logits. Interpolation and 43-cell
+averaging yield detached probabilities P4. Hard labels guide routing; soft probabilities support readout. The zoom exposes boundary
+errors (Appendix E).
+I.2. Adaptive token construction
+(a) Largest size a block may keep
+4³ = 6 mm
+Small organ
+8³ = 12 mm
+Any other organ
+16³ = 24 mm
+Tissue, no organ
+32³ = 48 mm
+Only air
+(b) Uniform 12 mm grid
+(c) AG-VLM: adaptive blocks
+d
+26,880 tokens
+11,823 tokens
+(d) Zoom on the dashed blue box in (c): top-down splitting
+1
+Start: 48 mm blocks
+0 kept, 9 split
+2
+After one split
+4 kept, 32 split
+3
+After two splits
+128 kept, 4 split
+4
+Final: 6 mm where needed
+144 tokens in the square
+Too coarse for its content:
+split
+Fine enough: kept as a
+token
+Figure 12. Adaptive block construction. Target resolution guides eight-way subdivision. Blue blocks are retained and orange blocks are
+split; the resulting leaves tile the padded volume before background removal (Appendix C).
+21
+
+
+I.3. Anatomical scan and background truncation
+(a) Organ label of each token
+Lowest organ ID in each block
+(b) Raster order
+Organs cut into many pieces
+(c) AG-VLM: anatomy-first
+Organ by organ, background dropped
+last
+first
+Position in sequence
+Sort key
+1
+Organ rank
+Background last
+2
+Morton key
+Z-curve order
+One integer sort
+(d) Whole sequence (11,823 tokens), colored by organ
+Raster
+Morton
+AG-VLM
+Liver
+Kidney
+Runs
+214
+128
+256
+157
+1
+1
+6,007 tokens enter the SSM
+5,816 background tokens dropped
+Figure 13. Anatomy-first serialization. Sorting by organ rank and Morton key collects each organ into one run. Removing the 5,816-
+token background suffix leaves 6,007 tokens in this study (Appendix D).
+22
+
+
+I.4. Anatomy-guided organ readout
+Liver
+query
+prior m
+P4 pooled to the token
+×
+affinity a
+MLP on the trunk output:
+does the token look like the organ?
+=
+weight W = m · a
+soft AND of location
+and appearance
+query attention
+cross-attention of the organ
+query over W-weighted tokens
+organ
+embedding
+Kidney
+query
+×
+=
+organ
+embedding
+Adrenal gl.
+query
+×
+=
+organ
+embedding
+0
+1 max(attention)
+Figure 14. Anatomy-guided readout. The anatomical prior and learned affinity combine multiplicatively before query attention. White
+contours show reference organs. Attention is normalized within each panel and cannot recover discarded features (Appendix E).
+I.5. Organ-specific image–text alignment
+(a) Report: one sentence per organ
+(b) Image: one embedding per organ
+(c) Sigmoid loss, per organ
+liver
+kidney
+spleen
+pancreas
+BiomedBERT
+Linear
+projection
+uk
+CT
+Model
+Organ readout
+ek
+liver
+uk
+ek
+N
+N
+A
+A
+N
+N
+A
+A
+N
+N
+N
+N
+paired study
+both normal
+negative
+Figure 15. Organ-specific alignment. BiomedBERT encodes report sentences; organ queries supply image embeddings. Matched studies
+and pairs of normal organs form positive pairs. The normal/abnormal pattern is schematic (Section E.7).
+23

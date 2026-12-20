@@ -1,0 +1,3481 @@
+LesionParse: Learning 3D Lesion Segmentation from Masks and Routine
+Radiology Reports through Visual Understanding
+Maximilian Rokuss1,2,*,†
+Jeya Maria Jose Valanarasu1,*
+Naoto Usuyama1
+Juan Manuel Zambrano Chaves1
+Theodore Zhengde Zhao1
+Reuben Tan1
+Cliff Wong1
+Jaspreet Bagga1
+Guanghui Qin1
+Sheng Zhang1
+Wen-wai Yim1
+Sam Preston1
+Alejandro Lozano1,3
+Yannick Kirchhoff2
+Carlo Bifulco4,5
+Rom Leidner5
+Mu Wei1
+Jianfeng Gao1
+Klaus Maier-Hein2
+Tristan Naumann1
+Hoifung Poon6
+1Microsoft Research
+2German Cancer Research Center (DKFZ)
+3Stanford University
+4Providence Genomics
+5Earle A. Chiles Research Institute, Providence Cancer Institute
+6Recursion
+maximilian.rokuss@dkfz-heidelberg.de
+a) Training on masks and reports
+Q Segment any
+  pulmonary nodules.
+text
+LLM
+Q Review the right
+  lung for nodules.
+encoder
+question
+gate
+LLM
+decoder
+LesionParse
+A There is a
+  pulmonary
+  nodule.
+A There is a
+  right upper
+  lobe nodule.
+no
+mask
+Annotated CT · 21.7K
+CT + routine report · 315K
+b) Inference
+lung lesions
+portal lymph nodes
+colorectal liver
+metastases
+c) Dice and F1
+0
+20
+20
+40
+40
+60
+mean lesion F1
+mean Dice
+LesionParse
+VoxTell
+PASTA
+other baselines
+Figure 1. LesionParse learns lesion segmentation from annotated masks and routine reports. a) Annotated CT scans and routine
+CT–report pairs are unified through question answering. A query-conditioned spatial gate focuses 3D image features on relevant regions,
+enabling LesionParse to answer questions and segment lesions. Voxel-annotated scans supervise both outputs, while reports supervise only
+the answers. b) At inference, a natural-language query specifies the lesions to segment, as demonstrated on public CT scans. c) LesionParse
+outperforms all prior models in both segmentation (Dice) and lesion detection (F1), averaged over the cohorts of Tab. 1.
+Abstract
+Delineating lesions in 3D CT underpins cancer staging and
+treatment monitoring, but models generally learn this task
+from annotated voxel masks, which are costly and teach
+models where lesions are without necessarily teaching them
+what they represent. In contrast, routine radiology reports
+provide rich, largely untapped clinical supervision, describ-
+ing the location, appearance, and characteristics of lesions,
+as well as clinically relevant negative findings. Yet only
+a small fraction of CT exams have segmentation masks,
+while most have reports. We present LesionParse, a frame-
+work that learns 3D lesion segmentation jointly from both
+sources through visual understanding. We formulate seg-
+mentation and report understanding as question answering,
+so that the model learns what to look for alongside where
+*Equal contribution. †Work done as an intern at Microsoft Research.
+to segment. To connect these tasks, we introduce query-
+conditioned spatial gates that focus shared 3D features on
+relevant regions, so that report answers train the same fea-
+tures from which masks are decoded. Trained on 21.7K an-
+notated volumes and 315K real-world CT–report pairs from
+70K cancer patients, LesionParse sets a new state of the art
+on seven held-out CT cohorts, surpassing the previous best
+model by 9.8 mean Dice and 8.8 lesion-wise detection F1.
+It nearly doubles the strongest prior model when asked sep-
+arately for primary tumors, lymph nodes, and metastases in
+the same scan, and leads at every rarely annotated anatom-
+ical site. Compared with training on masks alone, adding
+reports raises Dice on unseen cohorts by up to 3.8 points,
+and the model’s answers agree with held-out reports at 67.1
+RadFact F1. Code and model are available at https://
+github.com/prov-lesionparse/LesionParse.
+1
+arXiv:2612.19815v1  [cs.CV]  12 Dec 2026
+
+
+1. Introduction
+Cancer incidence is projected to rise by 47% by 2040 [96].
+CT imaging plays a central role in cancer care, from the
+initial detection and staging of tumors to monitoring their
+response to treatment. Patients undergo repeated CT scans
+throughout treatment to track changes in the primary tumor,
+involved lymph nodes, and distant metastases. These find-
+ings determine cancer stage [18], while changes in lesion
+size help assess treatment response [24]. Automating these
+assessments to assist clinicians requires identifying and
+precisely delineating each lesion in 3D. A clinically useful
+model must therefore segment lesions throughout the body
+and allow clinicians to specify targets by their anatomical
+location and lesion type.
+While organ segmentation has
+advanced considerably, with models capable of delineating
+over 100 anatomical structures across the body [33, 106],
+lesion segmentation remains far more challenging. Lesion
+segmentation masks are costly, with up to an hour of radiol-
+ogist time per structure and CT [57], and existing datasets
+cover only a limited range of organs, use inconsistent label
+definitions, and rarely distinguish between lesion types.
+Text-promptable models [80, 115, 116] offer a promising
+direction by allowing clinicians to specify targets in natural
+language rather than clicks or boxes.
+However, their
+ability to recognize and segment diverse lesions remains
+constrained by the limited supervision available from
+annotated datasets.
+Masks also carry only part of the information: they teach
+a model which voxels to label, but have no understanding
+of what these voxels represent. For example, they do not
+explain why a hypodense focus is a metastasis rather than
+a cyst, which lymph node is pathological, or whether an
+organ is unremarkable.
+Radiologists document precisely
+this information in routine reports, which accompany
+virtually every clinical CT, describing each finding, its
+location and appearance, and what is not present. Hospitals
+store millions of them, whereas the largest public lesion
+datasets contain at most tens of thousands of scans, mostly
+of a few abdominal organs and often with AI-generated,
+manually revised masks [57, 58]. Public CT–report datasets
+often cover a single body region [17, 30] or derive their
+reports from masks [14].
+Routine reports thus carry a
+supervision signal beyond pixels, but no delineations,
+and current methods exploit them only partially. Current
+report-supervised segmentation [13, 15, 95] first trans-
+lates reports into hand-designed targets for the predicted
+mask, such as lesion counts, sizes, and locations, pseudo-
+masks, or the slices containing a finding, so supervision is
+limited to what such targets can express. Vision–language
+segmentation models [8, 36, 54, 108] connect a language
+model to a mask decoder, but language only specifies the
+target: segmentation is learned from masks, and the dense
+features that the decoder reads do not depend on the query.
+We introduce LesionParse, a framework that learns 3D
+lesion segmentation from real-world data by having the
+model understand a scan in language before it segments it
+(Fig. 1). CT volumes with lesion masks provide questions,
+answers, and segmentation masks, while for CT volumes
+with routine reports, a language model converts the reports
+into questions and answers describing localized findings.
+By learning to both answer questions and segment lesions,
+LesionParse uses masks to learn precise delineation and
+language supervision to develop a broader understanding
+of what it sees, including healthy anatomy, benign findings,
+and clinically relevant distinctions that segmentation masks
+alone cannot capture. We train LesionParse on 48 annotated
+CT segmentation datasets with heterogeneous labels and
+315K real-world CT–report pairs from Providence, a health
+network of 1,000+ clinics across seven US states, covering
+diverse cancer types, body regions, and lesion presenta-
+tions. For language supervision to improve segmentation,
+it must directly influence the visual features used to
+delineate lesions.
+Once an encoder has embedded the
+CT, query-conditioned spatial gates reweight its features
+toward the regions relevant to the question, much like a
+question-specific attention map. Both outputs read these
+gated features: a language model answers from them, and
+a mask decoder delineates the target from them. Although
+report-derived answers lack segmentation masks, they still
+guide the model toward relevant regions and shape its
+visual representations.
+Across seven held-out CT cohorts, ranging from single or-
+gans to whole-body oncologic CT, LesionParse sets a new
+state of the art against fixed-output, text-promptable, and
+report-supervised models. It is the best model at each of six
+rarely annotated anatomical sites, including three that are
+out of distribution even for LesionParse. When asked sepa-
+rately for the primary tumor, involved nodes, or metastases
+in the same scan, it nearly doubles the best prior model, and
+its agreement with two radiologists approaches their agree-
+ment with each other. We further show that, compared with
+training on masks alone, reports raise Dice on unseen co-
+horts by up to 3.8 points, and that this gain largely vanishes
+when report answers cannot update the visual features. In
+summary, our contributions are:
+• Learning segmentation by visual understanding: a
+framework that learns 3D lesion segmentation jointly
+from 21.7K annotated volumes of 48 datasets and 315K
+routine CT–report pairs, unified by a single question–
+answer interface.
+• Query-conditioned spatial gating: a lightweight mech-
+anism that focuses the visual features on the regions rele-
+vant to each question, so that answering and segmentation
+2
+
+
+reinforce each other. It improves Dice on unseen cohorts
+by 4.2 points and grounds the answers more firmly in the
+image.
+• State of the art in segmentation and detection: Lesion-
+Parse surpasses the previous state of the art by 9.8 Dice
+and 8.8 lesion-wise F1 on seven held-out CT cohorts and
+leads at rarely annotated sites and on co-occurring lesion
+types.
+2. Related Work
+Text-promptable 3D segmentation.
+While generic seg-
+mentation models [33, 38, 106] work on a predefined set of
+structures, and spatially prompted models [40, 65, 79, 86,
+102] require a click or box per instance, text-promptable
+models instead specify the target in language. Prompts can
+range from class names [62] and lesion attribute descrip-
+tions [42, 43] to large vocabularies and free text [23, 61, 80,
+115, 116]. They encode the prompt with a frozen or con-
+trastively trained text encoder and learn segmentation from
+voxel masks alone, so routine reports cannot train them.
+Language models that emit masks.
+LISA [54] de-
+codes masks from a [SEG] token of a multimodal lan-
+guage model, and follow-ups add grounded conversation
+or reuse the language model’s visual features in the mask
+decoder [75, 76, 113].
+Medical variants operate mostly
+in 2D [36, 101, 108]. In 3D, the token either prompts a
+separately encoded segmenter [8, 111] or is decoded from
+a single-scale vision transformer shared with the language
+model [31]. In all of them, language selects the target, while
+segmentation is learned from masks on image features that
+do not depend on the prompt. Referring segmentation and
+grounded detection in natural images fuse text into the vi-
+sual encoder [56, 112], but also learn from masks or boxes.
+Reports as supervision for dense prediction.
+Vision–
+language pretraining aligns 3D CT with reports globally or
+per anatomy or concept [17, 30, 48, 72, 88], but adding re-
+port generation as an objective changes downstream seg-
+mentation little [99]. In natural images, by contrast, cap-
+tioning objectives improve localization, both as visual pre-
+training [20, 100] and when trained jointly with a de-
+tector [27].
+Closer to our goal, R-Super converts re-
+ported tumor counts, sizes, and locations into segmentation
+losses [13, 16], RT-Super distills report-informed pseudo-
+masks [15], and Subramanian et al. [95] train a slice-wise
+promptable segmenter with report-mined slice labels. All
+of them translate reports into spatial targets for the mask.
+We instead keep reports in their original medium, language:
+free-text answers supervise the question-gated 3D features
+that the mask decoder reads, so that what no spatial target
+can express, such as a lesion’s appearance or its distinction
+from benign mimics, also becomes training signal.
+3. LesionParse
+LesionParse learns text-promptable 3D lesion segmentation
+in CT from masks and language. Given a CT volume x and
+a free-text question q, it returns a short answer ˆa, which
+states whether the requested finding is present, and a binary
+mask ˆm of that finding. The question may name a lesion
+type, an organ, or a body region (e.g. “Segment the primary
+tumor.”), so one model segments all lesions in a scan or sin-
+gles out one type, independent of the organ. LesionParse
+consists of a 3D convolutional image encoder, a large lan-
+guage model (LLM), and a mask decoder (Fig. 2a). To learn
+from masks and reports alike, it poses every training exam-
+ple as a question that the model answers before it segments,
+so that both sources share one interface (Sec. 3.1), and it
+derives the answer and the mask from the same question-
+conditioned image features (Secs. 3.2 and 3.3), so that both
+losses supervise these features (Sec. 3.4).
+3.1. Ask: One Interface for Masks and Reports
+Every training example is a question q about a CT crop x
+with a reference answer a. Annotated volumes addition-
+ally provide the mask m of the requested finding, whereas
+reports provide only the question and its answer (Sec. 4).
+This yields two training sets:
+Dmask = {(x, q, a, m)},
+Drep = {(x, q, a)}.
+(1)
+LesionParse first answers the question and then segments:
+after the answer, the language model emits a segmentation
+token [SEG], whose hidden state hSEG is used by the mask
+decoder to generate an output segmentation mask. If the re-
+quested finding is absent, the answer says so and the target
+mask is empty. Segmentation thus becomes a visual ques-
+tion answering task with an additional mask output. This
+allows any source that can pose a question about a CT, from
+annotated datasets with heterogeneous labels to routine re-
+ports, to be used to supervise the same model. At inference,
+LesionParse receives only the CT and the question.
+3.2. Look: Question-Gated Image Features
+The image encoder E is a residual 3D CNN, as convolu-
+tional networks remain the strongest backbones for volu-
+metric segmentation, especially of lesions [12, 39]. It maps
+the 1923 crop x to feature maps Fs on grids of s3 embed-
+dings, from s = 192 down to s = 6. A question-only
+pass of the LLM encodes q into the hidden state hq of its
+last token. Inspired by concept queries for CT–report align-
+ment [48, 72], we let hq attend over all Ns = s3 embed-
+dings for each of the three coarsest maps, s ∈{24, 12, 6}
+(Fig. 2b). Instead of pooling the features into a vector, as
+cross-attention does, we use the attention weights them-
+selves as a spatial gate:
+˜Fs = gs ⊙Fs,
+gs = Ns · Attns
+(︁
+hq, Fs
+)︁
+,
+(2)
+3
+
+
+a) LesionParse
+Q Segment any
+  pulmonary nodules.
+3D CNN
+encoder
+🔥
+3D CT
+question
+gate
+LLM  ❄ + LoRA 🔥
+There is a nodule [SEG]
+question
+question
+answer
+adapter
+SEG adapter
+mask
+decoder
+🔥
+gated features
+fine-scale skips (not gated)
+report-answer gradients
+annotated CT
+CT + report b) Inside the question gate
+similarity
+softmax
+mean 1
+CT
+amplification 1×
+64×
+Figure 2. Overview of LesionParse. a) First, the LLM encodes the question into hq, which conditions the image features in the question
+gate. Both the answer and the mask are then read from the gated features. Masks supervise the segmentation at full resolution, and reports
+also supervise the image encoder and the gate through the gradients of their answers (dashed). b) The question state hq attends over Fs,
+and the attention weights act as a heatmap that amplifies the queried finding, here a nodule, at all three scales.
+where Attns is the single-head softmax attention of hq over
+the embeddings of Fs. The gate is scaled by Ns to have a
+mean of 1. Hence, a uniform gate leaves the features un-
+changed, and values above or below one amplify or sup-
+press them. The gate thus redistributes emphasis within the
+crop rather than predicting a lesion. As it depends only on
+the image and the question, it guides the language model
+where to look before responding.
+3.3. Answer, Then Segment
+The gated maps ˜Fs are used to generate both outputs. For
+the free-text answer, an adapter brings them to a common
+123 grid and average-pools them to 512 visual tokens V
+(Supp. A). The LLM uses them to generate the answer to q,
+followed by [SEG], and thus sees the image only through
+the gated features. For the mask, the U-Net decoder D com-
+bines the lower-resolution gated maps ˜F≤24 with the un-
+gated features F≥48, which keep fine detail. At every stage,
+features are conditioned on hSEG, as in [80]:
+ˆa = LLM
+(︁
+V, q
+)︁
+,
+ˆm = D
+(︁˜F≤24, F≥48; hSEG
+)︁
+.
+(3)
+The language model thus steers segmentation twice: hq de-
+cides which image features are amplified, and hSEG, com-
+puted after the answer, tells the decoder what to delineate.
+3.4. Learn: Two Sources with Shared Features
+Both sources are trained jointly.
+The next-token cross-
+entropy LQA supervises the answer of every example, and
+for voxel-annotated examples, a Dice and cross-entropy loss
+Lmask additionally supervises the mask:
+L = Lmask + λ LQA,
+(4)
+where λ weights the answers of each source by its share of
+the batch, which mixes both sources from the first update
+(Supp. A). Because both outputs read the same gated fea-
+tures, supervision from either task benefits the other (dashed
+paths in Fig. 2a).
+Report answers come without masks,
+yet their gradients reach the gates and the image encoder
+through the visual tokens and teach the model where clin-
+ically relevant findings lie and what they look like. Block-
+ing these gradients removes most of the gain from reports
+(Supp. F.3). Conversely, the mask loss updates the LLM
+through hq and hSEG. LesionParse thus learns to under-
+stand and delineate lesions in the same features.
+4. Data and Question Construction
+LesionParse learns from two sources: CT scans with le-
+sion masks and routine CT studies with their radiology re-
+ports. Both are converted into the question–answer format
+of Sec. 3.1 (details in Supp. B).
+Voxel-labeled datasets.
+The annotated pool comprises
+21,693 CT volumes from 48 sources, mostly public le-
+sion collections [1–7, 11, 14, 21, 22, 25, 26, 28, 49, 51–
+53, 58, 60, 63, 64, 66, 68–70, 73, 74, 77, 85, 87, 89, 90,
+92, 94, 103–105, 107, 110, 114], lesion-free control co-
+horts [29, 47, 84, 91], and the training cohort of Total-
+Tumors. TotalTumors is an in-house oncology CT dataset of
+216 patients from four US states, in which radiologists de-
+lineated co-occurring primary tumors, pathological lymph
+nodes, bone and visceral metastases, and other lesions as
+separate classes. Its training cohort comprises 139 patients
+from one state, and the remaining patients from other states
+are held out for evaluation (Sec. 5). Since these sources
+define their labels differently, a short label card per source
+states what each label means and whether every lesion in
+a scan has a mask. It keeps, for instance, liver metastases
+and primary liver tumors apart, and it prevents false neg-
+atives from sources that label only selected lesions. Each
+training crop is then paired with a question, which may ask
+for all lesions in view (“Find all lesions in this scan.”), for
+the lesions of one organ (“Examine the liver for lesions.”),
+or for one specific finding (“Segment any pulmonary nod-
+4
+
+
+TumorMap NLSTseg
+WORC
+PanTrack
+Radboud NCI-MATCH TotalTumors
+Mean
+Lung
+Lung
+Liver
+Pancreas
+Kidney
+Rare sites
+All lesions
+Model
+Dice
+F1
+Dice
+F1
+Dice
+F1
+Dice
+F1
+Dice
+F1
+Dice
+Dice
+F1
+Dice
+F1
+Fixed-output lesion segmentation
+GF-Screen
+6.9
+8.8
+9.3 11.2 47.9 33.9 53.7 61.3 29.2 14.8
+4.3
+10.3
+4.2
+23.1 [21.1, 25.2] 22.4 [20.2, 24.5]
+PASTA
+35.8 43.0
+46.8 60.5 55.8 65.3 39.1 63.1 14.6 12.6
+2.9
+15.2
+10.6
+30.0 [27.7, 32.3] 42.5 [39.2, 45.9]
+R-Super
+0.3
+0.0
+0.0
+0.0
+55.4 41.3 51.2 61.0 31.3 28.1
+2.1
+1.1
+1.8
+20.2 [18.8, 21.6] 22.0 [20.4, 23.7]
+Text-promptable segmentation
+SAT-Pro
+21.3 32.2
+30.9 42.8
+1.6
+3.2
+10.7 21.2
+1.2
+0.1
+0.0
+0.0
+0.1
+9.4 [8.0, 10.9]
+16.6 [14.0, 19.3]
+UniBioMed
+11.5
+1.4
+11.6 1.8
+2.3
+0.1
+38.0 9.5
+1.6
+0.0
+0.9
+2.8
+0.2
+9.8 [8.9, 10.7]
+2.2 [1.9, 2.5]
+BiomedParse v2 25.7
+6.2
+28.3 4.5
+3.3
+1.2
+59.1 63.7 19.4 5.1
+10.2
+17.0
+3.3
+23.3 [21.5, 25.1] 14.0 [12.6, 15.3]
+VoxTell
+42.8 29.0
+51.8 55.2 28.1 25.5 47.6 64.7
+8.4
+1.9
+8.9
+17.4
+9.5
+29.3 [26.8, 31.7] 31.0 [28.2, 33.7]
+VoxTell (class)
+45.6 43.8
+53.9 57.7 45.2 57.6 49.5 73.3 27.7 22.1
+8.0
+17.4
+9.5
+35.3 [32.9, 37.7] 44.0 [40.9, 47.0]
+LesionParse
+48.9 47.7
+52.3 64.8 59.9 70.8 58.3 80.4 31.8 29.3
+26.3
+38.1
+24.0
+45.1 [42.4, 47.6] 52.8 [49.9, 55.6]
+Table 1. Text-prompted lesion segmentation (Dice) and detection (F1) on seven held-out CT cohorts. The cohorts cover lesions of
+common organs, six rarely annotated sites (NCI-MATCH), and fully annotated CTs with every lesion marked (TotalTumors). LesionParse
+is best on every cohort by F1 and best or second best by Dice. Baselines are competitive on single organs, but LesionParse more than
+doubles the best of them at the rare sites and on TotalTumors. NCI-MATCH has no F1, as it annotates only selected lesions. Brackets:
+95% CIs; best per column in bold, second underlined.
+ules.”).
+A templated answer states whether the target is
+present (“There is a pulmonary nodule in this region.”), and
+the mask is empty if it is not.
+Routine CT studies.
+The report corpus contains 350,000
+routine CT studies of 72,027 patients with their reports
+(315,000 for training, 35,000 held out), acquired from 2008
+onward at Providence, a health network of more than 1,000
+clinics across seven US states, distinct from the source
+of TotalTumors. We prompt GPT-5.6-sol [71] to convert
+each report into finding records, each with a neutral ques-
+tion, an answer restricted to CT-visible morphology, and the
+anatomy in which the finding can be observed, which yields
+4.4M question–answer pairs. About 10% of them describe
+a tumor. Half describe healthy anatomy, and nearly a third
+describe benign mimics, such as cysts and calcifications,
+or other non-tumor abnormalities. This provides the dense
+negative and contrastive language that lesion masks rarely
+contain. TotalSegmentator [106] is used to locate the named
+anatomy, and the training crop is centered on it. In 15% of
+the cases, a crop that misses the anatomy is paired with a
+non-visibility answer instead (“The right lung is not visible
+in this region.”), so the model must ground its answer in the
+image rather than in report priors. The model never sees the
+report itself.
+5. Experimental Setup
+Evaluation cohorts.
+We evaluate LesionParse on seven
+held-out CT cohorts spanning the thorax, abdomen, and
+pelvis. All cohorts are independent of our training data,
+with no patient overlap, and none are included in the pub-
+lished training datasets of the baselines. Five cohorts focus
+on a single organ: lung lesions in TumorMap-Lung [97] and
+NLSTseg [19], colorectal liver metastases in WORC [93],
+pancreatic lesions in PanTrack [50], and renal tumors and
+cysts in Radboud [37]. We further evaluate site-specific le-
+sion segmentation at six rarely annotated anatomical sites
+in the unseen NCI-MATCH trial cohort [44].
+For three
+of them, LesionParse has no dedicated voxel-level training
+masks either. We also evaluate on two held-out TotalTumors
+cohorts, which feature separate labels for co-occurring le-
+sion types (Sec. 4). One cohort comprises 53 patients from
+three other states to test generalization across regions and
+scanner distributions (Tab. 1 and Fig. 4, left). In the double-
+read cohort of 26 held-out patients, two radiologists inde-
+pendently delineated all lesions, so that LesionParse can be
+compared with inter-reader agreement (Fig. 4, right). Ex-
+cept for NCI-MATCH, all queries request segmentation of
+every annotated lesion. PanTrack annotates only a subset
+of its liver lesions, so we score it within a dilated pancreas
+region (Supp. D.1).
+Baselines. We compare against seven state-of-the-art mod-
+els: three fixed-output lesion segmentation models, GF-
+Screen [109], PASTA [55] with its organ-specific check-
+points, and R-Super [13], which learns from masks and
+report-derived constraints, and four text-promptable mod-
+els, SAT-Pro [116], UniBioMed [108], BiomedParse
+v2 [67, 115], and VoxTell [80], which we prompt either with
+the generic term lesion or with the target’s class name.
+All baselines run with their released weights and inference
+5
+
+
+0.00
+0.55
+∅
+∅
+0.00
+no lung
+lesions
+0.80
+0.49
+0.69
+∅
+0.20
+0.29
+0.29
+0.77
+∅
+0.00
+∅
+no lymph
+nodes
+0.49
+no lymph
+nodes
+0.86
+0.00
+0.00
+0.00
+0.00
+0.15
+0.00
+0.96
+Ground truth
+VoxTell
+BiomedParse v2
+SAT-Pro
+PASTA
+GF-Screen
+R-Super
+LesionParse
+a)
+Segment any
+lung lesions.
+NLSTseg
+b)
+Segment any
+pancreatic
+masses.
+PanTrack
+c)
+Segment any
+portal lymph
+nodes.
+NCI-MATCH
+d)
+Segment any
+primary
+tumors.
+TotalTumors
+Figure 3. Qualitative comparison with established lesion segmentation models. Predictions with the ground truth outlined (Dice, ∅:
+empty prediction). Text-promptable baselines often miss the requested lesion, and fixed-output models return the same lesion mask for
+every request. R-Super covers only liver, pancreatic, and renal lesions, and PASTA also lung lesions (grey: not covered). LesionParse is
+the only model that delineates all four, including a lung lesion abutting the mediastinum and a portal lymph node.
+pipelines, and fixed-output models reuse their lesion fore-
+ground for every request. We exclude interactive models,
+which require spatial prompts.
+Metrics.
+We report Dice per scan, averaged within each
+target and then across targets or cohorts. For detection, we
+follow LongiSeg [78], treat connected components as le-
+sions, and report lesion-wise F1 per scan, averaged in the
+same way: a reference lesion counts as found, and a pre-
+dicted lesion as correct, if it is matched to a counterpart with
+IoU > 0.1 (Supp. D.2). We omit NCI-MATCH from F1, as
+it annotates only selected target lesions, so correctly found
+unannotated lesions would count as false positives. All 95%
+CIs bootstrap scans within each cohort, paired for model
+comparisons. Ablations additionally report in-distribution
+Dice on held-out scans from the 20% validation splits of the
+training sources and average the held-out benchmark both
+over its seven cohorts, as in Tab. 1, and over its 20 targets.
+Implementation details.
+Image encoder and mask de-
+coder form a convolutional U-Net with a residual en-
+coder [39], initialized from VoxTell [80]. We use Qwen3-
+VL-2B-Instruct [9] as the text decoder, adapted with rank-
+16 LoRA [35]. We train on 1923 crops with SGD for the
+CNN and AdamW for all other parameters, with a global
+batch of 24 on four A100 GPUs for 500K updates (12M
+training crops, about twelve days). Ablations pair models
+that share data, seed, initialization, and schedule and differ
+only in the ablated factor and most train for fewer updates
+to bound compute. At inference, overlapping windows each
+answer the question and masks predicted from [SEG] are
+fused with Gaussian weighting (Supp. A).
+6. Results and Discussion
+A new state of the art in lesion segmentation and detec-
+tion. LesionParse is the best or second-best model by Dice
+on every held-out cohort and the best by lesion-wise F1
+on every cohort with complete lesion annotations (Tab. 1).
+It surpasses class-prompted VoxTell, the previous state of
+the art, by 9.8 mean Dice (paired 95% CI [7.5, 12.0]) and
+8.8 mean F1 ([5.9, 11.9]), and every fixed-output model by
+more than 15 Dice. Baselines are competitive only on the
+organs they were built for: R-Super, which covers liver,
+pancreatic, and renal lesions, ranks second on Radboud
+but fails on both lung cohorts, and PASTA, with its organ-
+specific checkpoints, ranks second on WORC but stays be-
+low 3 Dice at the NCI-MATCH sites. LesionParse, in con-
+trast, is strong throughout, as a single model for clinical
+use must be, and outperforms class-prompted VoxTell on
+17 of the 20 targets of the seven cohorts. F1 also exposes
+errors that Dice hides: BiomedParse v2, the best model on
+PanTrack by Dice, ranks only fourth there by F1 (63.7 ver-
+sus 80.4 for LesionParse), as it predicts more spurious le-
+sions. Figure 3 shows lesions from four cohorts that the
+baselines miss or capture only partially.
+LesionParse singles out the queried lesion type. Table 1
+scores TotalTumors on all lesions of a scan together. Clin-
+ical questions are often more specific, such as the extent of
+the primary tumor or of the involved nodes. We therefore
+also query the 53 TotalTumors test patients, from states out-
+side the training data and with a different scanner mix, sepa-
+rately for primary tumors, pathological nodes, and bone and
+visceral metastases (Fig. 4, left). Fixed-output models can-
+not separate these types by construction, and the strongest
+text-promptable baseline reaches 25.5 mean Dice. Lesion-
+6
+
+
+Primary
+tumor
+Lymph
+nodes
+Bone
+mets.
+Visceral
+mets.
+Mean
+0
+10
+20
+30
+40
+50
+60
+70
+55.4
+19.9
+27.927.6
+62.3
+24.5
+46.3 45.4
+48.0
+25.5
+52.7
+47.2
+24.1
+Lesion type
+53 external TotalTumors patients
+Radiologist agreement
+26 patients, all lesions
+Dice
+LesionParse
+strongest baseline
+other baselines
+Radiologist A vs. B
+Figure 4. Segmentation of individual lesion types and compari-
+son with radiologists on TotalTumors (Dice). Left: LesionParse
+leads for every lesion type, especially for the clinically relevant
+primary tumors. Right: on 26 double-read patients, it comes clos-
+est to the agreement between two radiologists (whiskers: 95% CI).
+All models in Supp. D.1.
+NCI-MATCH sites
+OOD
+Abdominal wall
+32.9
+Mediastinal nodes
+28.7
+Portal nodes
+26.9
+Peritoneum
+18.7
+Pleura
+14.5
+Para-aortic nodes
+36.3
+Mean
+26.3
+0
+10
+20
+30
+40 Dice
+LesionParse
+strongest baseline
+other baselines
+Figure 5. Performance on six rarely annotated anatomical sites
+(NCI-MATCH, Dice). LesionParse is best at every site, includ-
+ing three that lack dedicated voxel-level training masks but are
+described in routine reports (OOD), and more than doubles the
+mean Dice of the strongest baseline. All models in Supp. D.4.
+Parse reaches 48.0 and leads for every type, with 55.4 ver-
+sus at most 19.9 Dice for primary tumors. These categories
+appear in its training data, albeit from patients of another
+state, and LesionParse is, to our knowledge, the first model
+that reliably separates them on request. Its lead also does
+not depend on this dataset: without TotalTumors, Lesion-
+Parse still surpasses class-prompted VoxTell by 7.9 mean
+Dice on the other six cohorts (Supp. D.5).
+Performance approaches inter-radiologist agreement.
+Lesion delineation is itself ambiguous. In 26 held-out Total-
+Tumors patients, two radiologists independently delineated
+all lesions, and their masks agree at only 52.7 Dice. Le-
+sionParse agrees with them at 47.2 Dice on average, and
+its difference to the inter-reader agreement is not significant
+(95% CI [−15.1, 2.8]), whereas no baseline exceeds 24.1
+Reports
+Unseen benchmark
+Training
+: masks
+ID
+7 cohorts 20 targets
+Masks only
+–
+39.2
+31.1
+29.3
+15%
++ reports
+1 : 1
+42.8 +3.6
+34.6 +3.5
+30.7 +1.4
+Masks only
+–
+51.5
+38.4
+32.9
+50%
++ reports
+1 : 1
+52.1 +0.6
+39.6 +1.2
+36.1 +3.3
+Masks only
+–
+59.9
+40.4
+36.4
+100%
++ reports
+1 : 2
+60.1 +0.2
+44.2 +3.8
+39.1 +2.6
+Table 2. Learning from reports at three training lengths (Dice).
+Each block pairs two models trained alike for the stated share
+of the full schedule.
+The second also learns from reports, as
+question–answer pairs without masks, in the stated ratio. The in-
+distribution (ID) gain fades with longer training, while the gain on
+the unseen benchmark remains. Setup in Supp. F.2.
+(Fig. 4, right).
+LesionParse leads at rarely annotated anatomical sites.
+Public lesion datasets concentrate on a few organs.
+We
+query six sites that they rarely cover, abdominal-wall, peri-
+toneal, and pleural lesions and mediastinal, para-aortic, and
+portal lymph nodes, in NCI-MATCH (Fig. 5). LesionParse
+is best at all six, with a mean Dice of 26.3, more than twice
+that of the strongest baseline. Baselines fail most on lymph
+nodes, which are central to cancer staging: on the three
+nodal stations, six of the eight baselines average below 4
+Dice, whereas LesionParse reaches 30.6.
+Peritoneal and
+pleural lesions and para-aortic nodes are out of distribution
+even for LesionParse, as none of its training datasets specif-
+ically targets these sites. Routine reports, however, describe
+them often, with 185K training question–answer pairs on
+the peritoneum, 138K on para-aortic and adjacent nodes,
+and 16K on pleural lesions.
+Reports improve segmentation. To measure what reports
+add, we pair models that share the annotated data, sampling,
+and segmentation loss and differ only in whether they also
+learn from report-derived question–answer pairs (Tab. 2).
+Reports raise test-cohort Dice by up to 3.8 points. In distri-
+bution, masks eventually suffice, and the gain shrinks from
+3.6 to 0.2 points. On the unseen test cohorts, however, re-
+ports show a clear gain even at full length (+3.8 per co-
+hort, +2.6 per target): what LesionParse learns from reports
+transfers to scans unlike those it has masks for.
+Reports act through the shared image features.
+Train-
+ing all four combinations of gates and reports (Supp. F.3)
+shows that each improves out-of-distribution Dice on its
+own (+2.5 and +2.6) and that together they add 4.0 points.
+Crucially, reports improve segmentation by shaping the im-
+age features, not merely the language model: when report
+answers can no longer send gradients into the encoder and
+the gates, the model loses almost the entire in-distribution
+7
+
+
+a) TotalTumors
+primary tumor
+lymph nodes
+b) TotalTumors
+primary tumor
+lymph nodes
+c) report only
+right breast nodules
+pleural effusion
+“There are at least two enhancing nodules in the lateral right breast.”
+“There are multiple right breast nodules, including a dominant nodule.”
+“No pleural effusion is present.”
+“No pleural effusion is identified.”
+d) report only
+left lung mass
+pericardial effusion
+“There is a posterior paraspinous mass in the left lower lobe.”
+“There is a spiculated left lower lobe mass with adjacent pleural thickening and
+additional left upper lobe nodules.”
+“No pericardial effusion is identified.”
+“No pericardial effusion is identified.”
+1×
+64×  amplification
+report
+LesionParse answer
+Figure 6. Gate maps for two requests on the same crop. Color:
+amplification of the features by the fine-scale gate g24 (Eq. (2)).
+a, b) Held-out TotalTumors crops with two annotated targets: the
+amplification follows the requested one. c, d) Held-out clinical
+CTs with only a report: the gate focuses on an abnormality match-
+ing the reported finding (1) and stays diffuse for an absent one (2).
+report gain (2.5 of 2.6 points) and 3.1 points of answer F1.
+The gates, in turn, make them specific to the question.
+Question-conditioned gates focus on the queried lesion.
+Table 3 compares two models, both trained with reports,
+that differ only in whether the question gates the visual
+features. Gating improves Dice by about four points on
+held-out scans of the training sources and on the bench-
+mark alike, with only 0.75M additional parameters. Fig-
+ure 6 illustrates the mechanism of the gates, which act like
+a question-specific attention map. When one crop contains
+two annotated targets, the question determines which one is
+highlighted: across a subset of 31 such crops, the gate am-
+plifies features inside a target by a median 23× when it is
+Ungated
++ gates
+Segmentation (Dice)
+In-distribution
+23.3
+27.2 +3.9
+Unseen, 7 cohorts
+20.1
+24.2 +4.2
+Unseen, 20 targets
+20.7
+24.9 +4.2
+Answer accuracy
+RadFact F1
+59.4
+61.7 +2.3
+METEOR
+50.9
+51.8 +0.9
+Image dependence
+F1 drop on an empty CT
+41.0
+53.9 +12.9
+Answers changed by image swap (%)
+19.8
+29.9 +10.2
+Table 3. Effect of question gates on segmentation and answers.
+Both models differ only in the gates and train for 15% of the full
+schedule. Gates raise Dice by about four points in and out of distri-
+bution, make the answers more accurate, and tie them more closely
+to the image. Image swap: the crop is replaced by one with the op-
+posite lesion status. Details in Supp. F.
+queried, but only 3.5–5.4× when the other one is. Strik-
+ingly, the gates also act where no mask exists: on clinical
+CTs with only a report, the gate focuses on an abnormal-
+ity matching the reported finding and stays diffuse when it
+is absent (Fig. 6c,d; Supp. E), although no voxel of these
+scans was ever annotated.
+Answers follow the scan, not language priors. The mask
+decoder is conditioned on the [SEG] token, which follows
+the answer tokens, so each mask depends on the answer,
+and the answers must themselves be grounded in the image.
+We test this on 3,132 report-derived questions about 250
+held-out CT studies. LesionParse reaches a RadFact [10]
+F1 of 67.1 against the reports, judged by an LLM for clini-
+cal equivalence (Supp. G), but only 7.7 when the CT is re-
+placed by an empty volume. Gates make the answers both
+more accurate and more dependent on the image (Tab. 3):
+they raise RadFact F1 from 59.4 to 61.7, an empty CT then
+removes 53.9 instead of 41.0 points of agreement, and when
+an annotated crop is swapped for one with the opposite le-
+sion status, 29.9% instead of 19.8% of the lesion-presence
+answers change.
+Limitations and future work.
+LesionParse is so far lim-
+ited to CT, on which most lesions are imaged in clinical
+practice, but as its question interface does not depend on the
+modality, extending it to MRI and PET is a natural next step.
+At rarely annotated sites, absolute Dice remains low for all
+models (Supp. D.4). As reports describe such findings far
+more often than masks do, larger report corpora offer a di-
+rect path forward. Reports also describe how lesions change
+between examinations, which LesionParse does not yet use.
+Pairing them with prior scans could extend it to longitudinal
+assessment [78]. Since it is queried in plain language and
+answers with text and a mask, LesionParse could also serve
+8
+
+
+as a tool for agentic systems that interpret and track findings
+across examinations [41, 81, 82].
+7. Conclusion
+We introduce LesionParse, which learns 3D lesion seg-
+mentation from voxel masks and routine radiology reports
+by first answering a question about the scan.
+Question-
+conditioned gates share one image representation between
+answer and mask, so that language shapes the features used
+for delineation.
+LesionParse sets a new state of the art
+across seven CT cohorts, singles out requested sites and le-
+sion types, and improves from radiology reports. As reports
+are already written in routine care, this opens a scalable path
+toward segmentation models that understand what they seg-
+ment.
+LLM Usage Statement
+GPT-5.6-sol [71] converted the free-text radiology reports
+into structured finding records (Sec. 4) and served as the
+RadFact judge in the answer evaluation. Claude Opus 5.5
+was used for writing assistance. The authors take full re-
+sponsibility for the content of this paper.
+References
+[1] Hugo J. W. L. Aerts, Leonard Wee, Emmanuel Rios Ve-
+lazquez, Ralph T. H. Leijenaar, Chintan Parmar, Patrick
+Grossmann, Sara Carvalho, Johan Bussink, René Mon-
+shouwer, Benjamin Haibe-Kains, Derek Rietveld, Frank
+Hoebers, Michelle M. Rietbergen, C. René Leemans, Andre
+Dekker, John Quackenbush, Robert J. Gillies, and Philippe
+Lambin. Data from NSCLC-Radiomics. The Cancer Imag-
+ing Archive dataset, 2019. Version 4. 4, 26
+[2] Natalia Alves, Megan Schuurmans, Dawid Rutkowski,
+Anindo Saha, Pierpaolo Vendittelli, et al. Artificial intel-
+ligence and radiologists in pancreatic cancer detection us-
+ing standard of care CT scans (PANORAMA): an interna-
+tional, paired, non-inferiority, confirmatory, observational
+study. The Lancet Oncology, 27(1):116–124, 2026. 26
+[3] Peng An, Sheng Xu, Stephanie A. Harmon, Evrim B.
+Turkbey, Thomas H. Sanford, Amel Amalou, Michael
+Kassin, Nicole Varble, Maxime Blain, Victoria Anderson,
+Francesca Patella, Gianpaolo Carrafiello, Baris Turkbey,
+and Bradford J. Wood. CT images in COVID-19. The Can-
+cer Imaging Archive dataset, 2020. 26
+[4] Vincent Andrearczyk, Valentin Oreiller, Moamen Abobakr,
+Azadeh Akhavanallaf, Panagiotis Balermpas, Sarah Bough-
+dad, Leo Capriotti, Joel Castelli, et al.
+Overview of the
+HECKTOR challenge at MICCAI 2022: Automatic head
+and neck tumor segmentation and outcome prediction in
+PET/CT. In Head and Neck Tumor Segmentation and Out-
+come Prediction, pages 1–30, 2023. 26
+[5] Lindsay Angus, Martijn P. A. Starmans, Ana Rajicic, Ar-
+lette E. Odink, Mathilde Jalving, Wiro J. Niessen, Ja-
+cob J. Visser, Stefan Sleijfer, Stefan Klein, and Astrid
+A. M. van der Veldt. The BRAF P.V600E mutation sta-
+tus of melanoma lung metastases cannot be discriminated
+on computed tomography by LIDC criteria nor radiomics
+using machine learning. Journal of Personalized Medicine,
+11(4):257, 2021. 26
+[6] Michela Antonelli, Annika Reinke, Spyridon Bakas, Key-
+van Farahani, Annette Kopp-Schneider, Bennett A. Land-
+man, Geert Litjens, Bjoern Menze, Olaf Ronneberger,
+Ronald M. Summers, Bram van Ginneken, Michel Bilello,
+Patrick Bilic, Patrick F. Christ, Richard K. G. Do, Marc J.
+Gollub, Stephan H. Heckers, Henkjan Huisman, William R.
+Jarnagin, Maureen K. McHugo, Sandy Napel, Jennifer
+S. Golia Pernicka, Kawal Rhode, Catalina Tobon-Gomez,
+Eugene Vorontsov, James A. Meakin, Sebastien Ourselin,
+Manuel Wiesenfarth, Pablo Arbeláez, Byeonguk Bae, Si-
+hong Chen, Laura Daza, Jianjiang Feng, Baochun He,
+Fabian Isensee, Yuanfeng Ji, Fucang Jia, Ildoo Kim, Klaus
+Maier-Hein, Dorit Merhof, Akshay Pai, Beomhee Park,
+Mathias Perslev, Ramin Rezaiifar, Oliver Rippel, Ignacio
+Sarasua, Wei Shen, Jaemin Son, Christian Wachinger, Lian-
+sheng Wang, Yan Wang, Yingda Xia, Daguang Xu, Zhan-
+wei Xu, Yefeng Zheng, Amber L. Simpson, Lena Maier-
+Hein, and M. Jorge Cardoso. The medical segmentation
+decathlon. Nature Communications, 13(1):4128, 2022. 26
+[7] Samuel G. Armato III, Geoffrey McLennan, Luc Bidaut,
+Michael F. McNitt-Gray, Charles R. Meyer, Anthony P.
+Reeves, et al. Data from LIDC-IDRI. The Cancer Imag-
+ing Archive dataset, 2015. 4, 26
+[8] Fan Bai, Yuxin Du, Tiejun Huang, Max Q.-H. Meng, and
+Bo Zhao.
+M3D: Advancing 3D medical image analysis
+with multi-modal large language models.
+arXiv preprint
+arXiv:2404.00578, 2024. 2, 3
+[9] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen,
+Xionghui Chen, Zesen Cheng, Lianghao Deng, Wei Ding,
+Chang Gao, Chunjiang Ge, Wenbin Ge, Zhifang Guo, Qi-
+dong Huang, Jie Huang, Fei Huang, Binyuan Hui, Shu-
+tong Jiang, Zhaohai Li, Mingsheng Li, Mei Li, Kaixin Li,
+Zicheng Lin, Junyang Lin, Xuejing Liu, Jiawei Liu, Chen-
+glong Liu, Yang Liu, Dayiheng Liu, Shixuan Liu, Dunjie
+Lu, Ruilin Luo, Chenxu Lv, Rui Men, Lingchen Meng,
+Xuancheng Ren, Xingzhang Ren, Sibo Song, Yuchong
+Sun, Jun Tang, Jianhong Tu, Jianqiang Wan, Peng Wang,
+Pengfei Wang, Qiuyue Wang, Yuxuan Wang, Tianbao Xie,
+Yiheng Xu, Haiyang Xu, Jin Xu, Zhibo Yang, Mingkun
+Yang, Jianxin Yang, An Yang, Bowen Yu, Fei Zhang, Hang
+Zhang, Xi Zhang, Bo Zheng, Humen Zhong, Jingren Zhou,
+Fan Zhou, Jing Zhou, Yuanzhi Zhu, and Ke Zhu. Qwen3-
+VL technical report.
+arXiv preprint arXiv:2511.21631,
+2025. 6, 16
+[10] Shruthi Bannur, Kenza Bouzid, Daniel C. Castro, An-
+ton Schwaighofer, Anja Thieme, Sam Bond-Taylor, Max-
+imilian Ilse, Fernando Pérez-García, Valentina Salvatelli,
+Harshita Sharma, Felix Meissen, Mercy Ranjit, Shaury Sri-
+vastav, Julia Gong, Noel C. F. Codella, Fabian Falck, Ozan
+Oktay, Matthew P. Lungren, Maria Teodora Wetscherek,
+Javier Alvarez-Valle, and Stephanie L. Hyland. MAIRA-
+2: Grounded radiology report generation. arXiv preprint
+arXiv:2406.04449, 2024. 8, 24
+9
+
+
+[11] Krzysztof Bartnik, Tomasz Bartczak, Mateusz Krzyz-
+i´nski, Krzysztof Korzeniowski, Krzysztof Lamparski, Pi-
+otr W˛egrzyn, Eric Lam, Mateusz Bartkowiak, Tadeusz
+Wróblewski, Katarzyna Mech, Magdalena Januszewicz,
+and Przemysław Biecek.
+WAW-TACE: A hepatocellular
+carcinoma multiphase CT dataset with segmentations, ra-
+diomics features, and clinical data. Zenodo dataset, 2024.
+4, 26
+[12] Pedro R. A. S. Bassi, Wenxuan Li, Yucheng Tang, Fabian
+Isensee, Zifu Wang, Jieneng Chen, Yu-Cheng Chou, Saikat
+Roy, Yannick Kirchhoff, Maximilian Rokuss, et al. Touch-
+stone benchmark: Are we on the right way for evaluating
+AI algorithms for medical segmentation?
+In Advances in
+Neural Information Processing Systems (NeurIPS), pages
+15184–15201, 2024. 3
+[13] Pedro R. A. S. Bassi, Wenxuan Li, Jieneng Chen, Zheren
+Zhu, Tianyu Lin, Sergio Decherchi, Andrea Cavalli, Kang
+Wang, Yang Yang, Alan L. Yuille, and Zongwei Zhou.
+Learning segmentation from radiology reports. In Medi-
+cal Image Computing and Computer Assisted Intervention
+– MICCAI 2025, pages 305–315, 2025. 2, 3, 5, 20
+[14] Pedro R. A. S. Bassi, Mehmet Can Yavuz, Ibrahim Ethem
+Hamamci, Sezgin Er, Xiaoxi Chen, Wenxuan Li, Bjoern
+Menze, Sergio Decherchi, Andrea Cavalli, Kang Wang,
+Yang Yang, Alan L. Yuille, and Zongwei Zhou. RadGPT:
+Constructing 3D image-text tumor datasets. In Proceed-
+ings of the IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 23720–23730, 2025. 2, 4, 26
+[15] Pedro R. A. S. Bassi, Wenxuan Li, Hanxue Gu, Jieneng
+Chen, Xinze Zhou, Zheren Zhu, Sezgin Er, Ibrahim Ethem
+Hamamci, Bjoern Menze, Gulhan E. Akan, Kang Wang,
+Yang Yang, Alan L. Yuille, and Zongwei Zhou. RT-Super:
+Learning tumor segmentation from longitudinal images and
+reports. In Medical Image Computing and Computer As-
+sisted Intervention – MICCAI 2026, pages 482–492, 2026.
+2, 3
+[16] Pedro R. A. S. Bassi, Wenxuan Li, Jakob Wasserthal,
+Jieneng Chen, Xinze Zhou, Zheren Zhu, Chuntung Zhuang,
+Sergio Decherchi, Andrea Cavalli, Kang Wang, Yang Yang,
+Alan L. Yuille, and Zongwei Zhou.
+Report supervision.
+Medical Image Analysis, 114:104257, 2026. 3
+[17] Louis Blankemeier, Ashwin Kumar, Joseph Paul Cohen,
+Jiaming Liu, Longchao Liu, Dave Van Veen, Syed Ja-
+mal Safdar Gardezi, Hongkun Yu, Magdalini Paschali, Zhi-
+hong Chen, Jean-Benoit Delbrouck, Eduardo Reis, Rob-
+bie Holland, Cesar Truyts, Christian Bluethgen, Yufu Wu,
+Long Lian, Malte Engmann Kjeldskov Jensen, Sophie Ost-
+meier, Maya Varma, Jeya Maria Jose Valanarasu, Zhong-
+nan Fang, Zepeng Huo, Zaid Nabulsi, Diego Ardila, Wei-
+Hung Weng, Edson Amaro Junior, Neera Ahuja, Jason
+Fries, Nigam H. Shah, Greg Zaharchuk, Marc Willis, Adam
+Yala, Andrew Johnston, Robert D. Boutin, Andrew Went-
+land, Curtis P. Langlotz, Jason Hom, Sergios Gatidis, and
+Akshay S. Chaudhari.
+Merlin: a computed tomography
+vision–language foundation model and dataset. Nature, 652
+(8112):1318–1328, 2026. 2, 3
+[18] James D. Brierley, Mary K. Gospodarowicz, and Christian
+Wittekind, editors. TNM Classification of Malignant Tu-
+mours. Wiley-Blackwell, 8th edition, 2017. 2
+[19] Kun-Hui Chen, Yi-Hui Lin, Shawn Wu, Nai-Wen Shih,
+Hsing-Chen Meng, Yen-Yu Lin, Chun-Rong Huang, and
+Jing-Wen Huang.
+NLSTseg: A pixel-level lung cancer
+dataset based on NLST LDCT images. Scientific Data, 12
+(1):1475, 2025. 5, 19, 26
+[20] Karan Desai and Justin Johnson. VirTex: Learning visual
+representations from textual annotations. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 11162–11173, 2021. 3
+[21] Jakob Dexl,
+Katharina Jeblick,
+Andreas Mittermeier,
+Balthasar Schachtner,
+Anna Theresa Stüber,
+Johanna
+Topalis, Maximilian Rokuss, Fabian Isensee, Klaus Maier-
+Hein, Hamza Kalisch, Jens Kleesiek, Constantin M. Sei-
+bold, Hussain Alasmawi, Lap Yan Lennon Chan, Yix-
+uan Yuan, Alexander Jaus, Rainer Stiefelhagen, Pauline
+Ornela Megne Choudja, Konstantin Nikolaou, Christian
+La Fougère, Sergios Gatidis, Matthias P. Fabritius, Mau-
+rice Heimer, Gizem Abaci, Lalith Kumar Shiyam Sun-
+dar, Rudolf A. Werner, Jens Ricke, Clemens C. Cyran,
+Thomas Küstner, and Michael Ingrisch.
+The autoPET3
+challenge: Automated lesion segmentation in whole-body
+PET/CT – multitracer multicenter generalization. Medical
+Image Analysis, 116:104400, 2027. 4
+[22] Reuben Dorent, Roya Khajavi, Tagwa Idris, Erik Ziegler,
+Bhanusupriya Somarouthu, Heather Jacene, Ann LaCasce,
+Jonathan Deissler, Jan Ehrhardt, Sofija Engelson, Stefan M.
+Fischer, Yun Gu, Heinz Handels, Satoshi Kasai, Satoshi
+Kondo, Klaus Maier-Hein, Julia A. Schnabel, Guotai Wang,
+Litingyu Wang, Tassilo Wald, Guang-Zhong Yang, Hanx-
+iao Zhang, Minghui Zhang, Steve Pieper, Gordon Har-
+ris, Ron Kikinis, and Tina Kapur. LNQ 2023 challenge:
+Benchmark of weakly-supervised techniques for mediasti-
+nal lymph node quantification.
+Machine Learning for
+Biomedical Imaging, 2025:1–15, 2025. 4, 26
+[23] Yuxin Du, Fan Bai, Tiejun Huang, and Bo Zhao. SegVol:
+Universal and interactive volumetric medical image seg-
+mentation. In Advances in Neural Information Processing
+Systems (NeurIPS), pages 110746–110783, 2024. 3
+[24] Elizabeth A. Eisenhauer, Patrick Therasse, Jan Bogaerts,
+Lawrence H. Schwartz, Daniel J. Sargent, Robert Ford,
+Janet Dancey, Susan G. Arbuck, Stephen J. Gwyther,
+Margaret Mooney, Larry Rubinstein, Lalitha K. Shankar,
+Lori E. Dodd, Richard S. Kaplan, Denis Lacombe, and Jaap
+Verweij. New response evaluation criteria in solid tumours:
+Revised RECIST guideline (version 1.1). European Jour-
+nal of Cancer, 45(2):228–247, 2009. 2
+[25] Marawan Elbatel, Mohamed Ghonim, Jiaji Mao, Zhu-
+osheng Lin, Katharina Eckstein, Andrés Martínez Mora,
+Jonathan Deissler, Maximilian Rokuss, Constantin Ul-
+rich, Zdravko Marinov, Wenhui Deng, Baoxun Li, Hui-
+jun Hu, Jun Shen, Mohanad Ghonim, Khadiga Omar Nas-
+sar, Mariam Elbakry, Menna Dyab, Amr Muhammad Abdo
+Salem, Nouran Elghitany, Noha Elghitany, Yi Qin, Xuanqi
+Huang, Haonan Wang, Shao-Woo Yen, Ahmed Elghamry
+Saba, Salma Ahmad, Xinyan Fang, Jiahao Zhang, Xiaodi
+Wang, Xinghua Ma, Gongning Luo, Jessica C. Delmoral,
+10
+
+
+João Manuel R. S. Tavares, Ankan Deria, Adinath Dukre,
+Yutong Xie, Imran Razzak, Dongwook Kim, Matthew
+Choi, Hanxiao Zhang, Minghui Zhang, Xin You, Abdul
+Qayyum, Steven A. Niederer, Moona Mazher, Rachika E.
+Hamadache, Ricardo Montoya-del Angel, Robert Martí,
+Xavier Lladó, Toufiq Musah, Livingstone Eli Ayivor, En-
+rique Almar-Munoz, Agnes Mayr, Kaouther Mouheb, Es-
+ther E. Bron, Stefan Klein, Ahmed Abouelhoda, Amira
+Adel, Susan Adil Ali, Rainer Stiefelhagen, Klaus Maier-
+Hein, Fabian Isensee, Aya Yassin, and Xiaomeng Li. Tri-
+ALS: Triphasic-aided liver lesion segmentation benchmark
+in non-contrast CT.
+arXiv preprint arXiv:2605.16572,
+2026. 4, 26
+[26] FLARE-MedFM. PancancerCTSeg dataset. Hugging Face
+dataset, n.d. 4, 26
+[27] Shenghao Fu, Qize Yang, Qijie Mo, Junkai Yan, Xihan Wei,
+Jingke Meng, Xiaohua Xie, and Wei-Shi Zheng. LLMDet:
+Learning strong open-vocabulary object detectors under the
+supervision of large language models. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 14987–14997, 2025. 3
+[28] Sergios Gatidis, Tobias Hepp, Marcel Früh, Christian
+La Fougère, Konstantin Nikolaou, Christina Pfannenberg,
+Bernhard Schölkopf, Thomas Küstner, Clemens C. Cyran,
+and Daniel Rubin.
+A whole-body FDG-PET/CT dataset
+with manually annotated tumor lesions. Scientific Data, 9
+(1):601, 2022. 4, 26
+[29] Sebastian Gutschmayer, Josef Yu, Barbara Katharina Geist,
+Öykü Özer, Bettina Reiterits, Daria Ferrara, Manuel Pires,
+Ivo Rausch, Harald Ibeschitz, Georgios Karanikas, Lalith
+Kumar Shiyam Sundar, Lukas Nics, Zacharias Chalam-
+palakis, Dina Muin, Werner Langsteger, Marcus Hacker,
+and Thomas Beyer. Whole-body [18F]FDG-PET/CT imag-
+ing of healthy controls: Test/retest data for systemic, multi-
+organ analysis. Scientific Data, 12(1):1707, 2025. 4, 26
+[30] Ibrahim Ethem Hamamci, Sezgin Er, Chenyu Wang,
+Furkan Almas, Ayse Gulnihan Simsek, Sevval Nil Esir-
+gun, Irem Dogan, Omer Faruk Durugol, Benjamin Hou,
+Suprosanna Shit, Weicheng Dai, Murong Xu, Hadrien Rey-
+naud, Muhammed Furkan Dasdelen, Bastian Wittmann,
+Tamaz Amiranashvili, Enis Simsar, Mehmet Simsar, Em-
+ine Bensu Erdemir, Abdullah Alanbay, Anjany Sekuboyina,
+Berkan Lafci, Ahmet Kaplan, Zhiyong Lu, Malgorzata Po-
+lacin, Bernhard Kainz, Christian Bluethgen, Kayhan Bat-
+manghelich, Mehmet Kemal Ozdemir, and Bjoern Menze.
+Generalist foundation models from a multimodal dataset for
+3D computed tomography. Nature Biomedical Engineer-
+ing, 10(8):1610–1628, 2026. 2, 3
+[31] Qin Hao, Long Yu, Shengwei Tian, Xujiong Ye, and Lei
+Zhang. R1Seg-3D: Rethinking reasoning segmentation for
+medical 3D CTs. In Medical Image Computing and Com-
+puter Assisted Intervention – MICCAI 2025, pages 415–
+425, 2025. 3
+[32] Yuting He, Guanyu Yang, Jian Yang, Rongjun Ge, Youy-
+ong Kong, Xiaomei Zhu, Shaobo Zhang, Pengfei Shao,
+Huazhong Shu, Jean-Louis Dillenseger, Jean-Louis Coa-
+trieux, and Shuo Li. Meta grayscale adaptive network for
+3D integrated renal structures segmentation. Medical Image
+Analysis, 71:102055, 2021. 26
+[33] Yufan He, Pengfei Guo, Yucheng Tang, Andriy Myro-
+nenko, Vishwesh Nath, Ziyue Xu, Dong Yang, Can Zhao,
+Benjamin Simon, Mason Belue, Stephanie A. Harmon,
+Baris Turkbey, Daguang Xu, and Wenqi Li.
+VISTA3D:
+A unified segmentation foundation model for 3D medical
+imaging. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+20863–20873, 2025. 2, 3
+[34] Nicholas Heller, Fabian Isensee, Dasha Trofimova, Resha
+Tejpaul, Zhongchen Zhao, Huai Chen, Lisheng Wang, et al.
+The KiTS21 challenge: Automatic segmentation of kid-
+neys, renal tumors, and renal cysts in corticomedullary-
+phase CT. arXiv preprint arXiv:2307.01984, 2023. 26
+[35] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu
+Chen. LoRA: Low-rank adaptation of large language mod-
+els. In International Conference on Learning Representa-
+tions (ICLR), 2022. 6, 16
+[36] Xiaoshuang Huang, Lingdong Shen, Jia Liu, Fangxin
+Shang, Hongxiang Li, Haifeng Huang, and Yehui Yang. To-
+wards a multimodal large language model with pixel-level
+insight for biomedicine. In Proceedings of the AAAI Con-
+ference on Artificial Intelligence (AAAI), pages 3779–3787,
+2025. 2, 3
+[37] Gabriel E. Humpire-Mamani, Luc Builtjes, Colin Jacobs,
+Bram van Ginneken, Mathias Prokop, and Ernst Th.
+Scholten. Dataset for: Kidney abnormality segmentation
+in thorax-abdomen CT scans. Zenodo dataset, 2023. 5, 19
+[38] Fabian Isensee, Paul F. Jäger, Simon A. A. Kohl, Jens Pe-
+tersen, and Klaus Maier-Hein. nnU-Net: a self-configuring
+method for deep learning-based biomedical image segmen-
+tation. Nature Methods, 18(2):203–211, 2021. 3
+[39] Fabian Isensee, Tassilo Wald, Constantin Ulrich, Michael
+Baumgartner, Saikat Roy, Klaus Maier-Hein, and Paul F.
+Jäger.
+nnU-Net revisited: A call for rigorous validation
+in 3D medical image segmentation.
+In Medical Image
+Computing and Computer Assisted Intervention – MICCAI
+2024, pages 488–498, 2024. 3, 6
+[40] Fabian Isensee, Maximilian Rokuss, Lars Krämer, Stefan
+Dinkelacker, Ashis Ravindran, Florian Stritzke, Benjamin
+Hamm, Tassilo Wald, Moritz Langenberg, Constantin Ul-
+rich, Jonathan Deissler, Ralf Floca, and Klaus Maier-Hein.
+nnInteractive:
+Redefining 3D promptable segmentation.
+arXiv preprint arXiv:2503.08373, 2025. 3
+[41] Fabian Isensee, Constantin Ulrich Harsy, Maximilian
+Rokuss, Benjamin Hamm, Philipp Vollmuth, and Klaus
+Maier-Hein.
+nnInteractive Agent:
+General-purpose
+AI agents as 3D image annotators.
+arXiv preprint
+arXiv:2610.31080, 2026. 9
+[42] Yankai Jiang, Zhongzhen Huang, Rongzhao Zhang, Xi-
+aofan Zhang, and Shaoting Zhang.
+ZePT: Zero-shot
+pan-tumor segmentation via query-disentangling and self-
+prompting. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+11386–11397, 2024. 3
+11
+
+
+[43] Yankai Jiang, Wenhui Lei, Xiaofan Zhang, and Shaoting
+Zhang. Unleashing the potential of vision-language pre-
+training for 3D zero-shot lesion segmentation via mask-
+attribute alignment. In International Conference on Learn-
+ing Representations (ICLR), 2025. 3
+[44] Petr Jordan and Michael Rozenfeld. Annotations for the
+MATCH screening trial: Targeted therapy directed by ge-
+netic testing in treating patients with advanced refractory
+solid tumors, lymphomas, or multiple myeloma (EAY131-
+Tumor-Annotations). The Cancer Imaging Archive dataset,
+2026. 5, 19, 26
+[45] A. Emre Kavur, M. Alper Selver, O˘guz Dicle, Mustafa
+Barı¸s, and N. Sinem Gezer. CHAOS – combined (CT-MR)
+healthy abdominal organ segmentation challenge data. Zen-
+odo dataset, 2019. Version 1.03. 26
+[46] A. Emre Kavur, N. Sinem Gezer, Mustafa Barı¸s, Yusuf
+¸Sahin, Sava¸s Özkan, Bora Baydar, Ula¸s Yüksel, Ça˘glar
+Kılıkçıer, ¸Sahin Olut, Gözde Bozda˘gı Akar, Gözde Ünal,
+O˘guz Dicle, and M. Alper Selver. Comparison of semi-
+automatic and deep learning-based automatic methods for
+liver segmentation in living liver transplant donors. Diag-
+nostic and Interventional Radiology, 26(1):11–21, 2020.
+[47] A. Emre Kavur, N. Sinem Gezer, Mustafa Barı¸s, Sinem
+Aslan, Pierre-Henri Conze, Vladimir Groza, Duc Duy
+Pham, Soumick Chatterjee, Philipp Ernst, et al. CHAOS
+challenge – combined (CT-MR) healthy abdominal organ
+segmentation. Medical Image Analysis, 69:101950, 2021.
+4, 26
+[48] Julien Khlaut, Charles Corbière, Baptiste Callard, Amaury
+Prat, Leo Butsanets, Antoine Saporta, Théo Danielou,
+Leo Machado, Korentin Le Floch, Tom Boeken, Pierre
+Manceron, and Corentin Dancette.
+Jolia: Concept-level
+vision-language alignment for 3D CT contrastive learning.
+arXiv preprint arXiv:2606.24570, 2026. 3
+[49] KiPA22. KiPA22: Kidney parsing challenge 2022. Grand
+Challenge dataset, 2022. 4, 26
+[50] Yannick Kirchhoff, Maximilian Rokuss, Daniel Philipp
+Mertens,
+David
+Füller,
+Benjamin
+Hamm,
+Andreas
+Schreyer, Oliver Ritter, and Klaus Maier-Hein. Exploiting
+longitudinal context in clinician-verified interactive lesion
+tracking. In Medical Image Computing and Computer As-
+sisted Intervention – MICCAI 2026, pages 259–269, 2026.
+5, 19
+[51] Kendall J. Kiser, Sara Ahmed, Sonja Stieb, Abdallah S. R.
+Mohamed, Hesham Elhalawani, Peter Y. S. Park, Nathan S.
+Doyle, Brandon J. Wang, Arko Barman, Zhao Li, et al.
+PleThora: Pleural effusion and thoracic cavity segmenta-
+tions in diseased lungs for benchmarking chest CT process-
+ing pipelines. Medical Physics, 47(11):5941–5952, 2020.
+4, 26
+[52] KiTS23. KiTS23: The 2023 kidney tumor segmentation
+challenge. GitHub dataset, 2023. 26
+[53] Thomas Küstner, Felix Peisen, Sergios Gatidis, Andreas
+Wagner, Ornela Megne, Ahmed Othman, Antoine Sanner,
+Tanja Loßau, Jan Hendrik Moltz, Temke Kohlbrandt, and
+Alessa Hering. Longitudinal-CT. University of Tübingen
+dataset, 2025. 4, 26
+[54] Xin Lai, Zhuotao Tian, Yukang Chen, Yanwei Li, Yuhui
+Yuan, Shu Liu, and Jiaya Jia. LISA: Reasoning segmen-
+tation via large language model.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 9579–9589, 2024. 2, 3, 16
+[55] Wenhui Lei, Hanyu Chen, Zitian Zhang, Luyang Luo,
+Qiong Xiao, Yannian Gu, Peng Gao, Yankai Jiang, Ci
+Wang, Guangtao Wu, Tongjia Xu, Yingjie Zhang, Pranav
+Rajpurkar, Xiaofan Zhang, Shaoting Zhang, and Zhen-
+ning Wang. A synthetic data-driven radiology foundation
+model for pan-tumor clinical diagnosis.
+arXiv preprint
+arXiv:2502.06171, 2025.
+Version 3 revised 13 February
+2026. 5, 20
+[56] Liunian Harold Li, Pengchuan Zhang, Haotian Zhang, Jian-
+wei Yang, Chunyuan Li, Yiwu Zhong, Lijuan Wang, Lu
+Yuan, Lei Zhang, Jenq-Neng Hwang, Kai-Wei Chang, and
+Jianfeng Gao. Grounded language-image pre-training. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 10965–10975,
+2022. 3
+[57] Wenxuan Li, Chongyu Qu, Xiaoxi Chen, Pedro R. A. S.
+Bassi, Yijia Shi, Yuxiang Lai, Qian Yu, Huimin Xue, Yix-
+iong Chen, Xiaorui Lin, Yutong Tang, Yining Cao, Haoqi
+Han, Zheyuan Zhang, Jiawei Liu, Tiezheng Zhang, Yujiu
+Ma, Jincheng Wang, Guang Zhang, Alan L. Yuille, and
+Zongwei Zhou.
+AbdomenAtlas: A large-scale, detailed-
+annotated, & multi-center dataset for efficient transfer
+learning and open algorithmic benchmarking. Medical Im-
+age Analysis, 97:103285, 2024. 2
+[58] Wenxuan Li, Xinze Zhou, Qi Chen, Tianyu Lin, Pedro R.
+A. S. Bassi, Szymon Płotka, Jarosław B. ´Cwikła, Xiaoxi
+Chen, Chen Ye, Zheren Zhu, Kai Ding, Heng Li, Kang
+Wang, Yang Yang, Yucheng Tang, Daguang Xu, Alan L.
+Yuille, and Zongwei Zhou. PanTS: The pancreatic tumor
+segmentation dataset. In Advances in Neural Information
+Processing Systems (NeurIPS), 2025. 2, 4, 26
+[59] Wenxuan Li, Pedro R. A. S. Bassi, Xinze Zhou, Jakob
+Wasserthal, Ibrahim Ethem Hamamci, Sezgin Er, Bjoern
+Menze, Gulhan E. Akan, Szymon Płotka, Jakub Prz ˛ado, Qi
+Chen, Yucheng Tang, Daguang Xu, Arkadiusz Sitek, Kang
+Wang, Yang Yang, Alan L. Yuille, and Zongwei Zhou. Can-
+cerVerse: A fully open longitudinal and multimodal dataset
+for multicancer screening. In Medical Image Computing
+and Computer Assisted Intervention – MICCAI 2026, pages
+77–87, 2026. 23
+[60] Xiangyu Li, Gongning Luo, Kuanquan Wang, Hongyu
+Wang, Jun Liu, Xinjie Liang, Jie Jiang, Zhenghao Song,
+Chunyue Zheng, Haokai Chi, et al.
+The state-of-the-art
+3D anisotropic intracranial hemorrhage segmentation on
+non-contrast head CT: The INSTANCE challenge. arXiv
+preprint arXiv:2301.03281, 2023. 4, 26
+[61] Yuheng Li, Yuxiang Lai, Maria Thor, Deborah Marshall,
+Zachary Buchwald, David S. Yu, and Xiaofeng Yang.
+OpenVocabCT: Toward universal text-driven CT image seg-
+mentation. IEEE Transactions on Medical Imaging, 45(5):
+2077–2088, 2026. 3
+[62] Jie Liu, Yixiao Zhang, Jieneng Chen, Junfei Xiao, Yongyi
+Lu, Bennett A. Landman, Yixuan Yuan, Alan L. Yuille,
+12
+
+
+Yucheng Tang, and Zongwei Zhou. CLIP-driven univer-
+sal model for organ segmentation and tumor detection. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 21152–21164, 2023. 3
+[63] Jun Ma, Cheng Ge, Yixin Wang, Xingle An, Jiantao
+Gao, Ziqi Yu, Minqing Zhang, Xin Liu, Xueyuan Deng,
+Shucheng Cao, Hao Wei, Sen Mei, Xiaoyu Yang, Ziwei
+Nie, Chen Li, Lu Tian, Yuntao Zhu, Qiongjie Zhu, Guo-
+qiang Dong, and Jian He. COVID-19 CT lung and infection
+segmentation dataset. Zenodo dataset, 2020. 4, 26
+[64] Jun Ma, Yao Zhang, Song Gu, Cheng Ge, Ershuai Wang,
+Qin Zhou, Ziyan Huang, Pengju Lyu, Jian He, and Bo
+Wang. Automatic organ and pan-cancer segmentation in
+abdomen CT: the FLARE 2023 challenge. arXiv preprint
+arXiv:2408.12534, 2024. 4, 26
+[65] Jun Ma, Zongxin Yang, Sumin Kim, Bihui Chen, Mo-
+hammed Baharoon, Adibvafa Fallahpour, Reza Asakereh,
+Hongwei Lyu, and Bo Wang. MedSAM2: Segment any-
+thing in 3D medical images and videos.
+arXiv preprint
+arXiv:2504.03600, 2025. 3
+[66] Mojtaba
+Masoudi
+and
+Mahdi
+Saadatmand-Tarzjan.
+FUMPE. figshare dataset, 2018. 4, 26
+[67] Microsoft.
+BiomedParse v2:
+Official implementation.
+GitHub repository, 2025. Version 2 released 15 October
+2025; source snapshot 9 September 2026. 5
+[68] Ahmed
+W.
+Moawad,
+David
+Fuentes,
+Ali
+Morshid,
+Ahmed M. Khalaf, Mohab M. Elmohr, Abdelrahman Abu-
+saif, John D. Hazle, Ahmed O. Kaseb, Manal Hassan,
+Armeen Mahvash, Janio Szklaruk, Aliyya Qayyom, and
+Khaled Elsayes. Multimodality annotated HCC cases with
+and without advanced imaging segmentation. The Cancer
+Imaging Archive dataset, 2021. 4, 26
+[69] Ahmed W. Moawad, Ayahallah A. Ahmed, Mohab M.
+Elmohr, Mohamed Eltaher, Mouhammed Amir Habra,
+Sarah Fisher, Nancy Perrier, Miao Zhang, David Fuentes,
+and Khaled Elsayes.
+Voxel-level segmentation of
+pathologically-proven adrenocortical carcinoma with Ki-67
+expression (Adrenal-ACC-Ki67-Seg). The Cancer Imaging
+Archive dataset, 2023. 26
+[70] Michal Nohel, Vlastimil Valek, Tomas Rohan, Martin
+Stork, Roman Jakubicek, Jiri Chmelik, and Marek Dostál.
+Segmentation of spinal multiple myeloma lesions in dual-
+energy CT (Spinal-Multiple-Myeloma-SEG). The Cancer
+Imaging Archive dataset, 2026. 4, 26
+[71] OpenAI.
+OpenAI GPT-5 system card.
+arXiv preprint
+arXiv:2601.03267, 2026. 5, 9, 17
+[72] Jonggwon Park, Seongeun Lee, Junhyun Park, Hannah
+Yun, Hyunwoong Kim, Sohyun Jeong, Hyewon Kang,
+Byungmu Yoon, and Kyoyun Choi. GLINT: Sparsely gated
+vision-language alignment for fine-grained radiology repre-
+sentations. arXiv preprint arXiv:2606.03180, 2026. 3
+[73] Joao Pedrosa, Guilherme Aresta, Carlos Ferreira, Gurraj
+Atwal, Hady Ahmady Phoulady, Xiaoyu Chen, Rongzhen
+Chen, Jiaoliang Li, Liansheng Wang, Adrian Galdran, et al.
+LNDb challenge on automatic lung cancer patient manage-
+ment. Medical Image Analysis, 70:102027, 2021. 4, 26
+[74] PLC-CECT. Primary liver cancer CECT imaging dataset
+(PLC-CECT). GitHub dataset, n.d. 4, 26
+[75] Hanoona Rasheed, Muhammad Maaz, Sahal Shaji, Abdel-
+rahman Shaker, Salman Khan, Hisham Cholakkal, Rao M.
+Anwer, Eric Xing, Ming-Hsuan Yang, and Fahad S. Khan.
+GLaMM: Pixel grounding large multimodal model. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 13009–13018,
+2024. 3
+[76] Zhongwei Ren, Zhicheng Huang, Yunchao Wei, Yao Zhao,
+Dongmei Fu, Jiashi Feng, and Xiaojie Jin. PixelLM: Pixel
+reasoning with large multimodal model. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 26374–26383, 2024. 3
+[77] Roberto
+Rojas-Pizarro,
+Constanza
+Vásquez-Venegas,
+Gonzalo Pereira,
+María F. Eyssautier,
+Felipe Bravo-
+Bahamóndez, Nicolás Sanhueza, Paulina Gallardo-Badilla,
+Francisca Caro-Flores, Camila Ormeño-Candia, Felipe
+Santander, Nicolás Pérez, María M. Molina, Gonzalo
+Rojas, Steffen Härtel, and Guillermo Cabrera-Vives. A CT
+dataset with RECIST measurements and comprehensive
+segmentation masks for tumors and lymph nodes. Scientific
+Data, 13(1):270, 2026. 4, 26
+[78] Maximilian Rokuss, Yannick Kirchhoff, Saikat Roy, Balint
+Kovacs, Constantin Ulrich, Tassilo Wald, Maximilian Zenk,
+Stefan Denner, Fabian Isensee, Philipp Vollmuth, Jens
+Kleesiek, and Klaus Maier-Hein. Longitudinal segmenta-
+tion of MS lesions via temporal difference weighting. In
+Medical Image Computing and Computer Assisted Inter-
+vention – MICCAI 2024 Workshops, pages 64–74, 2024. 6,
+8, 19
+[79] Maximilian Rokuss, Yannick Kirchhoff, Seval Akbal,
+Balint Kovacs, Saikat Roy, Constantin Ulrich, Tassilo Wald,
+Lukas T. Rotkopf, Heinz-Peter Schlemmer, and Klaus
+Maier-Hein.
+LesionLocator: Zero-shot universal tumor
+segmentation and tracking in 3D whole-body imaging. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 30872–30885,
+2025. 3
+[80] Maximilian Rokuss, Moritz Langenberg, Yannick Kirch-
+hoff, Fabian Isensee, Benjamin Hamm, Constantin Ulrich,
+Sebastian Regnery, Lukas Bauer, Efthimios Katsigiannop-
+ulos, Tobias Norajitra, and Klaus Maier-Hein.
+VoxTell:
+Free-text promptable universal 3D medical image segmen-
+tation.
+In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+37538–37557, 2026. 2, 3, 4, 5, 6, 16
+[81] Maximilian Rokuss, Jeya Maria Jose Valanarasu, Alejan-
+dro Lozano, Benjamin Hamm, Yannick Kirchhoff, Fabian
+Isensee, and Klaus Maier-Hein. LesionAgent: Training-
+free agentic tumor tracking and response assessment in lon-
+gitudinal CT. arXiv preprint arXiv:2611.27876, 2026. 9
+[82] Mélanie Roschewitz, Kenneth Styppa, Yitian Tao, Jiwoong
+Sohn, Jean-Benoit Delbrouck, Benjamin Gundersen, Nico-
+las Deperrois, Christian Bluethgen, Julia E. Vogt, Bjoern
+Menze, Farhad Nooralahzadeh, Michael Krauthammer, and
+Michael Moor. RadAgent: A tool-using AI agent for step-
+wise interpretation of chest computed tomography. arXiv
+preprint arXiv:2604.15231, 2026. 9
+13
+
+
+[83] Holger R. Roth, Le Lu, Amal Farag, Hoo-Chang Shin,
+Jiamin Liu, Evrim B. Turkbey, and Ronald M. Sum-
+mers. DeepOrgan: Multi-level deep convolutional networks
+for automated pancreas segmentation. In Medical Image
+Computing and Computer Assisted Intervention – MICCAI
+2015, pages 556–564, 2015. 26
+[84] Holger R. Roth, Amal Farag, Evrim B. Turkbey, Le Lu,
+Jiamin Liu, and Ronald M. Summers. Data from Pancreas-
+CT. The Cancer Imaging Archive dataset, 2016. 4, 26
+[85] Holger
+R.
+Roth,
+Ziyue
+Xu,
+Carlos
+Tor-Díez,
+Ra-
+mon Sanchez Jacob, Jonathan Zember, Jose Molto, Wenqi
+Li, Sheng Xu, Baris Turkbey, Evrim B. Turkbey, et al.
+Rapid artificial intelligence solutions in a pandemic—
+the COVID-19-20 lung CT lesion segmentation challenge.
+Medical Image Analysis, 82:102605, 2022. 4, 26
+[86] Saikat Roy, Tassilo Wald, Gregor Koehler, Maximilian
+Rokuss, Nico Disch, Julius Holzschuh, David Zimmerer,
+and Klaus Maier-Hein. SAM.MD: Zero-shot medical im-
+age segmentation capabilities of the Segment Anything
+Model. arXiv preprint arXiv:2304.05396, 2023. 3
+[87] Michael Rozenfeld and Petr Jordan.
+Annotations for
+the Clinical Proteomic Tumor Analysis Consortium head
+and neck squamous cell carcinoma collection (CPTAC-
+HNSCC-Tumor-Annotations).
+The
+Cancer
+Imaging
+Archive dataset, 2023. Version 1. 4, 26
+[88] Zhongyi Shui, Jianpeng Zhang, Weiwei Cao, Sinuo Wang,
+Ruizhe Guo, Le Lu, Lin Yang, Xianghua Ye, Tingbo Liang,
+Qi Zhang, and Ling Zhang. Large-scale and fine-grained
+vision-language pre-training for enhanced CT image under-
+standing. In International Conference on Learning Repre-
+sentations (ICLR), 2025. 3
+[89] Amber L. Simpson, Michela Antonelli, Spyridon Bakas,
+Michel Bilello, Keyvan Farahani, Bram van Ginneken, An-
+nette Kopp-Schneider, Bennett A. Landman, Geert Litjens,
+Bjoern Menze, Olaf Ronneberger, Ronald M. Summers,
+Patrick Bilic, Patrick F. Christ, Richard K. G. Do, Marc J.
+Gollub, Jennifer S. Golia Pernicka, Stephan H. Heckers,
+William R. Jarnagin, Maureen K. McHugo, Sandy Napel,
+Eugene Vorontsov, Lena Maier-Hein, and M. Jorge Car-
+doso.
+A large annotated medical image dataset for the
+development and evaluation of segmentation algorithms.
+arXiv preprint arXiv:1902.09063, 2019. 4, 26
+[90] Amber L. Simpson, Jacob Peoples, John M. Creasy, Gabor
+Fichtinger, Natalie Gangai, Andras Lasso, Krishna Nand
+Keshava Murthy, Jinru Shia, Michael I. D’Angelica, and
+Richard K. G. Do.
+Preoperative CT and survival data
+for patients undergoing resection of colorectal liver metas-
+tases (Colorectal-Liver-Metastases). The Cancer Imaging
+Archive dataset, 2023. Version 2. 4, 26
+[91] Kirk Smith, Kenneth Clark, William C. Bennett, Tracy
+Nolan, Justin Kirby, Mary Wolfsberger, Joan Moulton,
+Bruce Vendt, and John Freymann.
+Data from CT
+COLONOGRAPHY (ACRIN 6664). The Cancer Imaging
+Archive dataset, 2015. 4, 26
+[92] L. Soler, A. Hostettler, V. Agnus, A. Charnoz, J. Fasquel, J.
+Moreau, A. Osswald, M. Bouhadjar, and J. Marescaux. 3D
+image reconstruction for comparison of algorithm database:
+A patient specific anatomical and medical image database.
+Technical report, IRCAD, Strasbourg, France, 2010. 4, 26
+[93] Martijn P. A. Starmans, Florian E. Buisman, Michel Renck-
+ens, François E. J. A. Willemssen, Sebastian R. van der
+Voort, Bas Groot Koerkamp, Dirk J. Grünhagen, Wiro J.
+Niessen, Peter B. Vermeulen, Cornelis Verhoef, Jacob J.
+Visser, and Stefan Klein. Distinguishing pure histopatho-
+logical growth patterns of colorectal liver metastases on CT
+using deep learning and radiomics: a pilot study. Clinical
+& Experimental Metastasis, 38(5):483–494, 2021. 5, 19,
+26
+[94] StructSeg2019.
+Automatic structure segmentation for
+radiotherapy planning challenge 2019 (StructSeg2019).
+Grand Challenge dataset, 2019. 4, 26
+[95] Sanjay Subramanian, Junwei Yu, Zirui Wang, Rohil
+Malpani, Maggie Chung, Adam Yala, Dan Klein, and
+Trevor Darrell.
+Open-ended CT volume segmentation
+with weak supervision from language.
+arXiv preprint
+arXiv:2607.25860, 2026. 2, 3
+[96] Hyuna Sung, Jacques Ferlay, Rebecca L. Siegel, Mathieu
+Laversanne, Isabelle Soerjomataram, Ahmedin Jemal, and
+Freddie Bray. Global cancer statistics 2020: GLOBOCAN
+estimates of incidence and mortality worldwide for 36 can-
+cers in 185 countries. CA: A Cancer Journal for Clinicians,
+71(3):209–249, 2021. 2
+[97] TumorMap-Lung.
+TumorMap-Lung.
+Stanford Redivis
+dataset, n.d. 5, 19, 26
+[98] Constantin Ulrich, Fabian Isensee, Tassilo Wald, Maxim-
+ilian Zenk, Michael Baumgartner, and Klaus Maier-Hein.
+MultiTalent: A multi-dataset approach to medical image
+segmentation.
+In Medical Image Computing and Com-
+puter Assisted Intervention – MICCAI 2023, pages 648–
+658, 2023. 17
+[99] Tassilo Wald, Ibrahim Ethem Hamamci, Yuan Gao, Sam
+Bond-Taylor, Harshita Sharma, Maximilian Ilse, Cyn-
+thia Lo, Olesya Melnichenko, Anton Schwaighofer, Noel
+C. F. Codella, Maria Teodora Wetscherek, Klaus Maier-
+Hein, Panagiotis Korfiatis, Valentina Salvatelli, Javier
+Alvarez-Valle, and Fernando Pérez-García. Comprehensive
+language-image pre-training for 3D medical image under-
+standing. arXiv preprint arXiv:2510.15042, 2025. 3
+[100] Bo Wan,
+Michael Tschannen,
+Yongqin Xian,
+Filip
+Pavetic, Ibrahim Alabdulmohsin, Xiao Wang, André Su-
+sano Pinto, Andreas Steiner, Lucas Beyer, and Xiaohua
+Zhai. LocCa: Visual pretraining with location-aware cap-
+tioners. In Advances in Neural Information Processing Sys-
+tems (NeurIPS), pages 116355–116387, 2024. 3
+[101] Guoxin Wang, Jun Zhao, Xinyi Liu, Yanbo Liu, Xuyang
+Cao, Chao Li, Zhuoyun Liu, Qintian Sun, Fangru Zhou,
+Haoqiang Xing, and Zhenhong Yang.
+Citrus-V: Ad-
+vancing medical foundation models with unified medical
+image grounding for clinical reasoning.
+arXiv preprint
+arXiv:2509.19090, 2025. 3
+[102] Haoyu Wang, Sizheng Guo, Jin Ye, Zhongying Deng, Jun-
+long Cheng, Tianbin Li, Jianpin Chen, Yanzhou Su, Ziyan
+Huang, Yiqing Shen, Bin Fu, Shaoting Zhang, and Junjun
+He. SAM-Med3D: A vision foundation model for general-
+purpose segmentation on volumetric medical images. IEEE
+14
+
+
+Transactions on Neural Networks and Learning Systems,
+36(10):17599–17612, 2025. 3
+[103] Jakob Wasserthal. Dataset with segmentations of 117 im-
+portant anatomical structures in 1228 CT images. Zenodo
+dataset, 2023. Version 2.0.1. 4, 26
+[104] Jakob Wasserthal. Training dataset for TotalSegmentator
+task “pleural_pericard_effusion”. Zenodo dataset, 2026. 26
+[105] Jakob Wasserthal. Training dataset for TotalSegmentator
+task “liver_lesions”. Zenodo dataset, 2026. 4, 26
+[106] Jakob Wasserthal, Hanns-Christian Breit, Manfred T.
+Meyer, Maurice Pradella, Daniel Hinck, Alexander W.
+Sauter, Tobias Heye, Daniel T. Boll, Joshy Cyriac, Shan
+Yang, Michael Bach, and Martin Segeroth. TotalSegmenta-
+tor: Robust segmentation of 104 anatomic structures in CT
+images. Radiology: Artificial Intelligence, 5(5):e230024,
+2023. 2, 3, 5, 17, 19, 26
+[107] Mattea L. Welch, Sejin Kim, Andrew Hope, Shao Hui
+Huang, Zhibin Lu, Joseph Marsilla, Michal Kazmierski,
+Katrina Rey-McIntyre, Tirth Patel, Brian O’Sullivan, John
+Waldron, Jennifer Kwan, Jie Su, Laleh Soltan Ghoraie,
+Hon Biu Chan, Kenneth Yip, Meredith Giuliani, Princess
+Margaret Head And Neck Site Group, Scott Bratman, Ben-
+jamin Haibe-Kains, and Tony Tadic. Computed tomogra-
+phy images from large head and neck cohort (RADCURE).
+The Cancer Imaging Archive dataset, 2023. Version 4. 4,
+26
+[108] Linshan Wu, Yuxiang Nie, Sunan He, Jiaxin Zhuang,
+Luyang Luo, Tao Li, Zhuoyao Xie, Dexuan Chen, Yinghua
+Zhao, Neeraj Mahboobani, Varut Vardhanabhuti, Ronald
+Cheong Kin Chan, Yifan Peng, Pranav Rajpurkar, and Hao
+Chen. A universal foundation model for grounded biomed-
+ical image interpretation. Nature Communications, 17(1):
+7173, 2026. 2, 3, 5
+[109] Linshan Wu, Jiaxin Zhuang, and Hao Chen. Glance and
+focus reinforcement for pan-cancer screening.
+In Inter-
+national Conference on Learning Representations (ICLR),
+2026. 5, 20
+[110] Zhaodong Wu, Qiaochu Zhao, Ming Hu, Yulong Li,
+Haochen Xue, Zhengyong Jiang, et al. MSWAL: 3D multi-
+class segmentation of whole abdominal lesions dataset. In
+Medical Image Computing and Computer Assisted Inter-
+vention – MICCAI 2025, pages 378–388, 2025. 4, 26
+[111] Yang Xing, Jiong Wu, Savas Ozdemir, Ying Zhang, Yang
+Yang, Wei Shao, and Kuang Gong.
+MedVL-SAM2: A
+unified 3D medical vision-language model for multimodal
+reasoning and prompt-driven segmentation. arXiv preprint
+arXiv:2601.09879, 2026. 3
+[112] Zhao Yang, Jiaqi Wang, Yansong Tang, Kai Chen, Heng-
+shuang Zhao, and Philip H. S. Torr.
+LAVT: Language-
+aware vision transformer for referring image segmenta-
+tion.
+In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+18155–18165, 2022. 3
+[113] Zheng Zhang, Yeyao Ma, Enming Zhang, and Xiang Bai.
+PSALM: Pixelwise segmentation with large multi-modal
+model. In Computer Vision – ECCV 2024, pages 74–91,
+2024. 3
+[114] Binsheng Zhao, Lawrence H. Schwartz, Mark G. Kris, and
+Gregory J. Riely.
+Coffee-break lung CT collection with
+scan images reconstructed at multiple imaging parameters.
+The Cancer Imaging Archive dataset, 2015. Version 3. 4,
+26
+[115] Theodore Zhao, Yu Gu, Jianwei Yang, Naoto Usuyama,
+Ho Hin Lee, Sid Kiblawi, Tristan Naumann, Jianfeng Gao,
+Angela Crabtree, Jacob Abel, Christine Moung-Wen, Brian
+Piening, Carlo Bifulco, Mu Wei, Hoifung Poon, and Sheng
+Wang.
+A foundation model for joint segmentation, de-
+tection and recognition of biomedical objects across nine
+modalities. Nature Methods, 22(1):166–176, 2025. 2, 3, 5
+[116] Ziheng Zhao, Yao Zhang, Chaoyi Wu, Xiaoman Zhang,
+Xiao Zhou, Ya Zhang, Yanfeng Wang, and Weidi Xie.
+Large-vocabulary segmentation for medical images with
+text prompts. npj Digital Medicine, 8(1):566, 2025. 2, 3, 5
+15
+
+
+LesionParse: Learning 3D Lesion Segmentation from Masks and Routine
+Radiology Reports through Visual Understanding
+Supplementary Material
+This supplement details the architecture and training of
+LesionParse (Sec. A), the construction of mask- and
+report-derived questions (Sec. B), the TotalTumors cohorts
+(Sec. C), the evaluation protocol with additional results
+(Sec. D), additional qualitative results (Sec. E), the con-
+trolled experiments (Sec. F), the quality and image depen-
+dence of the generated answers (Sec. G), the public data
+sources (Sec. H), and the report extraction prompt (Sec. I).
+A. Implementation Details
+A.1. Architecture
+LesionParse couples a 3D image encoder and mask de-
+coder with the text decoder of Qwen3-VL-2B-Instruct [9]
+through question gates and two adapters (Tab. S1). The in-
+put is a single-channel 1923 CT crop at native voxel spac-
+ing with per-volume z-score normalization. The language
+model runs without its vision tower. Its base weights stay
+frozen and are adapted with LoRA [35] (rank 16, α = 32,
+dropout 0.05) on all attention and MLP projections. The vi-
+sual adapter brings the gated maps to a common 123 grid
+(space-to-depth for ˜F24, upsampling for ˜F6), average-pools
+them to 83 = 512 positions, and projects each position to a
+2,048-d token with a two-layer MLP. The tokens carry 3D
+rotary positions (the multimodal RoPE of Qwen3-VL). The
+SEG adapter, a residual MLP, maps hSEG to the query pro-
+jections that condition each decoder stage. Qwen3-VL-2B
+ties its input embeddings to its output head. We add the
+[SEG] token as in LISA [54] and train this shared vocabu-
+lary matrix through the output head, which also adapts the
+output distribution to radiology answers.
+A.2. Question gate
+The question-only pass runs the language model on q with-
+out image tokens or answer and returns the final-layer state
+hq of the last question token. At each scale s ∈{24, 12, 6},
+the attention in Eq. (2) of the main paper compares hq with
+the embedding Fs(v) at every grid position v:
+Attns(hq, Fs)(v) =
+exp
+(︁
+q⊤ks(v)/
+√
+d
+)︁
+∑︁
+w exp
+(︁
+q⊤ks(w)/
+√
+d
+)︁,
+(S1)
+q = WQ ¯hq,
+ks(v) = Ws ¯Fs(v) + Wpos p(v),
+with query q, key ks(v), and d = 256.
+The bar de-
+notes layer normalization without learned parameters, and
+p(v) ∈[−1, 1]3 is the position of v within the crop. WQ and
+Wpos are shared across scales, and Wpos starts at zero, so
+Component
+Configuration
+Params
+Image encoder
+Residual 3D CNN, six stages
+90.3M
+Question gates
+One head, d = 256, at 243, 123, 63
+0.75M
+Visual adapter
+Gated maps to 512 tokens
+13.9M
+Language model Qwen3-VL-2B text decoder, frozen
+–
+LoRA
+Rank 16, all projections
+17.4M
+Vocabulary
+Tied, with [SEG]
+311.2M
+SEG adapter
+Residual MLP
+12.6M
+Mask decoder
+U-Net decoder, query projections
+83.6M
+Total
+529.7M
+Table S1. Components of LesionParse and their trainable param-
+eters.
+the gate is initially driven by content alone. The resulting
+weight scales all channels of Fs(v) alike. As the softmax
+runs over the whole grid, the gate shifts emphasis within
+the crop but cannot express that a target is absent, which the
+answer states instead.
+A.3. Training
+Optimization.
+The encoder and decoder are initialized
+from VoxTell [80] and trained with SGD (learning rate
+10−3, Nesterov momentum 0.99, weight decay 3 × 10−5,
+polynomial decay with exponent 0.9, gradient clipping at
+12). The gates, both adapters, the query projections, LoRA,
+and the vocabulary are trained with AdamW (learning rate
+10−4, weight decay 0.01, 7,500-update linear warm-up fol-
+lowed by cosine decay, clipping at 1).
+The gates and
+adapters start from random weights, apart from the zero-
+initialized Wpos. We train with BF16 autocast and a global
+batch of 24 on four A100 GPUs for 500K updates (12M
+crops), which takes about twelve days, or about 1,200 A100
+hours.
+Losses and source balance.
+Lmask sums binary cross-
+entropy and soft Dice with deep supervision at four decoder
+resolutions, from 1923 to 243 with weights (8, 4, 2, 1)/15,
+and applies to every example with a mask target, includ-
+ing empty masks. LQA is the mean cross-entropy over the
+response tokens: the answer, [SEG] for examples with a
+mask target, and the end of sequence, so report answers
+end without [SEG]. Each example comes from a report
+with probability 0.7.
+The QA term sums both sources,
+λLQA = λannLann
+QA + λrepLrep
+QA, where each term averages
+over the response tokens of one source and each weight
+is half the share of that source in the batch (on average
+16
+
+
+a) Annotated CT (22K scans)
+Q Segment any pulmonary
+  nodules.
+A There is a pulmonary
+  nodule in this region.
+b) CT + routine report (315K CTs · 70K patients)
+report
+LLM ❄
+finding  pulmonary nodule
+anatomy  right lung
+status    positive · CT-visible
+anatomy-guided crop
+Q Review the right lung
+  for nodules.
+A There is a right upper
+  lobe nodule.
+Figure S1. Two sources of supervision, one interface. a) Anno-
+tated volumes yield templated questions and answers with a pos-
+itive, empty, or no mask. b) A text-only LLM turns reports into
+finding records whose anatomy selects the crop, and the resulting
+question and answer supervise language only.
+λann = 0.15 and λrep = 0.35). Each source thus con-
+tributes in proportion to its examples from the first update
+on. QA gradients of both sources update the encoder, gates,
+visual adapter, LoRA, and vocabulary, whereas the decoder
+and SEG adapter receive mask gradients only.
+A.4. Inference
+Volumes are processed with 1923 sliding windows at half-
+window stride and Gaussian weighting (σ = 1/8 of the win-
+dow), without test-time mirroring. In each window, Lesion-
+Parse greedily generates up to 48 tokens. If it emits [SEG],
+its hidden state decodes the window’s mask, and otherwise
+the window contributes a neutral prediction. No reference
+answer, report, or ground-truth crop is used.
+B. Question and Answer Construction
+Both sources are converted into the same question–answer
+format (Fig. S1). Annotated CT yields templated questions
+with a mask (Secs. B.1 and B.2), and reports yield free-text
+questions without one (Sec. B.3).
+B.1. Questions from annotated masks
+Each annotated source has a label card that maps its na-
+tive labels to findings, organs, synonyms, and permitted
+label unions, and records which findings it annotates ex-
+haustively. Source masks are therefore never merged into
+a single “cancer” class. KiTS23, for example, separates
+kidney tumors and cysts, so a cyst request selects cyst
+voxels, while a kidney-lesion request may select their de-
+clared union. The CT, lesion labels, and TotalSegmenta-
+tor anatomy maps [106] are cropped and augmented jointly,
+and one question is sampled per crop from the augmented
+labels, so the question, answer, and mask always describe
+the visible content. Only the CT and the question enter the
+model. Each question belongs to one of four request fam-
+ilies, drawn with equal probability among those the label
+card permits (Tab. S2). Finding-directed requests name a
+source class, organ-directed requests ask about an organ,
+region-wide requests ask for tumors anywhere in the crop,
+and organ-scoped requests restrict this sweep to a named
+organ or region. Answers are rendered from the cropped
+labels and use the same sampled finding name as the ques-
+tion. For finding- and organ-directed requests, connected
+components (26-connectivity, ignoring fragments below 10
+voxels) decide between a single and multiple lesions, with-
+out exact counts or sizes. [SEG] is a response token only
+when mask supervision is available.
+B.2. Negatives and source balance
+An empty annotated mask is a supervised negative, whereas
+a crop without the requested organ and every report-derived
+example supervise only the answer (Tab. S3). Negative an-
+swers are scoped to what the source annotates. A source
+that labels every pathology of an organ may answer that the
+organ appears healthy, whereas a liver-tumor source may
+only state that the liver shows no tumor. Sources that anno-
+tate only selected lesions (RECIST, CPTAC-HNSCC) never
+yield negatives, and crops without their lesions are resam-
+pled. Four lesion-free control cohorts, such as polyp-free
+CT colonography for the abdomen and pelvis, add nega-
+tives without any lesion. Sources differ in size by more than
+two orders of magnitude. Following the inverse square-root
+sampling of MultiTalent [98], a source with Ns training en-
+tries and sampling multiplier ms receives a total sampling
+mass proportional to ms/√Ns, so small sources are not
+drowned out by large ones.
+B.3. Questions from reports
+GPT-5.6-sol [71] reads each report (text only) together with
+static instructions (Sec. I), a 38-region anatomical ontol-
+ogy, the 117 TotalSegmentator anatomy labels allowed as
+anchors, and a structured output schema, and returns all CT-
+localizable findings as records. Each record contains a neu-
+tral question, its answer, the finding family, the anatomy
+needed to observe it, anatomical anchors, a CT-visibility
+flag, an alternative non-visibility answer, and a finding sta-
+tus (Tab. S4).
+Anchors are direct when the finding lies
+in a labeled structure, such as an L2 metastasis in the L2
+vertebra, and proxy when it lies in tissue without its own
+TotalSegmentator label, which its neighbors then localize,
+such as perisigmoid nodularity by the colon, urinary blad-
+der, and small bowel. We designed the instructions, ontol-
+ogy, and schema with feedback from radiologists. Deter-
+17
+
+
+Request family
+Example question and answer
+Target mask
+Finding-directed
+Segment any pulmonary nodules.
+→There are multiple pulmonary nodules in this region.
+Exactly the requested class or declared union of classes
+Organ-directed
+Assess the liver.
+→The liver shows a lesion.
+The source’s lesion labels in that organ, not the organ mask
+Region-wide
+Find all tumor lesions in this scan.
+→Tumor lesions are present in this region.
+Union of the source’s tumor, mass, metastasis, node,
+nodule, and generic lesion labels
+Organ-scoped
+Segment any lesions in the pancreas.
+→No lesions in the pancreas.
+The same union, restricted to the labels of the named
+organ or region
+Table S2. Mask-derived questions. Each family has three or four templates (14 in total). Finding- and organ-directed answers distinguish
+one from multiple lesions, and region-wide and organ-scoped answers state presence or absence.
+Training example
+Mask loss Response
+Annotated target present
+Positive
+A + SEG + EOS
+Annotated target absent
+Empty
+A + SEG + EOS
+Requested organ outside the crop
+None
+A + EOS
+Report-derived question
+None
+A + EOS
+Table S3.
+Supervision per example type.
+A: answer, SEG:
+[SEG], EOS: end of the response. Report-derived questions in-
+clude negatives and benign mimics.
+ministic post-processing validates anatomy names, normal-
+izes wording, and removes measurements, PET uptake, pro-
+cedure and history details, and interval comparisons from
+the answers, which must describe what is visible in the cur-
+rent CT. Mimics such as cysts or calcifications are present
+findings with their own answers, so the model learns to dis-
+tinguish them from tumors. Of the 350,000 reports, 315,000
+are used for training and 35,000 for validation. For each
+record, the sampler selects a linked CT volume and cen-
+ters the 1923 crop on the TotalSegmentator bounding boxes
+of the record’s anchors, with random jitter. With probability
+0.15, it instead samples a crop that excludes the anchors and
+replaces the answer with the record’s non-visibility answer.
+Answers that state a surgical absence are kept, as they hold
+regardless of the crop.
+C. TotalTumors
+C.1. Cohorts and annotations
+TotalTumors is an in-house oncology dataset that we use for
+evaluation and, with its training cohort, for training. It con-
+tains 217 oncologic CT series from 216 patients in four US
+states (one training patient contributes two series). Prac-
+ticing radiologists annotated all masks in 3D on contrast-
+enhanced CT, by default in the portal venous phase (an arte-
+rial or delayed series when a lesion was better visible there),
+and delineated only the clearly visible part of lesions with
+ambiguous borders. A category mask covers all lesions of
+Status
+Meaning
+Share
+Healthy negative
+Normal anatomy or absence
+of a finding (“The lungs are
+clear”)
+51.2%
+Non-tumor abnormality Pathology unrelated to
+tumors, e.g. fractures or
+degenerative change
+16.9%
+Benign mimic
+Lesion-like benign finding,
+e.g. cysts, stones, or
+calcifications
+14.2%
+Positive target
+Tumor or suspicious lesion:
+mass, nodule, metastasis, or
+suspicious node
+9.4%
+Not visible / limited
+Anatomy not covered or not
+assessable on CT
+4.8%
+Uncertain
+Indeterminate whether the
+finding is tumor-related
+3.5%
+Table S4. Report-derived question–answer records by status
+(4,376,304 in total). Healthy anatomy, benign mimics, and non-
+tumor abnormalities dominate, supplying the negative and con-
+trastive language that lesion masks lack.
+that category in a scan. The categories are primary tumors,
+pathological lymph nodes, bone metastases, visceral metas-
+tases, and other clinically relevant lesions. All five cate-
+gories contribute to the all-lesion union, and the first four
+are evaluated as category requests.
+C.2. Cohort definition
+The 53-patient external test cohort comes from three states
+outside the training region and differs in scanner vendor
+composition. The 24-patient internal test cohort is held out
+from the training region, and the remaining patients form
+the training cohort. Two radiologists independently anno-
+tated 26 test patients, with a mutual all-lesion Dice of 52.7
+(Fig. 4, right, of the main paper).
+18
+
+
+Cohort
+Scans
+Requested classes
+TumorMap-Lung [97]
+67
+Primary and metastatic lung
+tumors, their union
+NLSTseg [19]
+100
+Primary lung cancers and
+nodules, their union
+WORC [93]
+77
+Colorectal liver metastases
+PanTrack [50]
+52
+Pancreatic masses
+Radboud [37]
+138
+Kidney lesions
+TotalTumors (ext.)
+53
+All lesions; primary tumors,
+pathological lymph nodes,
+bone and visceral metastases
+NCI-MATCH [44]
+59
+Abdominal-wall, peritoneal,
+and pleural lesions;
+mediastinal, para-aortic, and
+portal lymph nodes
+Total
+546
+Table S5. Benchmark cohorts. LesionParse receives requests of
+the form “Segment any {class}.”
+C.3. Ethics and data protection
+All private data were collected retrospectively and de-
+identified before use.
+The use of the clinical CT–report
+pairs was approved by an institutional review board, which
+waived informed consent for this retrospective analysis. To-
+talTumors was licensed in de-identified form from a com-
+mercial data provider.
+It is subject to institutional data-
+use restrictions and cannot be publicly released. The code
+and model of LesionParse are publicly available.
+Re-
+ports were processed by GPT-5.6-sol through a HIPAA-
+compliant Azure OpenAI deployment.
+D. Evaluation Protocols and Complete Results
+D.1. Benchmark cohorts
+Table S5 lists the evaluated scans and requested classes of
+the seven cohorts. None of these patients is part of our train-
+ing data.
+Lung, liver, and kidney.
+TumorMap-Lung [97] con-
+tributes 67 scans with primary and metastatic lung lesions,
+NLSTseg [19] 100 scans, 95 with a primary lung cancer
+and 32 with nodules. Both cohorts request each lesion type
+and their union, and Tab. 1 of the main paper reports the
+union. WORC contributes 77 scans with colorectal liver
+metastases [93], and Radboud all 138 scans with an anno-
+tated renal abnormality, scored on that label [37].
+PanTrack.
+PanTrack contributes 52 scans from a longi-
+tudinal pancreatic-lesion resource [50]. Its pancreatic can-
+cers are annotated consistently and completely, but many
+scans also contain liver lesions that are annotated only in
+part. A model that segments every lesion regardless of type
+would thus be penalized for the unannotated ones, so, for
+a fair comparison, we score all models within the pancreas
+region: the TotalSegmentator [106] pancreas mask joined
+with the annotated lesion and dilated by 20 mm, applied to
+prediction and ground truth alike.
+NCI-MATCH.
+NCI-MATCH/EAY131
+[44]
+annotates
+RECIST-selected target lesions. Some annotations of this
+resource are evidently wrong (a mask on a different organ
+or a clearly misplaced mask), so for each of the six sites we
+use ten cases whose ground-truth annotations we visually
+verified before running any model. The 60 requests cover
+59 scans, and the six sites are weighted equally.
+TotalTumors.
+Tab. 1 of the main paper scores the union
+of all five categories on the 53 patients of the external test
+cohort, and the category requests of Fig. 4 of the main paper
+are posed on the same 53 patients (Tab. S6 and Sec. C).
+Model
+Prim.
+tumor
+Path.
+nodes
+Bone
+mets.
+Visc.
+mets.
+Mean
+GF-Screen
+11.7
+5.7
+13.2
+9.7
+10.1
+PASTA
+19.9
+7.6
+7.5
+9.4
+11.1
+R-Super
+1.9
+3.8
+3.8
+0.8
+2.6
+SAT-Pro
+3.8
+13.2
+24.5
+18.9
+15.1
+UniBioMed
+2.1
+0.6
+0.0
+0.0
+0.7
+BiomedParse v2
+11.9
+2.3
+0.1
+39.6
+13.5
+VoxTell
+19.3
+7.8
+7.6
+6.5
+10.3
+VoxTell (class)
+17.5
+27.6
+11.3
+45.4
+25.5
+LesionParse
+55.4
+27.9
+62.3
+46.3
+48.0
+Table S6. Requested-category segmentation on TotalTumors
+(Dice) on the external cohort (Fig. 4 of the main paper). Best in
+bold, second best underlined.
+D.2. Lesion-wise detection
+Lesion-wise F1 follows LongiSeg [50, 78] and uses the
+same masks and scoring region as Dice. Each connected
+component of at least 3 mm3 is one lesion. For recall, each
+reference lesion is greedily matched one-to-one to a pre-
+dicted lesion by IoU, and for precision vice versa. A match
+with IoU > 0.1 counts the reference lesion as found or the
+predicted lesion as correct. F1, the harmonic mean of re-
+call and precision, is averaged per scan, cohort, and over
+cohorts as Dice. NCI-MATCH is omitted, as its RECIST
+target annotations leave out non-target lesions. Intervals re-
+sample scans within each cohort (5,000 draws), with the
+same draws for both models of a paired comparison.
+D.3. Baseline inference
+All baselines run with their released weights and infer-
+ence code. The four text-promptable models receive the
+same fixed phrase for each requested class, and VoxTell
+is additionally prompted with the generic term lesion.
+A union request, such as all lesions, is posed as a single
+19
+
+
+Lesions
+Lymph nodes
+Model
+Abd.
+wall
+Perito-
+neum
+Pleura
+Medi-
+astinal
+Para-
+aortic Portal Mean
+GF-Screen
+7.8
+6.2
+0.1
+0.0
+6.4
+5.1
+4.3
+PASTA
+0.0
+10.9
+0.6
+0.0
+4.9
+0.9
+2.9
+R-Super
+0.0
+7.0
+0.0
+0.0
+0.0
+5.6
+2.1
+SAT-Pro
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+0.0
+UniBioMed
+0.3
+3.5
+0.1
+0.5
+0.4
+0.6
+0.9
+BiomedParse v2
+5.5
+0.3
+10.9
+26.6
+11.7
+5.9
+10.2
+VoxTell
+18.7
+14.6
+10.6
+1.6
+7.9
+0.3
+8.9
+VoxTell (class)
+17.6
+5.2
+1.0
+20.1
+3.8
+0.0
+8.0
+LesionParse
+32.9
+18.7
+14.5
+28.7
+36.3
+26.9
+26.3
+Table S7.
+Site-specific requests on NCI-MATCH (Dice, ten
+scans per site). LesionParse is best on all six sites, including the
+three that are out of distribution even for LesionParse (grey).
+prompt rather than combined from the masks of separately
+prompted classes. UniBioMed and BiomedParse v2 seg-
+ment each axial slice with a CT window matched to the
+target region, and we stack the slice masks into a volume.
+The fixed-output models [13, 55, 109] return the same fore-
+ground for every request. PASTA uses the organ checkpoint
+of each cohort and the union of its four checkpoints on To-
+talTumors and NCI-MATCH. R-Super unions its three le-
+sion channels, each restricted to its predicted organ.
+D.4. NCI-MATCH sites
+Table S7 breaks the NCI-MATCH column of Tab. 1 of the
+main paper down by site. LesionParse is best on every site,
+including the peritoneal, pleural, and para-aortic targets that
+are out of distribution even for LesionParse. Sites that pub-
+lic datasets rarely annotate remain challenging for all mod-
+els.
+D.5. Constituent targets and TotalTumors cohorts
+The seven cohorts comprise 20 targets, one per requested
+class in Tab. S5. Averaged over these targets, LesionParse
+reaches 39.1 Dice, versus 27.4 for class-prompted VoxTell,
+the strongest baseline, and it leads on 17 of the 20. Its lead
+does not depend on TotalTumors: on the six other cohorts,
+its 9.8-Dice margin over class-prompted VoxTell in Tab. 1
+of the main paper is still 7.9 (paired 95% CI [5.6, 10.3]).
+Over PASTA, the strongest fixed-output model, the margin
+on all seven cohorts is 15.1 ([12.5, 17.6]). Table S8 splits
+TotalTumors into its two test cohorts, and LesionParse is
+best on both, on patients from the training region as well as
+from other states.
+E. Additional Qualitative Results
+Figure S2 shows four further public requests in the layout
+of Fig. 3 of the main paper.
+Model
+Same-region
+n = 24
+External
+n = 53
+Combined
+n = 77
+GF-Screen
+11.3
+10.3
+10.6
+PASTA
+4.8
+15.2
+12.0
+R-Super
+1.2
+1.1
+1.2
+SAT-Pro
+0.0
+0.0
+0.0
+UniBioMed
+2.6
+2.8
+2.7
+BiomedParse v2
+26.2
+17.0
+19.9
+VoxTell
+15.7
+17.4
+16.9
+LesionParse
+47.7
+38.1
+41.1
+Table S8. TotalTumors all-lesion Dice per test cohort. The ex-
+ternal cohort comes from a different geographic region than the
+training data. VoxTell receives lesion under both prompting
+schemes. LesionParse is best on both cohorts and more than dou-
+bles every baseline on the external one. Best in bold.
+Across organs and datasets, the gate localizes the requested
+lesion (Fig. S3):
+over 96 scored public crops from 15
+datasets, the median gate inside the requested lesion is
+22–304× the crop mean per dataset.
+Figure S4 extends Fig. 6 of the main paper.
+In each
+TotalTumors crop with an annotated primary tumor and
+an involved lymph node (a–f), the amplification follows
+the requested target. On CTs with only a report (g–j), the
+gate fires on a breast nodule, a lung mass, mediastinal
+lymphadenopathy, and a breast mass, consistent with the
+report, and every generated answer matches the presence or
+absence of the reported finding.
+20
+
+
+0.89
+0.61
+0.88
+0.83
+0.57
+no lung
+lesions
+0.91
+∅
+0.03
+∅
+no abdominal
+wall lesions
+0.00
+no abdominal
+wall lesions
+0.89
+0.09
+0.33
+∅
+no lymph
+nodes
+0.00
+no lymph
+nodes
+0.51
+0.00
+0.26
+∅
+no lymph
+nodes
+0.00
+no lymph
+nodes
+0.77
+Ground truth
+VoxTell
+BiomedParse v2
+SAT-Pro
+PASTA
+GF-Screen
+R-Super
+LesionParse
+a)
+Segment any
+lung lesions.
+NLSTseg
+b)
+Segment any
+abdominal wall
+lesions.
+NCI-MATCH
+c)
+Segment any
+mediastinal
+lymph nodes.
+NCI-MATCH
+d)
+Segment any
+para-aortic
+lymph nodes.
+NCI-MATCH
+Figure S2. Additional qualitative results on NLSTseg and NCI-MATCH (layout of Fig. 3 of the main paper). R-Super covers none of
+these lesion types and PASTA only lung lesions (grey). LesionParse matches the best baseline on a large lung lesion and delineates three
+lesions that the baselines miss or capture only partially.
+a) MSD Lung lung tumor
+b) NLSTseg primary lung tumor
+c) LNDb
+pulmonary nodule
+d) CRLM
+liver tumor
+e) PANORAMA
+pancreatic mass
+f) Adrenal-ACC
+adrenal tumor
+g) KiTS23
+kidney tumor
+h) MSWAL kidney cyst
+i) MSD Colon
+colon tumor
+j) report only
+left lung nodule
+“There is a pleural-based nodule and an adjacent
+pulmonary nodule in the left lower lobe”
+“There is a left lower lobe pulmonary nodule”
+k) report only
+mediastinal nodes
+“There are enlarged upper mediastinal lymph nodes”
+“There is a large right paratracheal lymph node”
+l) report only
+right lung mass
+“There is a large mass in the right midlung”
+“There is a right lower lobe mass and a right upper lobe
+nodule”
+1×
+64×  amplification
+report
+LesionParse answer
+Figure S3. The gate follows the request across datasets. Fine-scale gate for one request per crop, with the requested target outlined. a–i)
+Nine public datasets. j–l) CTs with only a report: the gate focuses on an abnormality consistent with the reported finding.
+21
+
+
+a) TotalTumors
+primary tumor
+lymph nodes
+b) TotalTumors
+primary tumor
+lymph nodes
+c) TotalTumors
+primary tumor
+lymph nodes
+d) TotalTumors
+primary tumor
+lymph nodes
+e) TotalTumors
+primary tumor
+lymph nodes
+f) TotalTumors
+primary tumor
+lymph nodes
+g) report only
+right breast nodules
+pleural effusion
+“There are at least two enhancing nodules in the lateral right breast.”
+“There are multiple right breast nodules, including a dominant nodule.”
+“No pleural effusion is present.”
+“No pleural effusion is identified.”
+h) report only
+left lung mass
+pericardial effusion
+“There is a posterior paraspinous mass in the left lower lobe.”
+“There is a spiculated left lower lobe mass with adjacent pleural thickening and
+additional left upper lobe nodules.”
+“No pericardial effusion is identified.”
+“No pericardial effusion is identified.”
+i) report only
+mediastinal nodes
+lung mass
+“There is extensive lymphadenopathy from the subcarinal region through the
+superior mediastinum and left hilum.”
+“There is extensive mediastinal and bilateral hilar lymphadenopathy, including an
+enlarged subcarinal lymph node.”
+“No peripheral pulmonary mass is identified.”
+“No pulmonary nodules or masses are identified.”
+j) report only
+left breast malignancy
+bone lesions
+“There is a dominant left breast mass extending to the skin, with skin thickening and
+soft-tissue stranding toward the chest wall.”
+“There is a left breast mass consistent with malignancy.”
+“No obvious lytic destructive osseous lesion is identified.”
+“No lytic or destructive spinal lesion is identified.”
+1×
+64×  amplification
+report
+LesionParse answer
+Figure S4. Further gate maps of LesionParse (layout of Fig. 6 of the main paper). a–f) TotalTumors crops with two annotated targets:
+the amplification follows the request. g–j) CTs with only a report, with the reference and the generated answer.
+22
+
+
+Crops per step Annotated
+Model
+Training
+Mask
+Report
+pool
+Gates (Tab. 3)
+Ungated, + gates
+15%
+4.8∗
+11.2∗
+main
+Reports (Tab. 2)
+Masks only
+15%, 50%
+12
+–
+main
++ reports
+15%, 50%
+12
+12
+main
+Masks only
+100%
+12
+–
+expanded
++ reports
+100%
+12
+6
+expanded
+LesionParse (Tab. 1)
+100%
+7.2∗
+16.8∗
+main
+Table S9. How the models of the main paper are trained. Train-
+ing: share of the full 500K-step schedule. Mask: CT crops with
+a lesion mask and a templated question. Report: CT crops with
+a report-derived question and answer.
+∗Average, as each crop is
+a mask crop with probability 0.3. Main pool: 21,693 annotated
+volumes. Expanded: 39,909, including CancerVerse [59].
+F. Controlled Experiments
+All controlled models start from the same pretrained
+weights as the final model. Within each comparison, they
+share the annotated pool, seed, and learning-rate schedule
+and are evaluated with their final checkpoint. ID denotes
+the 99 dataset–target groups from held-out cases of the main
+training pool, and OOD denotes the 20 groups of the seven
+benchmark cohorts, scored on full volumes. Dice is aver-
+aged within each group and then across groups. 95% inter-
+vals come from a paired bootstrap over scans (Bayesian for
+these group means, stratified by cohort for the seven-cohort
+mean).
+F.1. Question-conditioned gating
+The two models of Tab. 3 of the main paper train for 15% of
+the full schedule with a batch of 16 instead of 24. Like Le-
+sionParse, they draw 30% annotated and 70% report exam-
+ples, so they see fewer mask examples than any report pair
+(Tab. S9), which explains their lower absolute Dice. Both
+use the visual adapter of Sec. 3 of the main paper with 512
+visual tokens from the 243, 123, and 63 grids. The ungated
+model is identical except that the gate is the identity and the
+question-only pass is skipped. Gating improves the seven-
+cohort benchmark mean by +4.16 [2.23, 6.09] and ID/OOD
+Dice by +3.90 [1.62, 6.37] and +4.24 [2.91, 5.60]. It adds
+0.75M parameters and about 10% training time.
+Gating and the answers. Table S10 extends Tab. 3 of the
+main paper for the same matched pair. Gating improves
+agreement with the reports on all metrics, most of all re-
+call (+3.6), so gated answers miss fewer reported findings.
+They also depend more on the image: an empty volume
+removes more of their agreement with the report, and a
+crop with the opposite lesion status changes the answer half
+again as often (29.9% vs. 19.8%). The image swap uses
+the annotated in-distribution panel of Sec. G: each of 926
+lesion-presence questions is asked again on a donor crop
+whose voxel annotation has the opposite lesion status, and
+a change is a flip of the present/absent answer. On the same
+panel, LesionParse, trained on the full schedule, changes
+74% of its answers.
+Ungated + gates
+∆[95% CI]
+Private reports (3,132 questions, 250 CT studies)
+RadFact precision
+61.0
+61.8
++0.9 [−0.4, 2.2]
+RadFact recall
+58.0
+61.6
++3.6 [2.4, 4.8]
+RadFact F1
+59.4
+61.7
++2.3 [1.1, 3.4]
+METEOR
+50.9
+51.8
++0.9 [0.2, 1.5]
+ROUGE-L
+55.6
+56.5
++0.8 [0.1, 1.5]
+Image dependence
+F1 drop on empty CT
+41.0
+53.9
++12.9 [10.8, 15.2]
+Image swap, % changed
+19.8
+29.9
++10.2 [6.9, 13.3]
+Table S10. Gating and the answers (matched pair of Tab. 3 of
+the main paper, paired 95% intervals). Gates improve agreement
+with the reports and make the answers depend more on the image.
+F.2. Reports at three training lengths
+Each pair in Tab. 2 of the main paper consists of a mask-
+only model and a twin that additionally learns from reports
+(Tab. S9).
+To keep the number of mask examples fixed
+within a pair, every step contains exactly P = 12 of them,
+and the R report examples are added rather than replacing
+them.
+Both models share the annotated pool, sampling,
+seed, initialization, and schedule, and weight the two QA
+terms with λann =
+1
+2 and λrep =
+R
+2P (Sec. A). The two
+shorter pairs stop the schedule early. The full-length pair
+trains for all 500K steps on the expanded pool with 12 mask
+and 6 report examples per step, as in Sec. F.3. As none of
+these models samples its examples like LesionParse, the
+full-length report model reaches 44.2 Dice on the seven
+cohorts rather than the 45.1 of LesionParse in Tab. 1 of the
+main paper.
+On the benchmark, reports improve the seven-cohort
+mean at all three lengths, by +3.50 [1.55, 5.52], +1.20
+[−1.06, 3.45], and +3.80 [1.87, 5.71], and the per-target
+mean by +1.40 [−0.35, 3.06], +3.27 [1.33, 5.23], and
++2.64 [0.86, 4.48].
+The ID gain shrinks with training
+length, from +3.58 [1.15, 6.17] to +0.62 [−2.34, 2.84] and
++0.16 [−1.85, 2.45]. Reports also sharpen the fine-scale
+(243) gate of the 50% pair: over 207 lesion-containing crops
+of held-out and benchmark scans, the mean gate inside the
+lesion exceeds that in the rest of its organ 19.0× instead of
+13.8× (+5.3 [4.2, 6.3]).
+23
+
+
+F.3. All combinations of gates and reports
+To test how gating and reports interact, we train four mod-
+els that cover all combinations of both components and a
+fifth that blocks the visual pathway of report supervision
+(Tab. S11).
+All five share the expanded annotated pool
+(Tab. S9), 12 mask and 0 or 6 report examples per step,
+and a separate short schedule of 75K steps. ID covers the
+107 held-out groups of the expanded pool, and OOD cov-
+ers the 20 targets of the seven benchmark cohorts, as in the
+20-target benchmark of Tab. 3 of the main paper. In the
+stop-gradient arm, the visual tokens of report examples are
+detached, so report answers no longer send gradients into
+the image encoder and the gate projections. RadFact is the
+answer F1 on the 3,132 held-out questions of Sec. G.
+Segmentation
+Answers
+Gates
+Reports
+ID
+OOD
+RadFact
+–
+–
+51.5
+31.2
+–
+–
+✓
+52.1
+33.7
+60.6
+✓
+–
+50.7
+33.8
+–
+✓
+✓
+53.4
+35.2
+61.3
+✓
+stop-grad.
+50.8
+34.0
+58.2
+Table S11. All combinations of gates and reports, trained for
+75K steps on the expanded pool (Dice averaged over targets, Rad-
+Fact answer F1). ID: held-out scans of the expanded pool (107
+targets). OOD: the seven benchmark cohorts. Each component
+improves OOD Dice on its own, and the model with both is best
+on every metric. When report answers can no longer update the
+image encoder and gates (stop-grad.), most of the report gain is
+lost.
+Each component improves out-of-distribution segmentation
+on its own: reports by +2.5 [0.9, 4.3] and gates by +2.6
+[1.1, 4.2] OOD Dice relative to the model with neither.
+Trained on masks alone, gates leave ID Dice unchanged
+(−0.7 [−2.7, 1.1]). Their ID gain in Tab. 3 of the main
+paper arises with report supervision, which also sharpens
+the gate (Sec. F.2). The full model is best on all metrics
+(+1.9 ID and +4.0 OOD Dice over the model with neither).
+Stopping the visual gradients of report examples lowers
+Dice on every metric and removes nearly the entire ID gain
+that reports bring to the gated model (−2.5 [−4.4, −0.6]
+of +2.6 [0.5, 4.8]): report supervision improves segmenta-
+tion by shaping the shared visual features, not merely by
+training the language model. The same holds for the an-
+swers: stopping the visual gradients lowers RadFact F1 by
+3.1 [2.1, 4.0].
+G. Answer Quality and Image Dependence
+LesionParse answers before it segments: the mask is de-
+coded after the answer, so a correct answer guides it to the
+requested lesion, and a wrong one can mislead it. The an-
+swers are also how reports reach the segmentation features.
+We therefore test whether they follow the image.
+Protocol.
+We evaluate on 3,132 report-derived questions
+about 250 CT studies held out from training. Each question
+is answered greedily from an anatomy-guided crop built as
+in training. Following RadFact [10], an LLM judge checks
+entailment in both directions, generated answer given refer-
+ence (logical precision) and reference given generated an-
+swer (logical recall), with F1 as their harmonic mean. We
+replace the original Llama-3-70B-Instruct judge with the
+more capable GPT-5.6-sol. As answers are short, each is
+judged as one unit, and the judge sees the question so that it
+assesses clinical equivalence rather than formal entailment.
+The judge scores content, not phrasing: when the CT is re-
+placed by an empty volume, the answers of the same model
+drop from 67.1 to 7.7 F1. ROUGE-L and METEOR, which
+involve no LLM, rank the models exactly as RadFact does
+(Tabs. S10 and S12). Failed or truncated generations score
+zero, and 95% intervals use a paired bootstrap over studies.
+We evaluate the 50% pair of Tab. 2 of the main paper and
+LesionParse.
+RadFact
+Control:
+Model
+Prec. Rec.
+F1
+Normal Find. R-L MET.
+empty↓
+Masks only
+34.4 32.3 33.3
+49.3
+11.7 28.8 24.0
+17.3
++ reports
+63.9 64.1 64.0
+74.2
+49.7 58.6 54.4
+20.1
+LesionParse 67.4 66.8 67.1
+79.1
+50.6 60.5 56.0
+7.7
+Table S12. Answer quality on held-out CT studies (%). Masks
+only and + reports: the 50% pair of Tab. 2 of the main paper,
+trained with the same number of mask crops. Normal and Find.:
+questions whose reference states a normal finding or a finding.
+Control: RadFact F1 when the CT is replaced by an empty volume.
+Reports nearly double the answer F1, and LesionParse is best on
+every metric.
+Results.
+The 3,132 questions split into 1,795 whose ref-
+erence states a normal finding (Normal) and 1,337 that
+state a finding (Find.). Both models of the 50% pair are
+trained with the same number of mask crops. The masks-
+only model has learned only the templated answers of the
+mask data and thus shows what this answer format alone
+achieves: 33.3 F1, and 11.7 on findings. Adding reports
+raises these to 64.0 and 49.7, turning the language interface
+into a faithful reader of the scan. LesionParse reaches 67.1
+F1 ([65.3, 68.9]) and gives the best answers on every metric.
+Image dependence.
+To test whether answers come from
+the image or from language priors, we replace the input
+crop while keeping the question fixed. On an empty vol-
+ume, the agreement of LesionParse with the reports col-
+lapses from 67.1 to 7.7 F1 (Control in Tab. S12), and it
+answers “absent” to 96% of in-distribution questions. On
+24
+
+
+an in-distribution panel with voxel annotations (926 lesion-
+presence questions), we show a donor crop with the oppo-
+site lesion status: LesionParse flips its answer in 74% of
+cases and remains accurate on the donor crop, with an F1
+of 80.1 for its present/absent answers against the donor’s
+annotation.
+H. Public Datasets and Source Tasks
+Tab. S13 lists the public source tasks of the annotated pool.
+Each training source is split by case into five folds. The
+models train on four (80%), and the in-distribution (ID) re-
+sults of the controlled experiments (Sec. F) are computed on
+held-out cases of the fifth. The 47 training entries contribute
+21,553 image–label references, and TotalTumors adds 140
+training series (21,693 in total). Four lesion-free control
+cohorts contribute empty lesion targets. Evaluation-only re-
+sources have zero training entries.
+25
+
+
+Dataset / source task
+Annotation used
+Assembled
+Training
+MSD Liver [6, 89]
+Liver tumors
+131
+104
+MSD Lung [6, 89]
+Lung tumors
+63
+50
+MSD Pancreas [6, 89]
+Pancreatic tumors
+281
+224
+MSD Hepatic Vessel [6, 89]
+Liver tumors
+303
+242
+MSD Colon [6, 89]
+Colon tumors
+126
+100
+LIDC-IDRI [7]
+Pulmonary nodules
+1,010
+808
+StructSeg2019, nasopharynx [94]
+Gross tumor volumes
+50
+40
+StructSeg2019, lung [94]
+Gross tumor volumes
+50
+40
+COVID-19-20 [3, 85]
+Lung infection
+199
+159
+LNQ2023 [22]
+Pathological lymph nodes
+100
+80
+KiPA22 [32, 49]
+Kidney tumors
+70
+56
+TriALS [25]
+Liver lesions, all phases and pseudolabels
+240
+192
+LNDb [73]
+Pulmonary nodules
+236
+188
+Adrenal-ACC-Ki67-Seg [69]
+Adrenocortical carcinoma
+52
+41
+HCC-TACE-Seg [68]
+Hepatocellular carcinoma
+65
+52
+RIDER Lung CT [114]
+Lung tumors
+58
+46
+Colorectal-Liver-Metastases [90]
+Liver metastases
+171
+136
+PANORAMA [2]
+Pancreatic lesions
+482
+385
+WAW-TACE [11]
+Hepatocellular carcinoma
+114
+91
+FUMPE [66]
+Pulmonary emboli
+35
+28
+3D-IRCADb [92]
+Abdominal lesion labels
+20
+16
+FLARE23 [64]
+Abdominal lesion union
+50
+40
+PancancerCTSeg, esophageal subset [14, 26]
+Esophageal tumors
+154
+123
+KiTS23 [34, 52]
+Kidney tumors and cysts
+489
+391
+AutoPET II [28]
+Whole-body lesion union
+1,014
+811
+AutoPET IV / Longitudinal-CT [53]
+Longitudinal lesion union
+659
+527
+CPTAC-HNSCC [87]
+Site-specific lesions and label unions
+190
+152
+RADCURE [107]
+Head-and-neck gross tumor volumes
+3,199
+2,559
+MSWAL [110]
+Abdominal lesion classes
+484
+387
+NCI-MATCH/EAY131 [44]
+Selected lesions and nodal stations
+2,610
+0
+NLSTseg [19]
+Primary lung tumors and nodules
+100
+0
+PanTS [58]
+Pancreatic tumors
+2,018
+1,614
+RECIST [77]
+Selected lesions and nodal stations
+58
+46
+Spinal multiple myeloma [70]
+Dual-energy CT lesion labels
+576
+456
+TumorMap-Lung [97]
+Primary and metastatic lung lesions
+67
+0
+PLC-CECT [74]
+Primary liver cancer
+1,444
+1,155
+HECKTOR2022 [4]
+Primary head-and-neck tumors and nodes
+524
+419
+INSTANCE [60]
+Intracranial hemorrhage
+100
+80
+TotalSegmentator liver lesions [105]
+Liver lesions
+842
+673
+TotalSegmentator kidney cysts [103, 106]
+Kidney cysts
+99
+79
+WORC colorectal liver metastases [93]
+Liver metastases
+77
+0
+WORC melanoma [5]
+Melanoma lung metastases
+103
+82
+AbdomenAtlas 3 [14]
+Four-organ lesion labels
+9,262
+7,409
+COVID-19 CT Lung [63]
+Lung infection
+10
+8
+PleThora [1, 51]
+NSCLC-associated pleural effusion
+78
+62
+NSCLC-Radiomics [1]
+Lung tumors
+503
+402
+TotalSegmentator effusions [104]
+Pleural and pericardial effusions
+600
+480
+QUADRA [29]
+Healthy-control empty targets
+96
+76
+Pancreas-CT [83, 84]
+Control empty targets
+80
+64
+CT Colonography [91]
+Polyp-free control empty targets
+435
+348
+CHAOS CT [45–47]
+Liver-donor control empty targets
+40
+32
+Total
+51 source-task entries
+29,817
+21,553
+Table S13. Public annotated sources. Counts are image–label references, not independent patients. Assembled: references collected
+from each source. Training: those in the four training folds (zero for evaluation-only cohorts). PanTS: scans with pancreatic tumors and
+an equal number of randomly drawn scans without.
+26
+
+
+I. Report Extraction Prompt
+GPT-5.6-sol receives the following system and user instructions for every report (Sec. B.3). The user instructions are abridged
+here: [. . . ] marks omitted text, mostly rules for specific regions and anatomical labels, and the complete prompt is released
+with the code. At extraction time, the user instructions are followed by the 38-region ontology, the 117 TotalSegmentator
+labels allowed as anchors, and the report text.
+System instructions.
+You extract CT-localizable oncology training records from radiology reports.
+Return only strict JSON. Do not hallucinate anatomy or cancer findings.
+The model consuming the answer sees CT image patches only. PET uptake, SUV values, radiotracer activity, procedure
+details, patient history, and interval/comparison language must never appear in answer_text.
+User instructions (abridged).
+Create a comprehensive list of region-scoped records. Use only region_id values from the ontology.
+Prefer the most specific applicable direct-organ or lymph-node-station region. Do not use a broad proxy when a named
+organ or organized nodal station matches the report text.
+The ontology rows define allowed region_id values and broad default anchor labels, not label allowlists. Select record
+-specific ts_labels and proxy_ts_labels from the complete available_totalsegmentator_labels list. Never invent a
+label. ts_labels are directly visible structures named or clearly involved in the finding; proxy_ts_labels are
+nearby sampling anchors when the actual target lacks a direct label. [...]
+Include:
+- primary tumors, metastases, suspicious malignant nodules/masses/thickening, tumor thrombus, and suspicious or
+malignant lymph nodes;
+- explicit healthy/negative anatomy statements such as "lungs are clear", "liver is normal", "no adenopathy", or "no
+pathologic skeletal activity";
+- every explicit image-localizable lesion or tumor mimic, without requiring suspected malignancy. This includes stones
+/calculi, focal calcifications or calcified lesions, cysts, granulomas, scarring/fibrosis, effusions,
+pneumothorax, fluid collections, infectious/inflammatory opacities, benign tumors such as hemangiomas, sclerotic
+lesions, and bone islands;
+- explicit absence of clinically meaningful targets such as mass, nodule, lesion, calculus, effusion, or adenopathy;
+- explicit poor visualization or nonvisibility of a named organ/region.
+- explicit report-stated anatomical absence, including an organ described as surgically absent or surgically removed.
+Preserve that distinction in answer_text.
+Do not include:
+[...]
+- repetitive trivial normal statements that add no useful target supervision;
+- PET/SUV/radiotracer wording in answer_text;
+- procedure/history-only information in answer_text, including biopsy success, biopsy targeting, needles, specimens,
+sedation, fiducial placement, treatment device placement, or "amenable to biopsy". A report-stated surgically
+absent or surgically removed organ is an exception because it describes the current anatomy;
+- temporal wording such as new, increased, decreased, stable, unchanged, prior, previously, compared;
+[...]
+prompt_text rules:
+- GPT must generate short, focused prompts that name the structure and, when useful, the disease class being assessed.
+Vary neutral prompt verbs slightly without changing meaning, e.g. "Review the right lung for pulmonary nodule.",
+"Evaluate the liver for tumor involvement.", [...]
+- For report-stated nonvisualization or surgical absence, use an ordinary diagnostic target that does not reveal the
+answer. Mix anatomically appropriate prompts such as "Assess the appendix for abnormality.", "Review the
+gallbladder for lesion.", and "Evaluate the uterus for mass." Do not ask about visualization, visibility, current
+anatomy, anatomical presence, surgical status, or presence/absence.
+- Prompts may be broader than the answer, but not narrower or answer-leaking. Do not put rare, case-specific sites in
+prompt_text just because they appear in the report. [...]
+- It is acceptable to include report-stated substructure/disease categories when they define the task, such as
+calvarium, adenopathy, mass, nodule, tumor, hemorrhage, or infarction. For lungs, use left/right lung rather than
+upper/lower lobe in the prompt; keep lobe detail in answer_text.
+[...]
+- Use laterality in prompts for large paired organs or truly separated structures such as lung, kidney, adrenal gland,
+femur, or humerus. Use side-specific kidney prompts for both positive and healthy/negative side-specific kidney
+statements so laterality does not reveal answer polarity; [...]
+[...]
+- Ask one target class per prompt. Avoid bundled prompts such as "mass, hydronephrosis, or other abnormality", "hernia
+or mass", "degenerative change or metastatic lesion", or "enlargement or mass"; prefer the tumor-relevant target
+only when the answer actually addresses that target.
+- The prompt target and answer target must agree. If prompt_text asks for a specific finding class, answer_text must
+address that same class, not a different present or absent finding. [...]
+[...]
+- For spine/vertebral positives, do not reveal the exact vertebral level in prompt_text. Use a rough region such as
+cervical spine, thoracic spine, lumbar spine, sacrum, or spine; keep the exact level in answer_text and
+evidence_span.
+- Do not include answer-leaking phrasing like "focusing on the known mass" or "targeted for biopsy";
+- do not ask yes/no questions that reveal the answer;
+27
+
+
+- do not copy the answer wording into the prompt.
+- Positive and negative prompt style must be indistinguishable. Do not make healthy prompts longer or broader than
+positive prompts.
+answer_text rules:
+- Make it close to report language, but remove PET/SUV/radiotracer and temporal/comparison wording.
+- Keep only CT-visible morphology and anatomy. For "Successful CT-guided biopsy of a left upper lobe pulmonary mass",
+answer "There is a left upper lobe pulmonary mass".
+- Remove measurements and numeric sizes from answer_text [...]. Keep useful qualitative descriptors and morphology:
+write "There is a cystic nodule in the right thyroid lobe with peripheral calcification", "There is an enlarged
+right axillary lymph node", or "The main pulmonary artery is mildly enlarged" rather than including cm/mm
+dimensions. evidence_span may keep exact measurements from the report.
+[...]
+- For healthy negatives, use one short finding per record, preferably 3-12 words: "The lungs are clear", "Calvarium is
+intact", or "No thoracic adenopathy is identified".
+[...]
+- Split compound normal reports into separate concise records only for clinically meaningful targets. Do not generate
+many easy negatives from one sentence; for example, do not create separate records for both "no herniation" and "
+no midline shift" when one mass-effect record is sufficient.
+[...]
+- Keep answer_text concise, usually <=30 words. For positives, describe CT-visible morphology and location, but not
+numeric size: "There is a cavitary nodule in the right upper lobe suspicious for malignancy". If several same-
+type lesions are listed, summarize the distribution without numeric measurements.
+Record grouping rules:
+- The preferred unit is one region plus one question-target family plus one compatible crop context, not necessarily
+one report sentence or one individual finding.
+- Before returning JSON, combine findings that would otherwise produce the same or nearly identical question and use
+the same or anatomically similar crop anchors. Similar anchors include different lobes of the same side-specific
+lung, lesions within the same compact organ, and nearby vertebrae in the same spine region such as T8, T11, and
+T12.
+[...]
+- Do not combine different target families such as pulmonary nodules with pleural effusion, renal calculus with renal
+mass, adenopathy with non-nodal mediastinal soft tissue, or osseous lesions with degenerative disk disease.
+[...]
+- When grouped findings have different statuses, use the strongest status in this order: positive_target, uncertain,
+hard_negative_mimic, non_tumor_abnormality, healthy_negative. If any grouped finding is positive_target, the
+combined record is positive_target.
+Additional record fields:
+[...]
+- visibility_region_name is the organ or anatomical region that must be present for the report answer to apply, e.g. "
+right lung", "liver", "right kidney", "thoracic spine", or "heart and pericardium". Never use the finding itself
+as the visibility region.
+- not_visible_answer_text is a canonical grammatical sentence naming that organ/region, e.g. "The right lung is not
+visible.", "The liver is not visible.", or "The heart and pericardium are not visible." Never write "Gallstones
+are not visible" or otherwise imply that crop absence means the finding is absent.
+- not_visible_answer_text is an alternate answer for a later wrong-crop sampling stage. Keep the normal report-derived
+answer in answer_text.
+[...]
+Status and localization rules:
+- positive_target means an actual CT-visible tumor/lesion target: malignant or suspicious mass, nodule, metastasis,
+lytic/destructive lesion, suspicious adenopathy, or carcinomatosis, pleural-based tumor, suspicious breast/chest-
+wall lesion, or tumor thrombus. [...]
+- limited_or_not_visible means the relevant target is not adequately assessable on CT/image because of incomplete
+coverage, poor visualization, lack of contrast, PET-only/no CT correlate, nondiagnostic evaluation, or only
+partially imaged anatomy. Do not use it for a CT-visible nodule merely because it is small.
+- uncertain is for genuinely indeterminate tumor relevance or uncertain malignant interpretation, such as
+consolidation/scarring or infiltrative opacity where neoplasm cannot be excluded, or borderline nodes without
+suspicious/pathologic language.
+- hard_negative_mimic includes visible benign or inflammatory lesion-like findings useful for tumor discrimination,
+including stones, focal calcifications, cysts, scars, granulomas, effusions, inflammatory opacities, hemangiomas,
+and bone islands. These are generally tumor_lesion_relevant=true even though they are not positive_target.
+[...]
+- Labels must follow the most precise anatomy in answer_text/evidence_span, not the broader prompt. For direct-label
+anatomy such as spine, ribs, and bones, keep the exact site in answer_text/evidence_span so downstream code can
+assign the specific TS label: L2 -> vertebrae_L2, T5 -> vertebrae_T5, right first rib -> rib_right_1. [...]
+- For direct regions, emit the smallest applicable ts_labels subset. For proxy regions, proxy_ts_labels is optional
+localization help, not a required copy of the ontology. Select conservative labels from the complete available
+list when answer_text/evidence_span names a specific site or nearby anatomy can be safely inferred. If no safe
+subset is possible, use [] rather than a broad misleading set.
+- Proxy example: perisigmoid nodularity -> colon, urinary_bladder, small_bowel.
+[...]
+Return JSON with schema_version="simple_region_v1", source_id, a short report_summary, records, and quality_warnings.
+28
