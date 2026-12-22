@@ -1,0 +1,521 @@
+Title: A Transaction-Identity Framework for Deterministic Timeout Root-Cause Isolation in Subsystem and SoC Verification
+
+URL Source: https://arxiv.org/pdf/2612.27919v1
+
+Published Time: Fri, 18 Dec 2026 02:09:49 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+# A Transaction-Identity Framework for Deterministic Timeout Root-Cause Isolation in Subsystem and SoC Verification ∗
+
+## Vikash Kumar 
+
+vikash.kumar4@arm.com 
+
+Abstract 
+
+Simulation timeouts are a recurring class of regression failure in modern SoC verification, yet existing tools offer no mechanism to classify their root cause: every timeout manifests as a silent termination with identical symptom, masking fundamentally differ-ent underlying failure classes. We present a progress-based timeout debug framework that reframes simulation timeouts as forward-progress violations — observable, classifiable, and diagnosable at first occurrence without simulation restart. The framework intro-duces a lightweight unique-identifier (UID) mechanism assigned exclusively at the scenario layer, three protocol-agnostic progress monitors, and a subsystem telemetry agent that correlates per-channel RTL state with transaction identity to produce three-layer diagnostic reports spanning sequence, RTL, and bus layers. We val-idate the framework across three AMBA protocol DUTs (AHB-Lite DMA, AXI-Lite DMA, AHB2APB bridge) covering nine injected fault scenarios in three distinct failure classes. The framework de-tects all nine faults at first occurrence with zero re-runs, identifies failures invisible to conventional scoreboards, and ports across pro-tocols with a shared monitor core requiring zero modification. The approach generalises to any transaction-oriented block — DMA engines, bridges, interconnects, and coherency agents — where a request-to-completion lifecycle can be instrumented. 
+
+CCS Concepts 
+
+• Software and its engineering → Software testing and de-bugging ; Formal software verification ; • Computer systems organization → Embedded systems .
+
+Keywords 
+
+SoC verification, simulation timeout, UVM, progress monitoring, transaction debug, regression management 
+
+1 Introduction 
+
+Functional verification consumes a majority of project time, 57% on average in the 2014 Wilson study [1], and timeout failures are among the hardest to debug. Timeouts cannot be set aside, because sign-off requires a clean regression, including its timeouts [2]. The burden is not easing: historically about 30% of IC/ASIC projects achieved first-silicon success [3], whereas the 2024 Wilson study reports only 14%, the lowest in two decades [4]. Unlike assertion violations or scoreboard mismatches — which carry inherent di-agnostic context — a simulation timeout yields a single terminal message: $fatal: Global simulation timeout. No channel, no transaction, no protocol layer, no ownership. The fundamental difficulty is that every timeout looks identical from the outside, yet every timeout is a unique failure underneath . A 
+
+> ∗A shorter version of this work was accepted in the Engineering Track at DAC 2026.
+
+bus stall, a missing completion write, a suppressed interrupt clear, and a credit-exhausted interconnect all manifest as identical silent hangs. They cannot be bucketed. They cannot share a fix. Each requires independent manual investigation before any engineer can assign ownership. 
+
+1.1 Our Observation 
+
+We observe that simulation timeouts are not fundamentally failures of the design — they are failures of observability . Reframing timeouts as missing observability transforms the problem: instead of asking 
+
+“why did the simulation time out?” we ask “where did this transaction’s forward progress stop?” 
+
+This reframing enables a deterministic debug methodology grounded in two observations: (1) Every transaction-oriented block — DMA engines, bridges, interconnects, PCIe endpoints, cache coherency agents — has a well-defined lifecycle: submission →
+
+processing → completion . A timeout means this lifecycle terminated prematurely. (2) RTL designs invariably expose FSM state and progress counters through debug status registers already present in production IP, sufficient to detect forward-progress violations within tens of cycles of onset. The framework therefore improves debug quality generally: any simulation hang caused by a stalled transaction lifecycle becomes classifiable at first occurrence, regardless of protocol, design pattern, or failure class. 
+
+1.2 Contributions 
+
+This paper makes the following contributions: (1) A formal model of forward-progress violation in transaction-oriented hardware verification (§3). (2) A UID-based transaction identity mechanism that is purely TB-side, requiring zero modifications to RTL, VIP, or proto-col infrastructure (§3.2). (3) Three protocol-agnostic progress monitors and a subsystem telemetry agent producing deterministic three-layer diag-nostic reports at first fault occurrence (§3.3). (4) Experimental validation across three AMBA DUTs span-ning two design patterns and three bus protocols, demon-strating zero re-run first-occurrence classification on nine fault scenarios (§4). 
+
+2 Background and Motivation 2.1 The Timeout Debug Problem 
+
+Figure 1 illustrates the core problem. In a typical regression the global simulation timeout is set at 10 6 ns or longer. When a fault occurs early, the design hangs silently until the timeout fires, hun-dreds of thousands of cycles later. The engineer receives: $fatal: Global simulation timeout. No channel, no transaction iden-tity, no FSM state. arXiv:2612.27919v1 [cs.AR] 17 Dec 2026 Kumar 
+
+UVM Sequence Normal Execution Global Timeout Simulation Stops   
+
+> ✗
+> No Root Cause
+> RTL Stall? TB Bug? DMA Issue?
+> No cross-layer visibility.
+> Timeout Anatomy
+> Txn submitted In-flight Stall occurs
+> $fatal 𝑇 𝑔𝑙𝑜𝑏𝑎𝑙
+> Waveform+re-runs No root cause
+> ≫10 4c
+> Without
+> Txn submitted In-flight Stall occurs Monitor ≤1,625 ns 3-layer report + UID 0 re-runs, no waveform
+> ≤10 c
+> With Framework
+
+Figure 1: Left: Timeout anatomy — a UVM sequence hangs silently until the global timeout fires, yielding no root-cause context: RTL stall, testbench bug, and DMA issue are obser-vationally identical. Right: The framework transforms this into a classified, first-occurrence diagnostic: a progress mon-itor fires within tens of cycles, providing a three-layer report with zero re-runs and no waveform dump required. 
+
+Re-running with waveform dumping is expensive and often in-sufficient. Timeout failures routinely require several re-runs before root cause is established. 
+
+2.2 Why Existing Approaches Are Insufficient 
+
+UVM’s built-in timeout mechanisms detect expiry but provide no diagnostic context about which transaction stalled or why [5]. SVA provides signal-level liveness checking but cannot carry transaction identity across protocol layers [6]. Commercial VIP analyzers detect bus-level rule violations but do not correlate violations to scenario-layer transaction identity, and post-mortem waveform tools require a separate debug pass. The fundamental gap is cross-layer causal attribution : to the best of our knowledge, no surveyed approach (Section 6) connects a scenario-layer descriptor submission to an RTL-layer FSM freeze to a bus-layer signal stall under a single unified transaction identity. 
+
+3 Framework Architecture 3.1 Formal Model 
+
+We model a transaction-oriented block as a tuple S = (𝑄, Σ, 𝛿, 𝑞 0, 𝐹 )
+
+where 𝑄 is a finite set of FSM states, Σ is the input alphabet (protocol signals), 𝛿 : 𝑄 ×Σ→𝑄 is the transition function, 𝑞 0 ∈𝑄 is the initial state, and 𝐹 ⊆𝑄 is the set of completion states. Definition 1 (Transaction Lifecycle). A transaction lifecycle 
+
+L is a tuple (𝑢, 𝑡 𝑠 , 𝑡 𝑐 , 𝜋 ) where 𝑢 ∈ U is a globally unique identifier, 
+
+𝑡 𝑠 is the submission timestamp, 𝑡 𝑐 is the completion timestamp (or ∞
+
+if not completed), and 𝜋 =(𝑞 0, 𝑞 1, . . . , 𝑞 𝑘 ) is the sequence of FSM states traversed. 
+
+Definition 2 (Forward-Progress Violation). A transaction 
+
+L exhibits a forward-progress violation at time 𝑡 ∗ if there exist a waiting state 𝑞 𝑤 ∈𝑄 \𝐹 and a threshold 𝜏 ∈N+ such that: 
+
+∃ 𝑡 ∗ >𝑡 𝑠 : ∀ 𝑡 ∈ [ 𝑡 ∗−𝜏, 𝑡 ∗],𝑞 (𝑡 )=𝑞 𝑤 ∧ 𝑐 (𝑡 )=𝑐 (𝑡 ∗−𝜏 ) (1) 
+
+where 𝑞 (𝑡 ) is the FSM state and 𝑐 (𝑡 ) is the progress counter (beat count, writeback beat, or ACK counter) at time 𝑡 .
+
+Intuitively, a violation occurs when a channel remains in a non-terminal state with a frozen progress counter for 𝜏 consecutive cycles. The threshold 𝜏 is configurable per monitor instance. This definition captures a liveness property [7] — the guarantee that “something good eventually happens” — as distinct from safety properties checked by conventional scoreboards. Definition 3 (UID Uniqeness Invariant). Let T ={L 1, . . . , L𝑛 }
+
+be all transaction lifecycles in a simulation run. The UID uniqueness invariant holds iff: 
+
+∀ 𝑖 ≠𝑗 : 𝑢 𝑖 ≠ 𝑢 𝑗 (2) 
+
+Violation of (2) is a testbench authoring error and invalidates all diagnostic outputs; the framework enforces this invariant at runtime via uvm_fatal .
+
+Theorem 1 (Detection Bound). Under the framework, a forward-progress violation satisfying Definition 2 is detected no later than 𝑡 ∗+𝜖 where 𝜖 ≤1 simulation clock cycle. The detection advantage over the global timeout 𝑇 𝑔𝑙𝑜𝑏𝑎𝑙 is: 
+
+Δdetect = 𝑇 𝑔𝑙𝑜𝑏𝑎𝑙 − 𝑡 ∗ − 𝜖 ≈ 𝑇 𝑔𝑙𝑜𝑏𝑎𝑙 − 𝑡 ∗ (3) Proof sketch. The descriptor_progress_monitor evalu-ates condition (1) on every rising clock edge. If the condition becomes true at cycle 𝑡 ∗, the monitor’s next evaluation at 𝑡 ∗+𝜖 will detect it. Since 𝑇 𝑔𝑙𝑜𝑏𝑎𝑙 ≫𝑡 ∗ in all practical configurations, Δdetect is strictly positive. □
+
+3.2 UID-Based Transaction Identity 
+
+The UID is assigned at the scenario layer, the level at which test scenarios are designed and implemented [8]. The central design principle is that transaction identity is a test-bench concept, not a hardware concept . Each transaction is assigned a UID at the scenario layer: 
+
+SS_txn = ⟨ VIP_txn , UID ⟩ (4) where SS_txn is a tuple containing the standard VIP transaction item (with all protocol-defined fields) plus exactly one additional field: a 32-bit UID. The VIP drives the bus from VIP_txn alone. The RTL processes the transaction from bus signals alone. Neither component has any awareness of the UID. Listing 1 shows the two-layer pattern. The scenario assigns the UID to the SS_txn item and passes it to the SS Driver , which is responsible for dispatching the VIP transaction items to the appro-priate VIP sequencers via start_item /finish_item . Form (a) is the single-VIP pattern from the controlled experiments; Form (b) shows the SS Driver fanning out concurrently to 𝑁 VIP sequencers while the UID remains in the SS_txn — never crossing into the VIP items.        
+
+> 1// --- (a) Single-VIP: scenario assigns UID, SS Driver dispatches ---
+> 2task scenario_seq::body();
+> 3ss_txn t = ss_txn::type_id::create("t");
+> 4t.uid = {process_id, scenario_id, txn_id++}; // assigned once
+> 5ss_driver.drive(t); // SS Driver dispatches to VIP
+
+A Transaction-Identity Framework for Deterministic Timeout Root-Cause Isolation in Subsystem and SoC Verification  
+
+> Scenario Layer SS Driver SS Monitor Checker Telemetry Agent
+> uid_lifecycle_tracker
+> VIP Driver 1
+
+. . . VIP Driver 𝑁 
+
+DUT  
+
+> VIP Monitor 1
+
+. . . VIP Monitor 𝑁        
+
+> desc_progress_monitor protocol_handshake_monitor
+> Testbench (TB) Side VIP / DUT Side
+> start_item() / finish_item() per VIP
+> Protocol-Agnostic Progress Monitors
+> Zero UID Awareness  −→
+> SS_txn + UID req + UID UID-tagged cmpl uid_completed() descriptor info bus signals bus signals completion completion TLM AP ×𝑁
+> desc_born() desc_live_info() on_stall() on_handshake_stall()
+> debug_if (RTL state →Telemetry Agent)
+
+Figure 2: Framework architecture (left) and design properties (right). The SS Monitor feeds the Checker (UID-tagged completion, for correctness check-ing) and the Telemetry Agent (always-on descriptor info, dotted path). The Telemetry Agent notifies uid_lifecycle_tracker via desc_live_info() on completion; the SS Monitor registers submissions via desc_born() . Progress monitors fire on_stall and on_handshake_stall callbacks into the Telemetry Agent. Dashed red line marks the UID boundary. 
+
+Monitor Taxonomy 
+
+(protocol-agnostic, zero edits across DUTs) 
+
+Monitor Detects LOC Fault 
+
+desc_ progress_ mon 
+
+FSM frozen; beat count frozen 119 F1, F2 
+
+proto_ handshake_ mon 
+
+Stuck awaiting ACK / credit 51 F3 
+
+uid_ lifecycle_ tracker 
+
+UID submitted, never completed 145 F3 †
+
+debug_if Status reg. inter-face (glue) 38 —
+
+Total Zero edits, all pro-tocols 
+
+353 
+
+> †
+
+F3/APB: end-of-test check. 
+
+TB Side VIP / DUT  
+
+> UID lives here zero UID awareness
+
+Zero-Modification Contract 
+
+Property Value 
+
+RTL modifications 0VIP modifications 0Protocol changes 0UID field width 32-bit Match key cmpl_addr 
+
+Monitor edits (3 DUTs) 0 
+
+> 6
+
+endtask  
+
+> 78
+
+// SS Driver: receives SS_txn, dispatches VIP_txn to VIP sequencer  
+
+> 9
+
+task ss_driver::drive(ss_txn t);  
+
+> 10
+
+start_item(t.vip_item, -1, vip_sqr);  
+
+> 11
+
+finish_item(t.vip_item, -1);  
+
+> 12
+
+endtask  
+
+> 13 14
+
+// --- (b) Multi-VIP: SS Driver fans out to N VIP sequencers --- 
+
+> 15
+
+task soc_scenario_seq::body();  
+
+> 16
+
+soc_txn t = soc_txn::type_id::create("t");  
+
+> 17
+
+t.uid = {process_id, scenario_id, txn_id++}; // assigned once  
+
+> 18
+
+t.a_item.uid = t.uid; // propagated unchanged to each VIP item  
+
+> 19
+
+t.b_item.uid = t.uid;  
+
+> 20
+
+ss_driver.drive_multi(t); // SS Driver handles fan-out  
+
+> 21
+
+endtask  
+
+> 22 23
+
+// SS Driver: concurrent dispatch -- single UID spans N interfaces  
+
+> 24
+
+task ss_driver::drive_multi(soc_txn t);  
+
+> 25
+
+fork  
+
+> 26
+
+begin  
+
+> 27
+
+start_item(t.a_item, -1, vipA_sqr);  
+
+> 28
+
+finish_item(t.a_item, -1);  
+
+> 29
+
+end  
+
+> 30
+
+begin  
+
+> 31
+
+start_item(t.b_item, -1, vipB_sqr);  
+
+> 32
+
+finish_item(t.b_item, -1);  
+
+> 33
+
+end  
+
+> 34
+
+join  
+
+> 35
+
+endtask 
+
+Listing 1: UID assignment and dispatch pattern. (a) Single-VIP: scenario assigns UID to SS_txn ; SS Driver calls 
+
+start_item /finish_item on the VIP sequencer. (b) Multi-VIP: scenario propagates UID to all per-VIP items; SS Driver fans out concurrently to 𝑁 VIP sequencers. The UID boundary is respected — VIP items carry no UID field. 
+
+The monitoring infrastructure is identical in both forms — no changes to the SS Monitor pending queue or progress monitors are required when scaling from single-VIP to multi-VIP deployment. 
+
+Completion correlation. The SS Monitor correlates a bus-observed completion back to its originating transaction using 
+
+cmpl_addr — a protocol-defined field already present in the VIP transaction item — as a lookup key into the TB-side pending queue: match (𝑎 ) ={︁ 𝑖 | pending [𝑖 ].cmpl_addr = 𝑎 }︁ (5) The matched entry carries the UID, forwarded to the checker. This requires zero changes to any VIP, RTL, or protocol. 
+
+Generalised match key model. The use of cmpl_addr as the match key is one instantiation of a general principle: the match key is any protocol-defined field that uniquely identifies a completion relative to its originating request in the TB-side pending queue. The framework is parameterised over this choice: Kumar 
+
+match_key (𝑝 ) =
+
+⎧⎪⎪⎪⎨⎪⎪⎪⎩
+
+cmpl_addr AHB-Lite, AXI-Lite, APB 
+
+ARID /AWID AXI4 (out-of-order) 
+
+TxnID CHI, PCIe TLP (6) For AXI4 with multiple outstanding transactions, ARID and AWID 
+
+provide per-transaction identifiers: the SS Driver registers {ARID →
+
+UID } at submission time, and the SS Monitor extracts the UID when the response arrives with the matching RID . This is strictly more robust than address-based matching because protocol IDs are designed for out-of-order correlation and appear on every response beat. For CHI and PCIe, TxnID serves the same role. The cmpl_addr 
+
+instantiation is validated experimentally across three protocols in §4–5; the TxnID instantiation follows the same mechanism but is not evaluated in this paper. The pending-queue mechanism and monitoring infrastructure are identical across all instantiations — only the match key changes. 
+
+3.3 Progress Monitors 
+
+The framework defines three monitor classes, implemented as testbench components [9], all observing RTL state through the 
+
+debug_if status register interface. 
+
+descriptor_progress_monitor . Detects forward-progress viola-tions per Definition 2 by evaluating equation (1) on every clock edge for each channel. Also implements a no-activity watchdog :if the pending queue is non-empty and no bus transaction is ob-served for 𝜏 quiet consecutive cycles, issues uvm_fatal before global timeout fires, covering credit-starvation and flow-control deadlock scenarios. 
+
+protocol_handshake_monitor . Detects channels stuck await-ing an external acknowledgement (IRQ clear, AXI BVALID ,CHI CompAck , etc.). Parameterized by WAIT_STATE and ACK_SIGNAL ,configured per-protocol in the environment without modifying the monitor. Distinguishes: (a) ACK never arrives (firmware/TB bug), and (b) ACK arrives but RTL ignores it (RTL bug). 
+
+uid_lifecycle_tracker . Records per-UID RTL state (channel, FSM state, progress counter) at every clock cycle. On stall detection, freezes the snapshot to prevent recovery from overwriting diag-nostic context. Provides the RTL layer of the three-layer telemetry report. The SS Monitor fires desc_born() at submission and the Telemetry Agent fires desc_live_info() at completion, together tracking the full birth-to-death journey of every descriptor. UIDs present in the submitted set but absent from the completed set at end-of-test constitute an end-of-test liveness violation (F3/APB, Table 1). 
+
+Checker. The Checker receives the UID-tagged completion from the SS Monitor and performs an expected-vs-actual correctness check (src, dst, length, data) — a conventional out-of-order score-board augmented with UID tagging. The Checker operates indepen-dently of the Telemetry Agent: correctness checking and liveness monitoring are parallel, complementary paths. 
+
+3.4 Three-Layer Telemetry 
+
+The telemetry agent is an always-on component: it continuously correlates descriptor information (src, dst, length, UID — supplied by the SS Monitor at submission via the dotted descriptor info 
+
+path) with live RTL state (channel, FSM state, beat count — read from the debug_if status register interface on every clock cycle). Because it maintains a complete, continuously-updated record of ev-ery in-flight descriptor, when on_stall() fires, the telemetry agent already holds all three layers of diagnostic context and immedi-ately freezes its snapshot. On a successful completion the Telemetry Agent fires desc_live_info() to close the descriptor’s lifecycle record in the uid_lifecycle_tracker ; this is independent of the Checker’s uid_completed() correctness path. The resulting struc-tured report is: 
+
+R ( 𝑢 ) = ⟨𝑡 𝑠 , src , dst , cmpl ⟩
+
+⏞ ⏟⏟ ⏞
+
+> Sequence Layer
+
+⟨ch , 𝑞 𝑤 , 𝑐 frz , 𝑡 ∗⟩
+
+⏞ ⏟⏟ ⏞
+
+> RTL Layer
+
+⟨𝑎 stall , 𝜏, 𝑡 det ⟩
+
+⏞ ⏟⏟ ⏞
+
+> Bus Layer
+
+(7) where ∥ denotes concatenation. The sequence layer carries the descriptor identity (UID, src, dst, submission time); the RTL layer carries the frozen FSM location and progress counter; the bus layer carries the stall address and duration from debug_if . An engineer reading the report can assign ownership immediately — no re-run, no waveform dump, no further investigation required. 
+
+4 Experimental Setup 4.1 Designs Under Test 
+
+We validate on three DUTs covering two design patterns and three AMBA bus protocols [10]: (1) AHB-Lite DMA (2-channel, 1,260 lines RTL): Descriptor-based memory mover with 5-deep queue per channel, out-of-order completion. F2 demonstrates victim identification across 8 concurrent in-flight descriptors. (2) AXI-Lite DMA (1-channel, 937 lines RTL): Same descriptor pattern on AXI-Lite. Validates portability across a funda-mentally different handshake model. (3) AHB2APB Bridge (586 lines RTL): Protocol trans-lator with no descriptor queue. Validates framework applicability to a different design pattern (6-state FSM: Idle →Setup →Access →RegRd →Err →Err2). All experiments: Questa FSE Intel FPGA Edition-64 v2021.2, UVM 1.1d, March 2026. 
+
+4.2 Fault Injection 
+
+Three fault classes are injected across all DUTs: 
+
+• F1 — Bus/Slave Stall : Responder withholds ready/valid (AHB HREADY =0; AXI RVALID low; APB PREADY =0). Stalls channel in data transfer. Owner: interconnect or bus slave. 
+
+• F2 — Missing Completion : Completion write blocked at 
+
+cmpl_addr (AHB/AXI WRITEBACK stall; APB: PSLVERR causing silent transaction loss). Owner: memory subsystem. 
+
+• F3 — Handshake Suppression : ACK never issued (DMA: 
+
+IRQ_CLEAR withheld; Bridge: error path). Channel com-pletes data transfer correctly but cannot accept the next descriptor. Owner: firmware or testbench. 
+
+Note on APB F2/F3. The bridge has no descriptor queue or IRQ state, so F2 tests error path entry via PSLVERR assertion (detected A Transaction-Identity Framework for Deterministic Timeout Root-Cause Isolation in Subsystem and SoC Verification 
+
+Table 1: Fault detection results across all three DUTs. Global timeout: 1,000,000 ns. EoT = end-of-test. PASS = scoreboard-invisible fault. Fault DUT Monitor Detect Scoreboard 
+
+F1 AHB-Lite DMA desc_prog 565 ns MISSING: UID F1 AXI-Lite DMA desc_prog 725 ns MISSING: UID F1 AHB2APB Bridge desc_prog 335 ns MISSING: UID F2 AHB-Lite DMA desc_prog 1605 ns MISSING: UID F2 AXI-Lite DMA desc_prog 1625 ns MISSING: UID F2 AHB2APB Bridge apb_err 255 ns ERROR: UID F3 AHB-Lite DMA handshake 725 ns PASS 
+
+F3 AXI-Lite DMA handshake 965 ns PASS 
+
+F3 AHB2APB Bridge lifecycle EoT PASS Table 2: Engineer-visible diagnostic output per fault class (AHB-Lite DMA). Without the framework, every fault pro-duces the same terminal message and requires multiple re-runs.               
+
+> Fault Without Framework With Framework
+> F1 $fatal : timeout, no context. 3–5 re-runs, hours to root cause.
+> CH1 ST_READ beat_count=1 byte_remain=12, UID=0xdead0001, stalled 10 cycles @ 565 ns. 0 re-runs. F2 $fatal : timeout, no context. 5–10 re-runs; 8 OOO descriptors to bi-sect manually.
+> CH1 WRITEBACK STALL UID=0x00000014, cmpl_addr=0xF400, stalled_word=0, stuck 5 cycles @ 1605 ns. 0 re-runs. F3 $fatal : timeout, no context. 2–4 re-runs. Scoreboard: PASS (data path correct, invisible).
+> CH1 ST_IRQ UID=0xdead0003, IRQ_CLEAR not received, 5 cycles @ 725 ns. 0 re-runs.
+
+by apb_error_monitor at 255 ns), and F3 tests silent transaction loss detected at end-of-test by uid_lifecycle_tracker .
+
+5 Results 5.1 Fault Detection Summary 
+
+Table 1 presents complete results. The framework detects all nine fault scenarios at first occurrence with zero re-runs in every case. Eight are detected in real time; the ninth, F3 on the bridge, is an end-of-test liveness check. 
+
+Scoreboard-invisible faults. F3 is particularly significant: the scoreboard reports Pass on all three DUTs because the data path completes correctly. The fault is a liveness failure invisible to correctness-only checking. This result, consistent across three DUTs and two design patterns, demonstrates that scoreboard checking and progress monitoring are complementary: neither alone provides complete failure coverage. Table 2 shows the qualitative engineer experience for the AHB-Lite DMA experiment: the exact diagnostic output visible with and without the framework for each fault class. 
+
+5.2 Detection Advantage 
+
+Figure 3 visualizes the detection advantage. By Theorem 1, the worst-case detection time across all eight real-time fault scenarios is 1,625 ns (F2/AXI-Lite DMA), yielding Δdetect = 1,000 ,000 − 1,625 =
+
+> F1/AHB F1/AXI F1/APB F2/AHB F2/AXI F2/APB F3/AHB F3/AXI
+
+10 3
+
+10 5
+
+10 7
+
+> 565 725 335 1,605 1,625 255 725 965
+
+Fault / DUT Detection Time (ns)  Global timeout (1,000,000 ns) Framework detection 
+
+Figure 3: Detection time: global timeout (red, 1,000,000 ns) versus framework first-detection (green); the vertical axis is logarithmic. F3/APB is excluded as it is an end-of-test de-tection. In all eight real-time cases the framework fires be-tween 255 ns (F2/APB) and 1,625 ns (F2/AXI), yielding Δdetect ≥
+
+998 ,375 ns — actionable diagnostics delivered without simula-tion restart or waveform dump. Table 3: Framework portability metrics (actual wc -l counts). Shared monitors are byte-identical across all three protocols: zero modifications required. Component AHB AXI APB 
+
+Shared monitors (zero edits, LOC identical) 
+
+desc_progress_mon 119 
+
+handshake_mon 51 
+
+uid_lifecycle_trk 145 
+
+debug_if 38 
+
+Shared subtotal 353 LOC, zero edits 
+
+Protocol-specific components 
+
+ss_telemetry_agent 344 257 163 
+
+protocol_error_mon — — 53 
+
+Total framework LOC 697 610 569 
+
+DUT RTL LOC 1,260 937 586 Monitor edits 0 0 0998 ,375 ns as the minimum detection advantage. The best-case de-tection is 255 ns (F2/AHB2APB Bridge), yielding Δdetect = 999 ,745 ns. In all cases, complete three-layer diagnostic reports are delivered at first occurrence, requiring neither simulation restart nor waveform dump. 
+
+5.3 Framework Portability 
+
+Subsystem-level environments combine several interface compo-nents [11], so portability across protocols directly affects how the framework scales to subsystems. Table 3 presents portability metrics. The shared monitor core (353 LOC) requires zero modifications across all three protocols. The telemetry agent varies from 163 to 344 lines, reflecting pro-tocol complexity and channel count rather than any framework limitation. Kumar 
+
+Runtime overhead. The framework imposes negligible wall-clock overhead. Each monitor executes O( 𝑁 ch ) integer comparisons per clock cycle against cached status register values — no bus-functional model activity, no protocol checking, no dynamic memory alloca-tion, and no additional RTL elaboration cost. In the controlled experiments all three DUTs complete F1 in under one second of wall-clock time; the monitor contribution is sub-millisecond and indistinguishable from Questa tool startup overhead at this scale. By construction, cost grows with channel count only — not with design complexity, transaction volume, or protocol diversity. 
+
+5.4 Three-Layer Report Example 
+
+Listing 2 shows a complete three-layer report from the AHB-Lite DMA F2 experiment (missing completion, UID=0x00000014 ):                        
+
+> 1[DESC_MON] CH1 WRITEBACK STALL:
+> 2wb_beat=0, stuck 5 cycles,
+> 3cmpl_addr=0xf400 @ 1605 ns
+> 45[TEL/STALL] CH1 -> UID=0x00000014
+> 6(pending queue, cmpl_addr=0xf400)
+> 78[SEQUENCE LAYER]
+> 9Submit : 945 ns
+> 10 Src : 0x1400 Dst: 0x2400
+> 11 Length : 16 bytes Cmpl: 0xf400
+> 12 13 [RTL LAYER] lifecycle (FROZEN)
+> 14 Channel : CH1
+> 15 State : ST_WRITEBACK
+> 16 beat : 0 (data xfer complete)
+> 17 18 [BUS LAYER] desc_progress_monitor
+> 19 State : ST_WRITEBACK
+> 20 Addr : 0xf400
+> 21 Duration: >=5 cycles @ 1605 ns
+
+Listing 2: Three-layer telemetry report (AHB-Lite DMA F2). UID sourced exclusively from TB-side pending queue via cmpl_addr lookup. 
+
+This report establishes: (1) which descriptor is affected (UID, source, destination); (2) where its journey terminated (ST_WRITEBACK, data transfer complete, completion write stalled); (3) what the bus showed (stall address, duration). An engineer can assign ownership — memory subsystem at 0xf400 —without a single re-run. 
+
+5.5 Impact on Re-runs and Debug Effort 
+
+Debug, failure analysis and regression management practice is treated in [12]; here we report the effect of the framework on re-runs in the controlled experiment. 
+
+Re-run and waveform elimination. Table 2 shows the per-fault re-run counts from the AHB-Lite DMA controlled experiment. With-out the framework, each fault required multiple re-runs with pro-gressively increasing waveform dump overhead: F1 required 3–5 re-runs, F2 required 5–10 re-runs (one per out-of-order descriptor bisection step), and F3 required 2–4 re-runs. With the framework active, all three faults were classified at first occurrence with zero re-runs and zero waveform dumps — the three-layer telemetry report was sufficient for root-cause assignment without any addi-tional debug pass. On the other two DUTs, all faults were likewise classified at first occurrence (Table 1). 
+
+6 Related Work 
+
+UVM timeout mechanisms. UVM provides global simulation timeout via uvm_root::set_timeout , phase timeout watchdogs, objection drain time, and the uvm_heartbeat mechanism for per-component liveness monitoring [5]. On expiry, these mechanisms emit UVM_FATAL but provide no information about which transac-tion stalled, which FSM state was frozen, or which protocol layer failed. uvm_heartbeat detects that a component stopped execut-ing but cannot identify which transaction caused the failure. The proposed framework detects stalls within 5–10 cycles of onset and emits an actionable three-layer report with full transaction identity. 
+
+SVA liveness assertions. SVA supports liveness via s_eventually [6] but cannot carry transaction identity across protocol layers. Track-ing a UID from submission through FSM states to completion writeback requires either a monolithic property spanning all layers or per-ID generate instantiation — impractical for dynamic UID spaces. The proposed framework uses procedural TB-side associative arrays to achieve the cross-layer correlation SVA cannot express. 
+
+Commercial protocol debug tools. Questa VIP and Cadence VIP analyzers perform real-time protocol rule checking [13, 14] but classify only which rule was violated, not which transaction caused it, and each product is protocol-specific. The proposed framework’s shared monitor core detected all fault classes across three protocols without protocol-specific assertions. 
+
+Watchdog timers. Hardware watchdogs detect liveness failure by countdown expiry [15] but are binary — fired or not — with no classification of failure mode or transaction context. The proposed framework classifies the specific failure class and identifies the exact transaction within cycles of onset. 
+
+Generated monitors and LLM-based root-cause analysis. 
+
+Goyal et al. [16] use LLMs to synthesise ready/valid and credit-based deadlock monitors bound across SoC interfaces and report an 80% reduction in the generic “hang” bucket of their SoC regressions. Their contribution is automated authoring of interface monitors; ours is cross-layer attribution through scenario-layer identity, and generated monitors could supply the stall events consumed here. Qiu et al. [17] evaluate LLMs on explaining root causes of hardware design failures, and FVDebug [18] builds causal graphs from formal failure traces to rank root-cause hypotheses. Both infer cause after the fact from recorded artifacts, whereas the proposed framework captures identity and RTL state at the source, so no inference step is needed. LLM-based generation of UVM testbenches [19] and block-level verification agents [20] target stimulus and checking rather than diagnosing hangs, and LLM assertion generation from specifications [21, 22] produces functional properties whose quality remains uneven: Pulavarthi et al. [23] report that off-the-shelf LLMs generate a considerable fraction of incorrect assertions. 
+
+Hardware transaction monitors. Liang et al. [24] present AXI4 monitoring IP that supervises timeouts at phase, channel, or ID granularity to detect faults and restore interconnect liveness at run time. Their ID-level variant identifies which ID stalled but cannot isolate the specific transaction responsible. That work targets sil-icon fault recovery; this paper targets pre-silicon simulation, but the granularity trade-off parallels the choice of match key in Sec-tion 3.2. Transaction-level post-silicon debug [25, 26] starts from A Transaction-Identity Framework for Deterministic Timeout Root-Cause Isolation in Subsystem and SoC Verification 
+
+traces captured on silicon, whereas the proposed framework at-tributes identity during pre-silicon simulation. 
+
+Failure triage and formal liveness. Poulos and Veneris [27, 28] cluster failures after regression using SAT-based debug informa-tion so that failures sharing a root cause are binned together. That operates on completed runs, whereas the proposed framework clas-sifies each timeout at first occurrence; the resulting failure classes could serve as additional triage features. VCDiag [29] instead trains machine-learning models on failing waveforms to point at the likely buggy RTL module, which requires a recorded waveform of the failure. Formal liveness verification addresses whether an RTL design can hang: Verbeek and Schmaltz [30] prove correct a deadlock-detection algorithm for on-chip networks, Vigil [31] targets scalable deductive liveness proofs, AutoSVA [32] generates formal testbenches that check liveness and safety of module in-teractions, and Borchers [33] applies liveness properties to detect deadlocks and livelocks in FPGA-based SoCs. This paper addresses diagnosing a hang that did occur in simulation, including testbench-induced ones. 
+
+Companion work. The framework here is one component of a broader AI-assisted verification methodology [34]; the present pa-per contributes the concrete mechanism for isolating timeout root causes. Related papers address agentic generation of UVM test-benches [35] and the cost-effectiveness of inference-time strategies in such workflows [36]; the scenario-layer UID described here could be emitted by generated testbenches. Machine-learning detection of flaky tests in UVM regressions [37] targets non-deterministic failures, whereas this work classifies timeouts deterministically at first occurrence, so the two are complementary. 
+
+Coverage-directed and learning-assisted verification. Machine learning has long been used to steer stimulus generation from cov-erage feedback [38], and more recent work selects tests by their likelihood of increasing functional coverage [39]. Surveys cover machine learning for design verification [40] and directed test gen-eration [41]. These lines improve what a regression exercises; the present framework addresses what is left when exercised stimulus hangs. 
+
+Transaction tracking and debug automation. Out-of-order scoreboards using associative arrays are well-established [42], and UVM provides begin_tr /end_tr lifecycle recording. However, these track transactions at a single observation point and do not maintain per-UID FSM records with freeze-on-stall semantics. Assertion-based design [43] addresses signal-level correctness but shares SVA’s cross-layer limitation. Bhatt et al. [44] automate debug via coverage-driven triggers, targeting coverage holes rather than liveness failures; the proposed framework is complementary, clas-sifying specifically the liveness failure class that coverage-driven debug cannot. 
+
+7 Conclusion 
+
+We have presented a progress-based timeout debug framework that reframes simulation timeouts as forward-progress violations, classifiable at first occurrence through UID-based transaction track-ing and protocol-agnostic progress monitoring. The framework requires zero modifications to RTL, VIP, or protocol infrastructure, and generalises beyond timeout scenarios: any simulation hang caused by a stalled transaction lifecycle — in DMA engines, bridges, interconnects, or cache coherency agents — becomes classifiable at first occurrence without re-runs. Experimental validation across three AMBA DUTs demonstrates first-occurrence detection with zero re-runs and zero waveform dumps on nine fault scenarios, including failures invisible to con-ventional scoreboard checking. A shared monitor core of 353 lines requires zero modification across all three protocols. Future work will extend the reference implementation to credit-based flow control protocols and multi-IP subsystem environments where the SS Monitor operates across a full VIP boundary. Kumar 
+
+References 
+
+[1] H. D. Foster, “Trends in functional verification: A 2014 industry study,” in Proc. 52nd ACM/EDAC/IEEE Design Automation Conf. (DAC) , pp. 48:1–48:6, 2015. [2] V. Kumar, “Verification Closure: From Coverage Evidence to Sign-Off Argument,” Springer, Cham, Switzerland, 2026, doi:10.1007/978-3-032-34546-2_8. [3] H. D. Foster, “The 2022 Wilson Research Group Functional Verification Study,” 
+
+Siemens EDA Verification Horizons Blog Series , 2022–2023. Available: https://blogs. sw.siemens.com/verificationhorizons [4] Siemens EDA and Wilson Research Group, 2024 IC/ASIC Functional Ver-ification Trend Report , Siemens Digital Industries Software, 2024. Avail-able: https://verificationacademy.com/topics/planning-measurement-and-analysis/wrg-industry-data-and-trends/2024-siemens-eda-and-wilson-research-group-ic-asic-functional-verification-trend-report/ [5] Accellera Systems Initiative, Universal Verification Methodology (UVM) 1.2 User’s Guide , Accellera, 2015. [6] IEEE Std 1800-2017, IEEE Standard for SystemVerilog — Unified Hardware Design, Specification, and Verification Language , IEEE, 2017. [7] Z. Manna and A. Pnueli, Temporal Verification of Reactive Systems: Safety . Springer, 1995. ISBN 978-0-387-94459-3. [8] V. Kumar, “Test Scenario Design and Implementation,” Springer, Cham, Switzer-land, 2026, doi:10.1007/978-3-032-34546-2_4. [9] V. Kumar, “Testbench Architecture and Environment Development,” Springer, Cham, Switzerland, 2026, doi:10.1007/978-3-032-34546-2_3. [10] Arm Limited, AMBA AXI and ACE Protocol Specification , ARM IHI 0022H, 2023. [11] V. Kumar, “Subsystem Verification Through Intent Composition,” Springer, Cham, Switzerland, 2026, doi:10.1007/978-3-032-34546-2_6. [12] V. Kumar, “Debug, Failure Analysis, and Regression Management,” Springer, Cham, Switzerland, 2026, doi:10.1007/978-3-032-34546-2_5. [13] Siemens EDA, Questa Verification IP Product Overview , Siemens Digital Industries Software, 2023. [14] Cadence Design Systems, Verification IP Portfolio Overview , Cadence Design Systems, 2023. [15] J. J. Labrosse, MicroC/OS-II: The Real-Time Kernel , 2nd ed. CMP Books, 2002. [16] G. Goyal, R. Mangal, D. Dutta, and J. Ramesh, “From prompt to probe: Left-shifting SoC debug with generative AI,” Google Research, 2026. Available: https://research.google/pubs/from-prompt-to-probe-left-shifting-soc-debug-with-generative-ai/ [17] S. Qiu, M. Wang, R. Afsharmazayejani, M. M. Shahmiri, B. Tan, and H. Pearce, “Towards LLM-based root cause analysis of hardware design fail-ures,” arXiv:2507.06512, 2025. [18] Y. Bai, G. Bany Hamad, C.-T. Ho, S. Suhaib, and H. Ren, “FVDebug: An LLM-driven debugging assistant for automated root cause analysis of formal verification failures,” arXiv:2510.15906, 2025. [19] J. Ye et al. , “From concept to practice: an automated LLM-aided UVM machine for RTL verification,” in Proc. IEEE/ACM Int. Conf. Computer-Aided Design (ICCAD) ,2025. arXiv:2504.19959. [20] J. Wang et al. , “UCAgent: An end-to-end agent for block-level functional verifi-cation,” arXiv:2603.25768, 2026. [21] W. Fang, M. Li, M. Li, Z. Yan, S. Liu, H. Zhang, and Z. Xie, “AssertLLM: Hardware verification assertion generation and evaluation from design specification via multi-LLMs,” arXiv:2402.00386, 2024. [22] F. Wu et al. , “Spec2Assertion: Automatic pre-RTL assertion generation using large language models with progressive regularization,” arXiv:2505.07995, 2025. [23] V. Pulavarthi et al. , “Are LLMs ready for practical adoption for assertion genera-tion?” arXiv:2502.20633, 2025. [24] C. Liang, T. Benz, A. Ottaviano, M. Rogenmoser, L. Benini, A. Garofalo, and D. Rossi, “Scalable AXI4 transaction monitoring for mixed-criticality SoCs: From phase-level precision to ID-level efficiency,” arXiv:2608.30435, 2026. [25] A. M. Gharehbaghi and M. Fujita, “Transaction-based post-silicon debug of many-core system-on-chips,” in Proc. Int. Symp. Quality Electronic Design (ISQED) ,pp. 702–708, 2012. [26] Y. Cao, H. Zheng, S. Ray, and J. Yang, “A post-silicon trace analysis approach for system-on-chip protocol debug,” arXiv:2005.02550, 2020. [27] Z. Poulos and A. Veneris, “Clustering-based failure triage for RTL regression de-bugging,” in Proc. IEEE Int. Test Conf. (ITC) , 2014. doi:10.1109/TEST.2014.7035339 [28] Z. Poulos and A. Veneris, “Failure triage in RTL regression verification,” IEEE Trans. Comput.-Aided Design Integr. Circuits Syst. , vol. 37, no. 9, pp. 1893–1906, Sept. 2018. doi:10.1109/TCAD.2017.2783303 [29] M. Luu, S. Jasper, K. Le, E. Pan, M. Quinn, A. Tyagi, and J. Hu, “VCDiag: Classifying erroneous waveforms for failure triage acceleration,” arXiv:2506.03590, 2025. [30] F. Verbeek and J. Schmaltz, “Formal verification of a deadlock detection algorithm,” arXiv:1110.4677, 2011. [31] J. Ke, B. Liang, J. Li, and G. Li, “Vigil: Scalable deductive liveness verification for RTL,” arXiv:2612.16181, 2026. [32] M. Orenes-Vera, A. Manocha, D. Wentzlaff, and M. Martonosi, “AutoSVA: Democ-ratizing formal verification of RTL module interactions,” in Proc. 58th ACM/IEEE Design Automation Conf. (DAC) , pp. 535–540, 2021. [33] K. Borchers, “Formal deadlock and livelock detection of FPGA-based SoC designs,” in Proc. IEEE Aerospace Conf. , 2025. doi:10.1109/AERO63441.2025.11068761 [34] V. Kumar, “Introduction: The Evolution of Hardware Verification and the VEGA Framework,” Springer, Cham, Switzerland, 2026, doi:10.1007/978-3-032-34546-2_1. [35] V. Kumar, “An agentic Python framework for LLM-driven UVM testbench syn-thesis with closed-loop compiler feedback,” arXiv:2611.16202, 2026 (accepted at ISVLSI 2026). [36] V. Kumar, “Inference-time scaling in agentic hardware verification workflows: A multi-strategy characterization across protocol complexity,” in Proc. ICLAD ,2026. doi:10.1109/ICLAD71857.2026.00026; arXiv:2611.23905. [37] V. Kumar, Y. Akhtar, and R. Gupta, “Machine learning-based flaky test detec-tion and suppression for UVM verification regressions,” in Proc. WMED , 2026. doi:10.1109/WMED71264.2026.11509667 [38] C. Ioannides and K. I. Eder, “Coverage-directed test generation automated by machine learning — a review,” ACM Trans. Des. Autom. Electron. Syst. , vol. 17, no. 1, pp. 7:1–7:22, Jan. 2012. [39] N. Masamba, K. Eder, and T. Blackmore, “Supervised learning for coverage-directed test selection in simulation-based verification,” arXiv:2205.08524, 2022. [40] C. Bennett and K. Eder, “Review of machine learning for micro-electronic design verification,” arXiv:2503.11687, 2025. [41] A. Jayasena and P. Mishra, “Directed test generation for hardware validation: A survey,” ACM Comput. Surv. , vol. 56, no. 5, 2024. doi:10.1145/3638046 [42] J. Bergeron, Writing Testbenches Using SystemVerilog . Springer, 2006. ISBN 978-0-387-29221-2. [43] H. D. Foster, A. C. Krolnik, and D. J. Lacey, Assertion-Based Design , 2nd ed. Springer, 2004. ISBN 978-1-4020-8027-2. [44] D. Bhatt, B. Bhatt, and A. Srivastava, “Debug automation throughout the design and verification cycle,” in Proc. Design and Verification Conference (DVCon US) 
+
+[industry workshop], 2013.

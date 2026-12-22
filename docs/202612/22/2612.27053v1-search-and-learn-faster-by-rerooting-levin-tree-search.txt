@@ -1,0 +1,2203 @@
+Title: Search-and-Learn Faster by Rerooting Levin Tree Search
+
+URL Source: https://arxiv.org/pdf/2612.27053v1
+
+Published Time: Thu, 17 Dec 2026 04:11:23 GMT
+
+Number of Pages: 40
+
+Markdown Content:
+# Search-and-Learn Faster by Rerooting Levin Tree Search 
+
+Laurent Orseau 1 Marcus Hutter 1 Levi H. S. Lelis 21Google DeepMind 
+
+> 2
+
+Department of Computing Science, University of Alberta, Canada and Alberta Machine Intelligence Institute (Amii), Canada {lorseau,mhutter}@google.com, levi.lelis@ualberta.ca 
+
+Abstract 
+
+In the bootstrap search-and-learn setting, an algorithm must learn to solve a set of unsolved problems using a search procedure guided by learnt policies or heuristics. In this setting, Levin Tree Search (LTS) has proved effective on challenging combinatorial domains such as Rubik’s Cube, Sokoban, and the Sliding Tile Puzzle (STP). We propose √lts (“root LTS”), a best-first tree search algorithm that performs time sharing over virtual LTS instances rooted at every visited node. √lts comes with the first formal guarantee of exponential speedup over LTS via implicit decomposition into ‘soft’ subtasks, enabled by a new learnable component, the rerooter . A simple robustness normalization ensures √lts remains competitive with LTS in the worst case, and we also show that √lts can be made to emulate any best-first search order within a logarithmic factor. We derive a convex surrogate loss for found solutions, to jointly learn the policy and the rerooter, parameterized with lightweight context models that run on a single CPU server without GPUs. Empirically, √lts is the first algorithm to bootstrap from scratch on Rubik’s Revenge (the 4×4×4 Rubik’s Cube), solving all random test cubes; it learns in one minute to solve 100% of random Rubik’s Cubes from only 3 000 unsolved problems; it uses 6 times fewer expansions than any prior bootstrap method on Boxoban Hard; and it learns to solve STP 7×7 in under one hour. We further show that √lts generalizes to deep solutions from shallow training walks, and that pruning softly by dampening rerooting weights on duplicate observations enables solving all test instances of a partially observable version of Lights Out 19 ×19 .
+
+# 1 Introduction 
+
+Machine-learning-guided tree-search algorithms for deterministic environments have wide-ranging applications, from theorem proving [Lample et al., 2022] and program synthesis [Waldinger and Lee, 1969, Singh and Gulwani, 2012, Ellis et al., 2021] to chemical synthesis [Segler et al., 2018] and two-player games [Samuel, 1959, Silver et al., 2018]. Recent advances in large language models (LLMs) also rely on tree-search variants ( e.g. , Tree of Thoughts) to solve reasoning tasks [Yao et al., 2023, Pendurkar and Sharon, 2025]. Such systems typically build on tree search algorithms such as A* [Hart et al., 1968] and MCTS [Kocsis and Szepesvári, 2006]. Indeed, while LLMs are increasingly capable at high-level planning and intuition, much like humans they struggle with systematic, ordered combinatorial search over large state spaces [Kambhampati et al., 2024]. Principled search algorithms may thus become essential tools in LLM toolboxes, alongside code interpreters and calculators. We consider the bootstrap search-and-learn setting [Rendell, 1983, Jabbari Arfaee et al., 2011], where algo-rithms are provided with a set of unsolved problems from some domain (for which we assume minimal prior knowledge is given), and must eventually learn to solve as many problems of the set as possible: after a first search iteration guided by some model ( e.g. , a neural-network policy), the easiest of the problems may be solved, giving training data to improve the model, which can be used in a second search iteration to solve more problems, and so on. We assume the worst case where problems are of the ‘needle-in-a-haystack’ type, where the bootstrap algorithm is only given a forward black-box simulator and an is_soln predicate to test whether a solution has been reached. This discovery setting is significantly harder than supervised imitation learning, where solutions of the training set are provided to the learner, e.g. , Takano [2023], Chervov et al. [2025]. In-deed, in many domains of interest (such as chemical synthesis, physical or biological systems), dynamics cannot be easily inverted, and solution trajectories cannot be generated at will. Instead, to obtain the solution to a hard problem and train on it, the learner must start with the easy problems, and gradually improve its solving capacity to reach the harder ones, i.e. , it has to bootstrap. The resulting search-and-learn process is inherently 
+
+non-stationary , since the solving strategy evolves as training progresses, potentially destabilizing the learning process. We also do not assume that the learner has access to a backward simulator to generate a continuous stream of training states, by contrast to Agostinelli et al. [2019], Hadar et al. [2026]; instead, we only assume 1arXiv:2612.27053v1 [cs.AI] 16 Dec 2026 that the learner has access to a fixed, unordered dataset of problems (initial states). We do assume, however, that the problems are of sufficiently varied difficulty for the learner to climb the ladder. In this setting, what matters primarily is to learn fast how to solve fast as many problems as possible. Shorter solutions are preferred only to the extent that they help the primary objective. We are particularly interested in tree search algorithms that come with formal guarantees on the search effort, related to the quality of their models. While A* and Weighted-A* [Ebendt and Drechsler, 2009] are usually used for finding short solutions, the more recent Levin Tree Search (LevinTS, LTS) family of policy-based algorithms comes with guarantees on the number of nodes visited during the search [Orseau et al., 2018, 2023, Orseau and Lelis, 2021, Tuero et al., 2025]. In this paper, we propose a new tree search algorithm called √lts (“root LTS”) for the bootstrap setting. 1
+
+To the best of our knowledge, √lts provides the first formal guarantee of exponential speedup over LTS, achieved via implicit subtask decomposition through a new learnable component called the rerooter . Empirically, √lts is the first algorithm to successfully bootstrap on Rubik’s Revenge (Rubik’s Cube 4×4×4) from scratch. Intuitively, √lts starts an LTS instance at every node of the search tree, and balances the time devoted to each instance proportionally to a rerooting weight assigned by the rerooter. All these (virtual) LTS instances are efficiently folded into a single cost function for best-first search (BFS) [Pearl, 1984]. As a result, √lts implicitly 
+
+decomposes the search space into ‘soft’ subtasks, thus avoiding explicit subgoals ( e.g. , HIPS-𝜀 , Kujanpää et al., 2023) or macro-actions ( e.g. , Allen et al., 2021, Korf, 1985). We prove a bound on the number of visited nodes that competes with the best subtask decomposition in hindsight (Theorem 4). While √lts is mathematically model-agnostic, we parameterize both the rerooter and the policy with context models [Orseau et al., 2023], which have proven competitive in the bootstrap setting even without GPUs. After some notation and background context (Section 2), we introduce √lts and its general guarantee (Section 3), as well as a simple robustness transformation and guarantee. We also show that any best-first search order can be emulated by √lts . Next, we propose a way to learn the rerooter along with the policy, deriving from the guarantee a convex loss function for optimization (Section 4). The experiments in Section 5 on varied domains show that √lts can quickly learn to search deep, even when trained on shallow data, and can even generalize to long solutions from orders of magnitude less data than LTS. For example, √lts is able to learn to solve random instances of the Rubik’s Cube even when bootstrapping on problems at a distance of at most 10 steps from the goal, while LTS solves less than 4% when trained with the same number of iterations. It is also competitive with previous approaches on Sokoban when trained only on 3 000 problems (vs 50 000 or more in previous works), without any additional domain-specific knowledge. We also demonstrate how the rerooter can be made to perform soft pruning , in cases where pruning may lead to incompleteness, such as in Partially Observable Lights Out 19 ×19 (POLO-19). Related work is considered in Section 6. 
+
+# 2 Notation and Background 
+
+A node 𝑛 ∈ 𝒩 has at most one parent par( 𝑛 ) (root nodes have none), children 𝒞 (𝑛 ), depth 𝑑 (𝑛 ), and ancestors 
+
+anc( 𝑛 ). We also write 𝑛 ′ ≺ 𝑛 to mean 𝑛 ′ ∈ anc( 𝑛 ) and 𝑛 ′ ⪯ 𝑛 to mean 𝑛 ′ ∈ anc( 𝑛 ) ∪ { 𝑛 }. The set of solution nodes is 𝒩 *. Best-first search [Pearl, 1984] with cost function 𝑐 maintains a priority queue Q𝑡 (Q1 = {𝑛 1}). At step 𝑡 , the node 𝑛 𝑡 ∈ argmin 𝑛 ∈Q𝑡 𝑐 (𝑛 ) is visited . Then either it is pruned, or it is expanded and its children are added to the queue: Q𝑡 +1 = Q𝑡 ∖ { 𝑛 𝑡 } ∪ 𝒞 (𝑛 𝑡 ). Search terminates when a solution is found or the queue is empty. 
+
+Bootstrap Setting. In the bootstrap search-and-learn setting [Rendell, 1983, Jabbari Arfaee et al., 2011, Samuel, 1959], an algorithm is given a deterministic forward simulator over a state space 𝒮 with 𝐴 actions, a binary predicate is_soln indicating whether a state is solved, and a set of unsolved initial states (training problems). At each bootstrap iteration , the search algorithm attempts to solve the training problems within a search budget using a parameterized model to guide the search, and uses found solutions to optimize the model. The goal is to learn to solve as many problems as possible within as few expansions as possible, starting with little prior domain knowledge; in our experiments, we also evaluate generalization on a held-out (and often harder) test set of initial states. One possible parameterized model to guide the search is a policy 𝜋 , which assigns a conditional probability distribution 𝜋 (·| 𝑛 ) over the children of a node 𝑛 . We also allow ∑︀ 𝑛 ′∈𝒞 (𝑛 ) 𝜋 (𝑛 ′|𝑛 ) < 1 in which case we say that the policy is improper (and proper if equality). Note that a proper policy means that every node has at least one child. The path probability 𝜋 (𝑛 ) of a node 𝑛 is the product of the conditional probabilities from the root to that node: recursively, 𝜋 (𝑛 ) = 𝜋 (𝑛 |par( 𝑛 )) 𝜋 (par( 𝑛 )) , and 𝜋 (𝑛 ) = 1 if 𝑛 is a root node. Edges from a node 𝑛 to its children have distinct labels called actions from 1 to |𝒞 (𝑛 )|.
+
+> 1Source code is available at https://github.com/google/root_lts_cm.
+
+2LTS [Orseau et al., 2018, 2023] is a best-first search algorithm with the cost function 𝑑 𝜋 (𝑛 ) = 𝑑 (𝑛 )/𝜋 (𝑛 ). It comes with the formal guarantee that if a solution node 𝑛 * is visited at step 𝑇 , then we have 𝑇 ≤ 1+ 𝑑 (𝑛 *)/𝜋 (𝑛 *).For a set of 𝑘 problems each with a solution node 𝑛 *
+
+> 1
+
+, 𝑛 *
+
+> 2
+
+, . . . , 𝑛 *
+
+> 𝑘
+
+, the cumulative bound is 𝑘 +∑︀ 𝑖 ≤𝑘 𝑑 (𝑛 * 
+
+> 𝑖
+
+)/𝜋 (𝑛 * 
+
+> 𝑖
+
+).This bound can be turned into a loss function for a set of problems {𝑛 *
+
+> 1
+
+, . . . , 𝑛 *
+
+> 𝑘
+
+} and a policy 𝜋 (·; 𝛽 ) parameterized by 𝛽 :
+
+𝐿 LTS (𝛽, {𝑛 *
+
+> 1
+
+, . . . , 𝑛 *
+
+> 𝑘
+
+}) = ∑︁ 
+
+> 𝑖 ≤𝑘
+
+𝑑 (𝑛 * 
+
+> 𝑖
+
+)
+
+𝜋 (𝑛 * 
+
+> 𝑖
+
+; 𝛽 ) . (1) Minimizing 𝐿 LTS w.r.t. 𝛽 implies minimizing (the upper bound on) the total search steps. 
+
+LTS with Context Models. At node 𝑛 , LTS+CM [Orseau et al., 2023, Eq. (4)] extracts a set of contexts 
+
+𝒬 (𝑛 ) and uses the ‘product mixing rule’ to calculate a distribution over the actions. For example, in a grid maze, a context could be the configuration of the 3×3 cells around the agent, while another context could be the location of the agent on the grid. For a node 𝑛 and an action 𝑎 ≤ |𝒞 (𝑛 )| leading to the child 𝑛 ′,
+
+𝑝 ×(𝑛, 𝑎 ; 𝛽 ) = exp( ∑︀ 𝑐 ∈𝒬 (𝑛 ) 𝛽 𝑐,𝑎 )∑︀  
+
+> 𝑎 ′≤|𝒞 (𝑛 )|
+
+exp( ∑︀ 𝑐 ∈𝒬 (𝑛 ) 𝛽 𝑐,𝑎 ′ ) , (2) where 𝛽 𝑐,𝑎 is the learnable parameter for context 𝑐 and action 𝑎 . The policy 𝜋 is defined as: 
+
+𝜋 (𝑛 ′|𝑛 ) = (1 − 𝜀 mix )𝑝 ×(𝑛, 𝑎 ; 𝛽 ) + 𝜀 mix 
+
+|𝒞 (𝑛 )| (3) where 𝜀 mix > 0 reduces the risk of overconfidence. For optimization, setting 𝜀 mix = 0 ensures that the loss Eq. (1) is convex in 𝛽 for a given set of solution nodes — a property neural networks generally do not possess. 
+
+Time Sharing Between Programs [Levin, 1973]. Suppose we have 𝐾 programs 𝑝 1, . . . , 𝑝 𝐾 that all try to solve the same problem. They are given time-sharing weights 𝑤 1, . . . , 𝑤 𝐾 with ∑︀ 𝑘 ≤𝐾 𝑤 𝑘 = 1 . For a total of 𝑇 
+
+computation steps, we give ⌊𝑤 𝑘 𝑇 ⌋ steps to program 𝑘 , so ∑︀ 𝑘 ≤𝐾 ⌊𝑤 𝑘 𝑇 ⌋ ≤ 𝑇 . If program 𝑘 solves the problem after 𝜏 𝑘 steps, then after 𝑇 = ⌈𝜏 𝑘 /𝑤 𝑘 ⌉ steps the program 𝑝 𝑘 has run for ⌊𝑤 𝑘 𝑇 ⌋ ≥ 𝜏 𝑘 steps and has solved the problem. Since we only need one of the 𝐾 programs to solve the problem, under this time-sharing scheme, we need only 𝑇 = min 𝑘 ≤𝐾 ⌈𝜏 𝑘 /𝑤 𝑘 ⌉ total steps. 
+
+# 3 The √lts Tree Search Algorithm 
+
+The main issue with LTS is its inability to take advantage of search spaces that can be decomposed into a series of subtasks. Consider the following example: 
+
+Example 1 (𝑁 digicodes) . A door can be opened after solving a series of 𝑁 digicodes of 3 digits each (base 10). Each time a digicode is solved, a beep can be heard. 
+
+The straightforward strategy here is to try all combinations of a digicode and continue to the next digicode once a beep is heard, without ever coming back to the previous digicode. The door is opened after 𝑂 (𝑁 )
+
+search steps. But for LTS, the path probability 𝜋 (𝑛 *) of the solution node 𝑛 * must decrease exponentially with 𝑁 in general: assuming the policy is proper and must assign probabilities to actions before observing the resulting state, 2 an agnostic policy assigns uniform probability among the 10 digits. Hence, 𝜋 (𝑛 *) = 10 −3𝑁 and  
+
+> 𝑑 𝜋
+
+(𝑛 *) = 3 𝑁 · 10 3𝑁 , and since there are more than 10 3𝑁 nodes with cost at most 3𝑁 · 10 3𝑁 , LTS must visit at least 10 3𝑁 /2 nodes on average before opening the door. How can we make LTS make efficient use of the beeps, then? The idea behind √lts is to restart (or reroot )LTS after each beep, and balance the search time between all these LTS instances. Each LTS instance would then only need to deal with one digicode, effectively decomposing the problem into 𝑁 easy subtasks, each with individual ‘rerooted’ LTS cost of at most 3 · 10 3. While Example 1 is simple and clear, in general we need to handle uncertainty about whether to start a new LTS instance. For example, there could be false positive or false negative beeps (see Appendix A.5). To this end, a rerooter assigns for each node 𝑛 𝑡 visited at step 𝑡 a rerooting weight 𝑤 𝑡 ≥ 0 to the LTS instance rooted in 𝑛 𝑡 . Then √lts balances the search time between all the started LTS instances proportionally to their rerooting weights. Consider a node 𝑛 , and the LTS instance started in one of its ancestors, 𝑛 𝑘 . Considered individually, the maximum number of node visits this LTS instance takes to reach 𝑛 from 𝑛 𝑘 is 𝑑 𝜋 (𝑛 ), but rooted in 𝑛 𝑘 ≺ 𝑛 , which we write, using ≺ as a syntactic separator:  
+
+> 𝑑 𝜋
+
+(𝑛 𝑘 ≺ 𝑛 ) = 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )
+
+𝜋 (𝑛 |𝑛 𝑘 ) . (4) 
+
+> 2A similar argument holds for a next-state conditioned policy.
+
+3lts          
+
+> LTS( n1)
+> n1
+> n∗
+> dπ(n1≺n∗)single LTS instance effort ≤1 + dπ(n1≺n∗)
+
+√lts                           
+
+> LTS( n1)LTS( nj)LTS( nT2)LTS( nT3)
+> 1
+> w1
+> dπ(n1≺nT2)
+> 1
+> wT2
+> dπ(nT2≺nT3)
+> 1
+> wT3
+> dπ(nT3≺n∗)
+> n1
+> njnT2
+> nT3
+> n∗
+> virtual LTS instances (time share ∝wt)effort ≤1 + w<T max i1
+> wTi
+> dπ(nTi≺nTi+1 )
+
+Figure 1: Conceptual comparison of LTS (left) and √lts (right) searching for a solution 𝑛 * from the root 𝑛 1. Left: 
+
+LTS runs a single search tree LTS( 𝑛 1) rooted at 𝑛 1, visiting at most 1 + 𝑑 𝜋 (𝑛 1 ≺ 𝑛 *) = 1 + 𝑑 (𝑛 *)/𝜋 (𝑛 *) nodes, where 
+
+𝜋 (𝑛 *) multiplies conditional probabilities along the entire path. Right: √lts shares the search effort across virtual LTS instances LTS( 𝑛 𝑡 ) rooted at every visited node 𝑛 𝑡 , each receiving a time share proportional to its rerooting weight 𝑤 𝑡 .Assigning large weights to intermediate nodes along the path ( 𝑛 1=𝑛 𝑇 1 ≺ 𝑛 𝑇 2 ≺ 𝑛 𝑇 3 ≺ 𝑛 𝑇 4 =𝑛 *) chains shorter local searches of weighted cost 1 
+
+> 𝑤 𝑇 𝑖
+> 𝑑 𝜋
+
+(𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ): by Theorem 4, √lts pays only for the maximum of these weighted costs (times the cumulative weight 𝑤 <𝑇 ), rather than multiplying inverse probabilities across the full path. Search time is also shared with off-path LTS instances (brown triangles, e.g., LTS( 𝑛 𝑗 )), whose weights 𝑤 𝑗 accumulate linearly into 𝑤 <𝑇 .
+
+Now we translate the time sharing between programs idea (Section 2) into the tree-search world, by equating ‘solve the problem’ with ‘reaching the node 𝑛 ’ (for some chosen node 𝑛 ), ‘program 𝑘 ’ with ‘LTS instance 𝑘 
+
+rooted in an ancestor 𝑛 𝑘 of 𝑛 ’, 𝜏 𝑘 with the upper bound 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) on the LTS search time, and the ‘total time 
+
+𝑇 ’ becomes the cost function of 𝑛 , called 𝑐 √lts (𝑛 ). We can now define √lts .
+
+Definition 2 (√lts ). Given policy 𝜋 and rerooting weights 𝑤 1, 𝑤 2, . . . , √lts (𝜋, 𝑤 ) is a best-first search with cost function 
+
+𝑐 √lts (𝑛 ) = min  
+
+> 𝑛 𝑘 ≺𝑛
+
+1
+
+𝑤 𝑘 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) . (5) A schematic comparison between LTS and √lts is given in Fig. 1 and involves the concepts formalized below. Similarly to LTS, we prove a formal guarantee on the number of node visits that √lts makes before visiting a given node 𝑛 *, depending on the quality of the policy and of the rerooter. This guarantee competes with the best subtask decomposition chosen in hindsight, within a factor that depends on the quality of the rerooter. We first formalize this notion before giving the main theorem of this paper. 
+
+Definition 3 (Subtask decomposition) . A subtask decomposition of a node 𝑛 𝑇 is a subset 𝑆 of the ancestors of 𝑛 𝑇 (included) such that the root 𝑛 1 ∈ 𝑆 and 𝑛 𝑇 ∈ 𝑆 . We often write 𝑛 1 = 𝑛 𝑇 1 ≺ 𝑛 𝑇 2 ≺ · · · ≺ 𝑛 𝑇 𝑚 = 𝑛 𝑇 ,with 𝑚 = |𝑆 |.
+
+Also define the cumulative rerooting weight 𝑤 <𝑇 during the search up to step 𝑇 (excluded): 
+
+𝑤 <𝑇 =∑︁ 
+
+> 𝑡<𝑇
+
+𝑤 𝑡 
+
+Then, for 𝑡 < 𝑇 , the ratio 𝑤 𝑡  
+
+> 𝑤 <𝑇
+
+is the (normalized) time share of the (virtual) LTS instance rooted in 𝑛 𝑡 .
+
+Theorem 4 (√lts subtask bound) . The number 𝑇 of nodes visited by √lts (𝜋, 𝑤 ) upon visiting the node 𝑛 𝑇 
+
+is such that, for any subtask decomposition 𝑛 1 = 𝑛 𝑇 1 ≺ · · · ≺ 𝑛 𝑇 𝑚 = 𝑛 𝑇 ,
+
+𝑇 ≤ 1 + max 
+
+> 𝑖<𝑚
+
+𝑤 <𝑇 
+
+𝑤 𝑇 𝑖  
+
+> 𝑑 𝜋
+
+(𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ) .
+
+This result holds also for the decomposition with the smallest bound. The proof is in Appendix A. 
+
+Example 5 (Example 1, continued) . Define the rerooter such that 𝑤 1 = 1 (at the global root), and 𝑤 𝑡 = 1 if the node 𝑛 𝑡 corresponds to having solved one more digicode, and 𝑤 𝑡 = 0 otherwise. Suppose the solution node 
+
+4𝑛 * (door opens) is visited at step 𝑇 . Consider the subtask decomposition 𝑛 1 = 𝑛 𝑇 1 ≺ · · · ≺ 𝑛 𝑇 𝑁 +1 = 𝑛 * where 
+
+𝑤 𝑇 𝑖 = 1 . The virtual LTS instance rooted in 𝑛 𝑇 𝑖 needs at most 𝑑 𝜋 (𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ) = 3 · 10 3 node visits to reach 
+
+𝑛 𝑇 𝑖 +1 , i.e. , to solve the 𝑖 th digicode. Since 𝑤 <𝑇 = 𝑁 , Theorem 4 gives 𝑇 ≤ 1+ 𝑁 ×3·10 3 = 𝑂 (𝑁 ). By sacrificing a linear factor 𝑤 <𝑇 (the number of beeps), √lts reduces the exponential complexity of the global path ( 10 3𝑁 )to the linear complexity of the local subtasks ( 10 3 · 𝑁 ). Note that this speedup does not require a noise-free rerooter: Appendix A.5 shows that an exponential speedup still holds even when half of all codes per digicode trigger false-positive beeps ( Ω(2 𝑁 ) speedup), or when all but a single true beep out of 𝑁 are missed ( false negatives ). 
+
+In this paper, instead of manually designing the rerooter as above, we learn it from data. But the non-stationarity of the bootstrap process can introduce large variations in the learnt rerooting weights, and even when constrained to [0 , 1] , their sum 𝑤 <𝑇 might grow linearly with 𝑇 . In such cases, the guarantee of Theorem 4 can become uninformative ( e.g. , giving 𝑇 ≤ 𝑂 (𝑇 )), and √lts may behave poorly. To limit this effect and always have an informative guarantee, the rerooter can be made robust via a simple transformation. 
+
+3.1 Robustness 
+
+Assume 𝑤 1 = 1 and 𝑤 𝑡 ∈ [0 , 1] for all 𝑡 > 1. Then, if 𝑤 is otherwise unconstrained, Theorem 4 for √lts (𝜋, 𝑤 )
+
+features a possibly problematic factor 𝑤 <𝑇 . Indeed, in the worst case we may have 𝑤 <𝑇 = 𝑇 − 1, and the bound becomes vacuous since it reads 𝑇 ≤ 1 + ( 𝑇 − 1) max . . . 
+
+To avoid these vacuous bounds, we propose a transformation of the rerooting weights which we call robust-ness . If the model outputs the rerooting weights 𝑣 , then we define the robust rerooting weights 𝑤 used by √lts (𝜋, 𝑤 ) as: 
+
+𝑤 = rob( 𝑣 ) ⇐⇒ ∀𝑡 : 𝑤 𝑡 = 𝑣 𝑡 
+
+𝑣 ≤𝑡 
+
+. (6) This ensures the following robust guarantee. The proof is in Appendix A.4. 
+
+Corollary 6 (Robust Subtask Bound) . Taking 𝑤 = rob( 𝑣 ), for any node 𝑛 𝑇 visited at some step 𝑇 by √lts (𝜋, 𝑤 ), for any subtask decomposition 𝑛 1 = 𝑛 𝑇 1 ≺ · · · ≺ 𝑛 𝑇 𝑚 = 𝑛 𝑇 ,
+
+𝑇 ≤ 1 + (︂ 1 + ln 𝑣 <𝑇 
+
+𝑣 1)︂ max 
+
+> 𝑖<𝑚
+
+𝑣 ≤𝑇 𝑖 
+
+𝑣 𝑇 𝑖  
+
+> 𝑑 𝜋
+
+(𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ) ,
+
+and, if we ensure 𝑣 1 = Ω(1 /𝑇 ), and 𝑣 𝑡 ∈ [0 , 1] , ∀𝑡 ≥ 1, then 
+
+𝑇 = ˜𝑂 (︂ max 
+
+> 𝑖<𝑚
+
+𝑣 ≤𝑇 𝑖 
+
+𝑣 𝑇 𝑖  
+
+> 𝑑 𝜋
+
+(𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ))︂ .
+
+In particular, in the worst case √lts with robustness is always at most a log factor away from LTS: 
+
+𝑇 = ˜𝑂 (︀ 𝑑 𝜋 (𝑛 1 ≺ 𝑛 𝑇 ))︀ . (7) By comparison, Theorem 4 with √lts (𝜋, 𝑣 ) without robustness features a factor 𝑣 <𝑇 
+
+> 𝑣 𝑇 𝑖
+
+. The replacement of the factor 𝑣 <𝑇 with 𝑣 ≤𝑇 𝑖 is important: 𝑤 <𝑇 is the cumulative weight after all the subtasks, while 𝑣 ≤𝑇 𝑖 is the cumulative weight at the beginning of subtask 𝑖 and thus cannot grow during subtask 𝑖 . This is precisely what enables the worst-case safeguard Eq. (7), while still being able to take advantage of other subtask decompositions. 
+
+3.2 Expressivity of √lts 
+
+Since √lts improves exponentially over LTS for some problems ( e.g. , Example 1), does there exist yet another exponential improvement over √lts ? We answer negatively, by showing that √lts can express any best-first-search order, within a log factor. 
+
+Theorem 7 (BFS Emulation) . Let 𝒜 be an arbitrary Best-First Search algorithm with a maximum branching factor 𝑏 . For each node 𝑛 , let 𝑡 BFS (𝑛 ) denote the step at which 𝑛 is visited by 𝒜 . Then there exist a proper policy 𝜋 and rerooting weights 𝑤 such that, for all 𝑇 ∈ N1, the number of nodes 𝑇 visited by √lts (𝜋, 𝑤 ) upon visiting the node 𝑛 𝑇 satisfies: 
+
+𝑇 ≤ 1 + (1 + ln( 𝑏𝑇 )) 𝑡 BFS (𝑛 𝑇 ) = ˜𝑂 (𝑡 BFS (𝑛 𝑇 )) .
+
+The proof is in Appendix A.6. This is an expressiveness/existential result, and it does not say how to learn the rerooter and the policy to obtain the optimal BFS ordering from data. 54 Learning the Rerooter and the Policy 
+
+The benefits of √lts compared to LTS highly depend on the quality of the rerooter. We propose to learn the rerooter from data, without manual design. To this end, we parameterize the rerooter using the same context model as for the policy, but with only one output in [0 , 1] . At a node 𝑛 𝑡 , the rerooter and the policy use the same contexts 𝒬 (𝑛 𝑡 ) to make their predictions 𝜋 (·| 𝑛 𝑡 ) and 𝑤 𝑡 , but using different parameters 𝛽 𝜋 and 𝛽 𝑤 . Each context 𝑐 is associated with a single scalar parameter 𝛽 𝑤 𝑐 ∈ [−𝛽 max , 𝛽 max ] (with 𝛽 max = ln 10 4) initialized to 0. For 𝑡 > 1, the rerooting weight 𝑣 𝑡 ∈ [0 , 1] for node 𝑛 𝑡 is a sigmoid: 
+
+𝑣 𝑡 = 𝑢 𝑡 
+
+1 + 𝑢 𝑡 
+
+, 𝑢 𝑡 = exp 
+
+⎛⎝∑︁ 
+
+> 𝑐 ∈𝒬 (𝑛 𝑡 )
+
+𝛽 𝑤 𝑐 − ln 𝐵 − 𝛽 𝑤  
+
+> depth
+
+ln 𝑑 (𝑛 𝑡 )
+
+⎞⎠ , 𝑤 = rob( 𝑣 ) , (8) with 𝑣 1 = 𝑢 1 = 1 , and where 𝛽 𝑤  
+
+> depth
+
+∈ [−𝛽 max , 𝛽 max ] is also a scalar parameter initialized to 2 (see ablation in Appendix H), and 𝐵 is the given training budget (20k in almost all experiments) and serves as an initial bias. This bias ensures that at initialization, 𝑣 <𝐵 =∑︀ 𝑡<𝐵 𝑣 𝑡 ≤ 𝑣 1 + 𝐵 ×1/𝐵 = 2 .We use √lts (𝜋, 𝑤 ) during search, but we base the optimization on √lts (𝜋, 𝑣 ), which forces the learner to be robust (as if robustness was not applied during search), and enables deriving a convex loss function. Intuitively (but not entirely accurately), the rerooter should assign higher weights to nodes that are on the solution path. Thus, learning the rerooter can be thought of as follows: Given a search tree and a solution path, parameters are updated such that every rerooting weight on the solution path is pushed up toward 1, while every rerooting weight elsewhere in the search tree is pushed down toward 0 (see also the notion of local penetrance search [Rendell, 1983]). More precisely, we derive the loss function for both the rerooter and the policy from the guarantee of Theorem 4 for √lts (𝜋, 𝑣 ). We choose the ‘all-ancestors’ subtask decomposition, that is, every ancestor of the solution node 𝑛 𝑇 belongs to the chosen subtask decomposition. While choosing the ‘all-ancestors’ decomposition is somewhat crude, it aligns well with the intuitive idea of pushing up every rerooting weight on the solution path, and pushing down elsewhere. Moreover, it allows for deriving a convex loss function from the theoretical guarantee of Theorem 4: 
+
+𝑇 − 1 ≤ max  
+
+> 0≤𝑖<𝑑 (𝑛 𝑇 )
+
+𝑣 <𝑇 
+
+𝑣 𝑇 𝑖 
+
+1
+
+𝜋 (𝑛 𝑇 𝑖 +1 |𝑛 𝑇 𝑖 ) = max 
+
+> 𝑛 1⪯𝑛 𝑡 ≺𝑛 𝑇
+
+𝑣 <𝑇 
+
+𝑣 𝑡 
+
+1
+
+𝜋 ′
+
+> 𝑡
+
+where 𝑛 𝑇 𝑖 is the parent of 𝑛 𝑇 𝑖 +1 , and 𝜋 ′ 
+
+> 𝑡
+
+= 𝜋 (𝑛 𝑡 ′ |𝑛 𝑡 ) is the action probability from 𝑛 𝑡 to its child 𝑛 𝑡 ′ on the solution path toward 𝑛 𝑇 . Let LSE be the standard log-sum-exp operator, i.e. , LSE 𝑥 ∈𝒳 (𝑥 ) = ln ∑︀ 𝑥 ∈𝒳 exp( 𝑥 ),and also define LSE 𝛼 (·) = LSE( 𝛼 · )/𝛼 . Then, 
+
+ln( 𝑇 − 1) ≤ ln 𝑣 <𝑇 + max 
+
+> 𝑛 𝑡 ≺𝑛 𝑇
+
+− ln( 𝑣 𝑡 𝜋 ′
+
+> 𝑡
+
+)
+
+≤ ln 𝑣 <𝑇 + LSE 𝛼 𝑛 𝑡 ≺𝑛 𝑇 
+
+(− ln( 𝑣 𝑡 𝜋 ′
+
+> 𝑡
+
+)) = LSE  
+
+> 𝑡<𝑇
+
+(ln 𝑣 𝑡 ) + LSE 𝛼 𝑛 𝑡 ≺𝑛 𝑇 
+
+(− ln( 𝑣 𝑡 𝜋 ′
+
+> 𝑡
+
+)) 
+
+where we take 𝛼 = 1 / ln 𝐴 (𝐴 being the number of actions) so that the term 𝛼 ln 𝜋 ′ 
+
+> 𝑡
+
+= ln 𝐴 𝜋 ′ 
+
+> 𝑡
+
+scales independently of the branching factor. 3
+
+We can now define our loss function ℓ(𝑛 𝑇 ) for a given solution node 𝑛 𝑇 and underlying parameters 𝛽 , using a final approximation ln 𝑣 𝑡 ≤ ln 𝑢 𝑡 on the first LSE to ensure convexity: 
+
+ln ℓ(𝑛 𝑇 ) = LSE  
+
+> 𝑡<𝑇
+
+(ln 𝑢 𝑡 )
+
+⏟ ⏞
+
+> do not reroot (whole tree)
+
++ LSE 𝛼 𝑛 𝑡 ≺𝑛 𝑇 
+
+( − ln 𝑣 𝑡 
+
+⏟ ⏞
+
+> do reroot (sol. path)
+
+− ln 𝜋 ′
+
+> 𝑡
+
+) . (9) To help intuition, this formulation has a simple gradient interpretation, since the gradient of an LSE is a softmax-weighted sum of the gradients of its elements: 
+
+∇ LSE 𝛼 𝑖 
+
+(𝑥 𝑖 ) =∑︁ 
+
+> 𝑖
+
+𝑒 𝛼𝑥 𝑖 ∑︀  
+
+> 𝑗
+
+𝑒 𝛼𝑥 𝑗 ∇𝑥 𝑖 . (10)   
+
+> 3More precisely, the softmax weights in Eq. (10) are invariant to the branching factor.
+
+6Let 𝐸 (𝑛 𝑡 ) be the number of expansions performed by Algorithm 1 upon returning the solution node 𝑛 𝑡 .4
+
+Our loss function accumulates the search effort over a set 𝑆 of solution nodes (and corresponding search trees): 
+
+˜𝐿 (𝑆 ) = ∑︁ 
+
+> 𝑛 ∈𝑆
+
+ℓ(𝑛 ) (𝑎 )
+
+≡∑︁ 
+
+> 𝑛 ∈𝑆
+
+sg [ℓ(𝑛 )] ln ℓ(𝑛 ) (𝑏 )
+
+≈∑︁ 
+
+> 𝑛 ∈𝑆
+
+𝐸 (𝑛 ) ln ℓ(𝑛 ) ,
+
+where sg is the stop-gradient operator and ≡ means equality of the gradients, and where (𝑎 ) follows from 
+
+∇ℓ(𝑛 ) = ℓ(𝑛 )∇ ln ℓ(𝑛 ) and (𝑏 ) we approximate the loss ℓ(𝑛 ) (which is a valid upper bound on the number of search steps) with the actual number of expansions 𝐸 (𝑛 ) performed during the search. Finally, for learning stability we normalize by the average number of expansions within the set 𝑆 (=mini-batch): 
+
+𝐿 (𝑆 ) =∑︁ 
+
+> 𝑛 ∈𝑆
+
+𝐸 (𝑛 )¯𝐸 ln ℓ(𝑛 ) , ¯𝐸 = 1
+
+|𝑆 |∑︁ 𝑛 ′∈𝑆 
+
+𝐸 (𝑛 ′) . (11) 
+
+Remark 8 (Convexity) . With context models, the LTS+CM loss function 𝑑 𝜋 was shown to be convex for a given solution node [Orseau et al., 2023]. Our loss function Eq. (11) (and thus also Eq. (9) ) is also jointly convex in its parameters 𝛽 𝜋 and 𝛽 𝑤 for context models, for a given set of solution trajectories and a given search tree—the latter are required for the “do not reroot” losses: LSE preserves convexity, ln 𝑢 𝑡 is linear in the parameters, and both − ln 𝑣 𝑡 and − ln 𝜋 ′ 
+
+> 𝑡
+
+are convex in 𝛽 .
+
+Algorithm 1: Best-first search and √lts with visit slack. Ad-ditional bookkeeping and pruning may be implemented. See Appendix B for a more efficient implementation of rootLTS .1def BFS(cost_fn, is_soln, 𝑛 1, budget, 𝜎 =1): 
+
+2𝑡 = 0 ; solutions = ∅; Q = {𝑛 1}
+
+3while Q is not empty and ++ 𝑡 ≤ budget: 
+
+4𝑛 𝑡 = argmin 𝑛 ∈Q cost_fn( 𝑛 ) # min cost node 
+
+5Q = Q ∖ {𝑛 𝑡 } # remove from queue 
+
+6if is_soln( 𝑛 𝑡 ): 
+
+7# first solution found, modify budget 
+
+8if solutions is empty: budget = 𝜎 × 𝑡 
+
+9solutions = solutions ∪ { 𝑛 𝑡 }
+
+10 continue 
+
+11 Q = Q ∪ 𝒞 (𝑛 𝑡 ) # node expansion 
+
+12 # Return shallowest found solution, if any 
+
+13 return argmin 𝑛 ∈solutions 𝑑 (𝑛 ) or None 
+
+14 15 def rootLTS( 𝜋 , 𝑤 , is_soln, 𝑛 1, budget, 𝜎 ): 
+
+16 # √lts cost function: 
+
+17 def 𝑐 √lts (𝑛 ):
+
+18 return min  
+
+> 𝑛 𝑘 ≺𝑛
+
+𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )
+
+𝑤 𝑘 
+
+𝜋 (𝑛 𝑘 )
+
+𝜋 (𝑛 )
+
+19 return BFS( 𝑐 √lts , is_soln, 𝑛 1, budget, 𝜎 )
+
+Best-First Search with Visit Slack. √lts ’ abil-ity to search deep quickly induces a tendency to lengthen the found solutions unnecessarily, which can hinder learning. To mitigate this issue, after a first so-lution has been found at step 𝑡 1 within budget 𝐵 , in-stead of returning immediately, we continue the search until 𝜎 ×𝑡 1 nodes have been visited, 5 and we then return the shortest found solution. We call 𝜎 ≥ 1
+
+the visit slack factor . For the experiments, we set 
+
+𝜎 = 2 during training (and 𝜎 = 1 at test time), which provides a good balance between additional computa-tion time (at most a factor of 2 on solved problems, and a factor of 1 on unsolved ones) and improvement of learning stability and generalization. See Algo-rithm 1, and Appendices G and I for experimental ablations. 
+
+# 5 Experiments 
+
+The domains and datasets are detailed in Appendix E. Test sets contain at least 1000 problems of either truly random instances (Sliding Tile Puzzle, Lights Out), or are generated from 900–1 000 scrambles (Rubik’s Cube/Revenge), or taken from previous works (Sokoban, Witness) [Guez et al., 2018, Orseau and Lelis, 2021]. For Sokoban, Witness, Sliding Tile Puzzle (STP) 5×5 (orig) and Rubik’s Cube, we use the context models of LTS+CM. The first three are 2D grid domains, and their context models are based on the generic ‘relative tiling’ operator [Orseau et al., 2023]. We reuse this operator for Lights Out. For Rubik’s Revenge, we reuse the context model of Rubik’s Cube, where the active contexts are the set of all pairs of cubies (the moving pieces). The original context model of LTS+CM for STP scales poorly to 7×7, so we improve it to scale better. See Appendix F for more details. We set the slack to 𝜎 = 2 for all experiments. To isolate the contribution of the rerooter, we compare against LTS+CM, which we adapt to our mini-batch online learning setup with AdamW [Loshchilov and Hutter, 2019] with cross-entropy loss over solution trajectories, and call it LTS+CM ol (also with slack 𝜎 = 2 for fairness). LTS+CM ol generally learns faster than LTS+CM, and both are equivalent at test time for the same learnt model parameters. Each experiment is repeated 5 times by shuffling the training set, otherwise the algorithms are deterministic.            
+
+> 4In our framework, visited = expanded + pruned. The number of visits is the number of calls to the transition function (+1).
+> 5With a visit slack factor 𝜎 > 1, the number of node visits may occasionally exceed the initial budget 𝐵 for individual problems. However, in our experiments with 𝜎 = 2 the total node visits per batch of 𝑁 problems rarely exceeds 𝐵 ×𝑁 node visits (and always within a factor of 1.1), and is typically much smaller.
+
+7Every experiment is run on a single EPYC 7B13 (64 cores, 240GB RAM) server without GPU; each test problem is solved on a single CPU core. We use a constant search budget of 20k node visits for training on all domains (except Grid TSP: 500k), and 300k for testing (except Sokoban and STP 7×7: 3M). Per-domain dataset sizes, scramble ranges, search budgets, and numbers of bootstrap iterations (always identical for LTS+CM ol 
+
+and √lts ) are listed in Table 5 (p. 32). See Appendix L for additional experimental details. We organize our experiments into four groups of benchmarks: • Standard generalization benchmarks and comparison with published results in Section 5.1; • Length generalization results, including our most challenging domain, Rubik’s Revenge (Rubik’s Cube 
+
+4×4×4) in Section 5.2; • Data efficiency results on small datasets of only 3 000 instances in Section 5.3; • A partial observability problem in Section 5.4. 
+
+5.1 Standard Benchmarks and Prior Art 
+
+Our main metrics are the percentage of problems solved (%solved) and expansions, but we also report test solution length, average test time per problem, and wall-clock training time. Note that comparison with prior work is not entirely straightforward, due to differences in objectives, training procedures, software and hardware (some use clusters or multiple GPUs). Hence, timings especially must be read with a pinch of salt. 
+
+√lts vs. LTS+CM ol (Effect of the Rerooter). The cleanest comparison in Table 1 is against LTS+CM ol ,which uses the exact same context models, online AdamW loop, and budgets. Across the benchmark suite, two regimes emerge (see training curves in Appendix K): • Scaling to harder combinatorial domains: On STP 6×6, LTS+CM ol still performs decently but struggles to reach 100% training solve rate within 3 bootstrap iterations (see Appendix K p. 36), while √lts solves all training problems within the first bootstrap iteration. The divide grows further when scaling to STP 
+
+7×7, and Rubik’s Cube, where LTS+CM ol bootstraps even slower; on Rubik’s Cube, LTS+CM ol takes over 15 bootstrap iterations (not shown on the figures), while √lts bootstraps to perfect solve rate within half a bootstrap iteration. This clearly demonstrates the efficiency of the learnt rerooter, compared to learning the policy alone. • Expansion speedups where both bootstrap: Even when the policy alone is sufficient to bootstrap to perfect test solve rate, the rerooter can still help significantly on expansions (while sometimes even reducing the solution length): compared to LTS+CM ol , √lts cuts test expansions by a factor of 4 on Boxoban, a factor of 10 on Boxoban Hard, a factor of 2 on The Witness, and a factor of 3 on STP 5×5.Direct comparisons (in particular of timings) in Table 1 must be read cautiously due to differences in hardware, implementations, and reporting protocols (prior works often report a selected seed, whereas we report 5-seed averages). Nevertheless, the test times of LTS+CM, LTS+CM ol and √lts are on a single CPU core (at ∼2.5GHz) with no GPU, and training was done on a single 64-CPU server, while some previous work [Tuero et al., 2025, Hadar et al., 2026] used GPUs to train the neural network. Orseau and Lelis [2021] used a CPU cluster to train the neural networks. 
+
+Policy- and Subgoal-Guided Bootstrap Search. LTS+CM [Orseau et al., 2023] uses the same context models as LTS+CM ol and √lts , but with full-batch optimization. PHS* [Orseau and Lelis, 2021] combines a neural policy with a learnt cost-to-go heuristic. LevinTS (𝜋 sg ) and PHS* (𝜋 sg ) [Tuero et al., 2025] augment neural LTS and PHS* with subgoals discovered by clustering search nodes, which helps exploration at a substantial computational overhead. 6 ExPoSe [Mittal et al., 2023] pre-trains a neural policy and value network on A* solutions over all 1.35M Boxoban levels and adapts its parameters online during search. Across every shared domain, compared to the best previous bootstrap method, √lts , while training orders of magnitude faster, requires the fewest test-time expansions: almost 3 times fewer expansions on Boxoban (vs PHS* (𝜋 sg )), 6 times fewer expansions on Boxoban Hard (vs LTS+CM), and 4 times fewer expansions on STP 5×5 (vs WA*). On Rubik’s Cube, √lts trains on 100k random problems (generated with a random walk of length at most 40) in 8 minutes and expands on the fully random test set about 3 times fewer nodes than LTS+CM, which required 
+
+50 × more problems fed as a growing curriculum over more than 2 days. 
+
+> 6Boxoban results are from GitHub: https://github.com/tuero/sgps-sokoban.
+
+8Algorithm %solved Expansions Length Test (ms) Train Boxoban (50k) PHS* 100.0 1 522.1 37.6 11 300 days 
+
+WA*,w=1.5 100.0 3 729.1 34.5 25 500 days 
+
+LevinTS (𝜋 sg ) 100.0 2 204.2 35.9 2 540 13h40m PHS *(𝜋 sg ) 100.0 1 448.1 34.9 1 880 8h00m LTS+CM 100.0 2 132.3 41.7 124 1h05m LTS+CM ol 100.0 ±0.0 2 200.0 ±150 44.4 ±0.3 39 ±3 5m √lts (ours) 100.0 ±0.0 522.0 ±66 39.9 ±0.1 7 ±1 6m 
+
+Boxoban Hard (450k) ExPoSe 97.3 n/a n/a n/a n/a 
+
+LevinTS (𝜋 sg ) 99.7 36 885.6 67.2 23 160 5d00h00m PHS *(𝜋 sg ) 99.3 41 065.9 67.5 56 020 4d13h00m LTS+CM 100.0 12 166.0 72.5 761 11h00m LTS+CM ol 99.93 ±0.05 20 560.0 ±870 74.6 ±0.2 439 ±19 34m √lts (ours) 100.0 ±0.0 1 951.0 ±65 71.7 ±0.2 26 ±1 38m 
+
+The Witness (50k) PHS* 100.0 408.1 15.5 3 000 days 
+
+WA*,w=1.5 99.9 18 345.2 14.6 71 500 days 
+
+LTS+CM 100.0 102.8 15.5 9 30m LTS+CM ol 100.0 ±0.0 152.0 ±19 15.4 ±0.0 4 ±0 7m √lts (ours) 100.0 ±0.0 67.8 ±1.7 15.0 ±0.0 2 ±0 8m 
+
+STP 5×5 (50k) PHS* 100.0 2 867.2 224.0 2 800 days 
+
+WA*,w=1.5 100.0 1 989.8 129.9 1 600 days 
+
+LTS+CM (orig) 100.0 5 667.4 211.2 236 1h30m LTS+CM ol (orig) 100.0 ±0.0 2 262.0 ±49 177.0 ±3.0 25 ±1 8m √lts (orig, ours) 100.0 ±0.0 1 290.0 ±130 205.7 ±5.9 12 ±1 7m LTS+CM ol 100.0 ±0.0 1 585.0 ±93 214.0 ±23 9 ±1 3m √lts (ours) 100.0 ±0.0 458.0 ±16 191.7 ±2.2 2 ±0 2m 
+
+STP 6×6 (100k) LHBL(50,B=1) 100.0 ±0.0 †601.0 n/a 380 ±0 6d00h00m LTS+CM ol 88.9 ±7.5 – – – 16m √lts (ours) 100.0 ±0.0 †1 540.0 ±180 445.0 ±22 11 ±2 7m 
+
+STP 7×7 (400k) LTS+CM ol 9.7 ±6.2 – – – 1h13m √lts (ours) 100.0 ±0.0 8 200.0 ±7 700 772.0 ±36 90 ±100 53m 
+
+Rubik’s Cube (100k) GBFS(A+M) 100.0 171 300.0 378.0 155 700 9m LHBL(50,B=100) 100.0 ±0.0 †800 000.0 n/a 3 780 ±210 10d00h00m LHBL S(50,B=1) 100.0 ±0.0 †2 819.0 n/a 620 ±100 10d00h00m LTS+CM 100.0 498.0 81.7 16 2d04h00m LTS+CM ol 6.12 ±0.62 – – – 37m √lts (ours) 100.0 ±0.0 †168.0 ±26 71.9 ±6.7 3 ±1 8m 
+
+Lights Out 7×7 (100k) LHBL(50,B=100) 91.7 ±11.1 †3 900 000 .0 n/a 12 530 ±7200 3d00h00m LTS+CM ol 100.0 ±0.0 †219.0 ±12 110.1 ±5.6 4 ±0 13m √lts (ours) 100.0 ±0.0 †161.0 ±17 66.0 ±4.2 3 ±0 15m 
+
+Table 1: Comparison between √lts and other bootstrap algorithms of the literature on a few domains. See Appendix L for more results. We report the average and standard deviation over 5 random seeds for LTS+CM ol and √lts . Note that most prior works report only a selected seed among several. Numbers are reported from the cited papers below. Timings are not directly comparable due to differences in hardware and software. PHS*, WA*: [Orseau and Lelis, 2021]; LevinTS (𝜋 sg ), PHS *(𝜋 sg ): [Tuero et al., 2025]; LTS+CM: [Orseau et al., 2023]; ExPoSe: [Mittal et al., 2023]. GBFS(A+M): [Allen et al., 2021] (expansions do not account for the length of the macro actions), Train and Test (ms) reproduced on our machine. “n/a” means “not available” (not reported in the corresponding paper), while “–” means the number is uninformative (solve rate is less than 90%). Entries prefixed with † report node generations (= node visits for √lts and LTS+CM ol ) for direct comparison with LHBL [Hadar et al., 2026], which evaluates on 200 test instances on GPU and does not report solution lengths. 
+
+9Heuristic-Guided Search. In the strict bootstrap setting, neural WA* [Orseau and Lelis, 2021] learns a distance-to-go heuristic ( 𝑤 =1 .5). It finds shorter solutions on Boxoban and STP 5×5, but expands 4–8× more nodes than √lts , and struggles on The Witness (18 000 vs. 70 expansions), possibly because in this domain it is easier for a policy to choose a local action than it is to estimate an accurate distance to the goal. 
+
+Limited-Horizon Bellman-based Learning (LHBL). We also include LHBL [Hadar et al., 2026] (AAAI 2026) as a recent RL-with-heuristic-search baseline on STP 6×6, Rubik’s Cube, and Lights Out 7×7. LHBL extends DeepCubeA [Agostinelli et al., 2019] by replacing single-step Bellman updates on backward-scrambled states with multi-step Bellman backups over a forward limited-horizon search tree of 50 expansions (and a single-step-backup variant LHBL S). Because training states are produced by forward search from each sampled root rather than directly from the reverse generator, LHBL requires 50 × fewer backward-generated states than DeepCubeA and supersedes it in the satisficing regime. In principle, LHBL could be used in our forward-only setting from a dataset of unsolved problems. However, the authors stress that the backward generator allows for tuning the training distance to the goal adequately, and thus LHBL still makes stronger assumptions than our bootstrap setting. Moreover, LHBL still requires billions of training states over 3–12 days on an RTX 4090 GPU. In Table 1, LHBL reports node generations (marked †; solution lengths are not reported) over 200 DeepCubeA test instances—our test instances are of equivalent difficulty on Lights Out 7×7 and Rubik’s Cube. 7 We report the best performing LHBL configuration, where B is the expansion batch size. On Rubik’s Cube, the single-step Bellman update LHBL S clearly outperforms the multistep LHBL. For apples-to-apples comparison, we likewise report total node visits ( †) for √lts (and LTS+CM ol on Lights Out 7×7). Despite training in at most 15 minutes on CPU without a backward generator, √lts solves 100% of all 1 000 test instances, outperforming LHBL on Rubik’s Cube ( 16 × fewer generated nodes and 200 × faster than LHBL S, despite using only a single CPU at test time) and Lights Out 7×7 (100% vs. 91 .7% solved, over 10 000 × fewer generated nodes), while on STP 6×6 LHBL achieves fewer generated nodes (600 vs. 1 500) at ∼35 × higher wall-clock solve time and more than 1 000 × longer training time. 
+
+Macro-Action Discovery. GBFS(A+M) [Allen et al., 2021] discovers low-side-effect macro-actions within a small 1M-step search budget and plans with Greedy Best-First Search. While it trains quickly on Rubik’s Cube (9m) without supervision, it produces more than 5 times longer solutions ( ∼380 vs. ∼70) and 1 000 ×
+
+more expansions than √lts (171 300, not counting primitive steps inside macro-actions, vs. ∼170). 
+
+Remark 9 (Shorter solutions at test time) . Although this paper targets fast bootstrapping and low search effort rather than minimal solution length, solutions can be shortened at test time for a fixed trained model by increasing either 𝛽 𝑤  
+
+> depth
+
+(penalizing deep rerooting) or the test slack 𝜎 test (monotonically shortening solutions at the cost of a linear factor 𝜎 test in expansions; see Appendix I). For example, on Rubik’s Cube, increasing 𝛽 𝑤 
+
+> depth
+
+and the slack 𝜎 test reduces average test length from ∼70 to ∼48 quarter-turn moves (QTM). 
+
+5.2 Length Generalization and Rubik’s Revenge 
+
+In many planning and reasoning domains, training data consists mostly of short or easy instances—and even on uniform datasets, early bootstrap iterations only solve the shallowest problems—whereas test instances require substantially longer solutions. A search-and-learning algorithm that can compose short learnt skills into long trajectories should therefore generalize far beyond the horizon seen during training. To test this length-generalization ability under a strong train–test distribution shift, we train on shallow random walks and evaluate on fully scrambled test sets (Table 2): STP 5×5–L40 uses 50k training problems from walks of length at most 40 (vs. 1000 in Table 1), Rubik’s Cube–L10 uses 100k problems from walks of length 5 to 10 (vs. 5 to 40), and Rubik’s Revenge–L25 uses 1M problems from walks of length 5–25. Random walks are unsanitized, so consecutive moves may cancel. Generalizing to fully mixed states from such shallow training data is highly non-trivial, and indeed, with only a policy, LTS+CM ol solves less than 13% of the test set on any of the three domains. For Rubik’s Cube, the mixing time exceeds 26 half-turns [Qu et al., 2024] (and thus likely > 30 quarter-turns), yet training on problems generated by random walks of length at most 10 suffices for √lts to solve 100% of random test cubes in just 2 minutes of bootstrapping. Similarly, on STP 5×5, even the short solutions found by WA* (Table 1) average over 120 steps, yet √lts solves 100% of random test puzzles from training walks at most 40 steps long, while LTS+CM ol solves less than 13% of the test set.   
+
+> 7DeepCubeA’s STP 6×6test set, generated by random walks (mean Manhattan distance 92.5), is easier than ours, which samples uniformly random solvable permutations (mean Manhattan distance 134.9).
+
+10 Algorithm %solved Expansions Length Test (ms) Train STP 5×5 — L40 (50k, ≤40 scrambles) LTS+CM ol 12.7 ±3.2 – – – 1m √lts (ours) 100.0 ±0.0 4 730.0 ±430 272.4 ±6.0 38 ±4 1m 
+
+Rubik’s Cube — L10 (100k, ≤10 scrambles) LTS+CM ol 3.14 ±0.67 – – – 2m √lts (ours) 100.0 ±0.0 10 800.0 ±1 000 42.5 ±1.7 274 ±33 2m 
+
+Rubik’s Revenge — L25 (1M, ≤25 scrambles) LTS+CM ol 0.0 ±0.0 – – – 1d05h01m √lts (ours) 100.0 ±0.0 1 540.0 ±600 210.0 ±15 220 ±110 20h14m    
+
+> Table 2: Length generalization test results. ‘L 𝑁 ’ means the training problems are generated with a random walk of at most 𝑁 steps (scrambles).
+
+L 2U' L' UL 2U L' UL 2U' L' U UL 2U L' 2B UL 2U' L' U' L 2U F' L' 2B' L F L'            
+
+> Figure 2: A ‘parity’ problem and a solu-tion found by √lts (SiGN notation). Two pairs of edge cubies are swapped. Solv-ing the cube requires a long sequence of actions that makes the cube look more scrambled than in its current position. Note the 5×-repeated pattern L 2U(’) L’ .
+
+Rubik’s Revenge. To our knowledge, √lts is the first algorithm to successfully bootstrap on Rubik’s Revenge (the 4×4×4 Rubik’s Cube). Compared to the 3×3×3 Rubik’s Cube, Rubik’s Revenge is vastly harder to bootstrap on: the state space is more than quadrati-cally larger ( 7.4 · 10 45 vs. 4.3 · 10 19 ), the branching factor doubles (24 vs. 12), and the number of moving pieces (‘cubies’) nearly triples (56 vs. 20). Moreover, unlike Rubik’s Cube, some cubies are visually am-biguous and certain configurations exhibit parity errors requiring long, specific sequences of more than 20 moves to resolve — see Fig. 2, in SiGN notation. 8 On the training set, LTS+CM ol plateaus at 50% solve rate after 3 bootstrap iterations (and barely reaches 53% even after 8 bootstrap iterations), and solves 0% of test cubes, while √lts already solves all problems of the test set in ∼1 500 expansions on average. Some strategies discovered by √lts are shown in Appendix J. A naive cubie-by-cubie strategy places and orients each of the 56 cubies in turn, typically requiring 6–10 quarter-turn moves per cubie (336–560 moves total). The solutions discovered by √lts (length 210) fall well below this range while remaining well above the information-theoretic lower bound ( log 24 (7 .4 · 10 45 ) ≈ 33 moves), indicating that √lts learns a genuine multi-piece subtask decomposition—as confirmed by Fig. 8 in Appendix J, which shows a steady decrease in the number of misplaced cubies along test solutions. Overall, this strong length generalization arises from the combination of two ingredients: a simple, compo-sitional context model (local tilings or pairwise cubie relations) whose features remain meaningful far from the goal, and the rerooter’s subtask decomposition, which chains short learnt transitions into long test solutions without incurring the exponential depth penalty of a flat policy. 
+
+5.3 Data Efficiency: Sokoban, STP 5×5, and Rubik’s Cube 
+
+To assess the data efficiency of the algorithms, we trained both LTS+CM ol and √lts on severely reduced training sets of only 3 000 problems selected randomly from the larger training sets on Sokoban, STP 5×5 and Rubik’s Cube. The results are reported in Table 3. On Sokoban, after being trained for less than one minute, √lts is almost 5 times more efficient on the test set than LTS+CM ol , and as efficient as LTS+CM trained on the whole 50k dataset. On STP 5×5, LTS+CM ol fails to solve even 1% of the test set, while after one minute of bootstrapping √lts solves the whole test set just as fast as LTS+CM ol trained on the whole training set (see Table 1). On Rubik’s Cube, LTS+CM ol fails to solve any test problem, while √lts solves 100% already after just 1 minute of bootstrapping. 
+
+5.4 Partial Observability: Soft Pruning by Rerooter Dampening 
+
+In all domains considered above, the full state is observable, allowing standard transposition-table pruning whenever a state has already been visited (reducing tree search to graph search). In partially observable 
+
+> 8https://www.speedsolving.com/wiki/index.php?title=SiGN_notation
+
+11 Algorithm %solved Expansions Length Test (ms) Train Boxoban (3k) LTS+CM ol 99.98 ±0.04 8 620.0 ±780 42.2 ±0.2 165 ±18 32s √lts 100.0 ±0.0 1 900.0 ±140 39.0 ±0.2 25 ±2 46s 
+
+STP 5×5 (3k) LTS+CM ol 0.60 ±0.48 – – – 59s √lts 100.0 ±0.0 1 349.0 ±81 256.4 ±5.9 8 ±1 45s 
+
+Rubik’s Cube (3k) LTS+CM ol 0.0 ±0.0 – – – 2m √lts 100.0 ±0.0 780.0 ±300 105.6 ±7.8 16 ±8 1m 
+
+Table 3: Data efficiency test results. 
+
+domains, however, full-state pruning is impossible, and hard pruning based only on partial observations risks incompleteness by discarding branches that differ in unobserved parts of the state. Here we show that √lts naturally supports a form of soft pruning : dampening rerooting weights on duplicate partial states limits redundant exploration while preserving search completeness. Let 𝒮 be the full state space, 
+
+ˆ𝒮 the partial observation space, and ˆ𝑠 𝑡 ∈ ˆ𝒮 the partial state observed at node 𝑛 𝑡 . We define the multiplicity 
+
+𝑞 𝑡 (ˆ 𝑠 ) as the number of times partial state ˆ𝑠 has been visited up to search step 𝑡 :
+
+𝑞 𝑡 (ˆ 𝑠 ) = |{ 𝑗 ≤ 𝑡 : ˆ 𝑠 𝑗 = ˆ 𝑠 }| .
+
+Soft Pruning by Dampening Rerooting Weights. Recall that 𝑣 𝑡 ∈ [0 , 1] . We define the dampened pre-robust weight 𝑣 ′ 
+
+> 𝑡
+
+= 𝑣 𝑡 /𝑞 𝑡 (ˆ 𝑠 𝑡 ) and apply robustness on top, 𝑤 = rob( 𝑣 ′): the first visit to ˆ𝑠 keeps its full weight 
+
+𝑣 𝑡 1 , the second receives 𝑣 𝑡 2 /2, and so on. Let ˆ𝒮 𝑇 be the set of distinct partial states visited up to step 𝑇 . Then the cumulative weight 𝑣 ′≤𝑇 satisfies 
+
+𝑣 ′≤𝑇 =∑︁ 
+
+> 𝑡 ≤𝑇
+
+𝑣 𝑡 
+
+𝑞 𝑡 (ˆ 𝑠 𝑡 ) =∑︁  
+
+> ^𝑠 ∈^𝒮 𝑇
+
+∑︁ 𝑗 ≤𝑇,  
+
+> ^𝑠 𝑗 =^ 𝑠
+
+𝑣 𝑗 
+
+𝑞 𝑗 (ˆ 𝑠 ) ≤∑︁   
+
+> ^𝑠 ∈^𝒮 𝑇
+> 𝑞 𝑇 (^ 𝑠 )
+
+∑︁ 
+
+> 𝑗 =1
+
+1
+
+𝑗 
+
+≤∑︁  
+
+> ^𝑠 ∈^𝒮 𝑇
+
+(1 + ln 𝑞 𝑇 (ˆ 𝑠 )) ≤ | ˆ𝒮 𝑇 |(︃ 1 + ln 𝑇 
+
+| ˆ𝒮 𝑇 |)︃ ,
+
+where the last step uses Jensen’s inequality. This is an extreme worst-case bound (setting every 𝑣 𝑗 = 1 ); in practice, the learnt rerooter assigns 𝑣 𝑗 ≪ 1 to unpromising partial states, keeping 𝑣 ′≤𝑇 much smaller still. Substituting into Corollary 6, the factor 𝑣 ′≤𝑇 𝑖 /𝑣 ′ 
+
+> 𝑇 𝑖
+
+for any subtask node 𝑛 𝑇 𝑖 is bounded by 
+
+𝑣 ′≤𝑇 𝑖 
+
+𝑣 ′
+
+> 𝑇 𝑖
+
+≤(︃ 1 + ln 𝑇 𝑖 
+
+| ˆ𝒮 𝑇 𝑖 |)︃ | ˆ𝒮 𝑇 𝑖 | 𝑞 𝑇 𝑖 (ˆ 𝑠 𝑇 𝑖 )
+
+𝑣 𝑇 𝑖 
+
+.
+
+Soft pruning integrates directly into the loss with no extra parameters: along the solution path, 𝑣 ′ 
+
+> 𝑡
+
+enters the all-ancestors softmax weights while 𝜕 (− ln 𝑣 ′
+
+> 𝑡
+
+)/𝜕 ln 𝑢 𝑡 = −(1 − 𝑣 𝑡 ) is unchanged (since 𝑞 𝑡 (ˆ 𝑠 𝑡 ) is constant with respect to the model parameters); in the negative tree term, replacing ln 𝑢 𝑗 by ln 𝑢 ′ 
+
+> 𝑗
+
+= ln 𝑢 𝑗 − ln 𝑞 𝑗 (ˆ 𝑠 𝑗 ) scales down negative-gradient pressure on duplicate partial states by 1/𝑞 𝑗 (ˆ 𝑠 𝑗 ).9
+
+We compare three pruning strategies: • No pruning ( 𝑣 ′ = 𝑣 ): 𝑣 ≤𝑇 can grow as Ω( 𝑇 ) even when | ˆ𝒮| ≪ 𝑇 , inflating the bound in Theorem 4. • Local (hard) pruning: 𝑣 ≤𝑇 ≤ | ˆ𝒮 𝑇 |, but pruning duplicate partial states can make the search incomplete, possibly preventing finding any solution at all. • Soft pruning ( 𝑣 ′ 
+
+> 𝑡
+
+= 𝑣 𝑡 /𝑞 𝑡 (ˆ 𝑠 𝑡 )): 𝑣 ′≤𝑇 ≤ | ˆ𝒮 𝑇 |(1 + ln( 𝑇 / | ˆ𝒮 𝑇 |)) , preserving completeness and keeping every node available for subtask decomposition at the cost of a linear multiplicity factor 𝑞 𝑇 𝑖 .          
+
+> 9By contrast, hard-zeroing duplicate rerooting weights 𝑣 ′
+> 𝑡 =𝑣 𝑡 J𝑞 𝑡 = 1 Kwould remove the ln( 𝑇 / |^𝒮 𝑇 |)factor, but does not work well with the all-ancestors subtask decomposition of the loss function, which assumes that all weights are non-zero.
+
+12 Algorithm Pruning %solved Expansions Length Test (ms) Train POLO-19 ( 5×5 Window) (100k) LTS+CM ol None 52.0 ±20 – – – 1h00m √lts None 60.0 ±44 – – – 1h22m LTS+CM ol Local 16.5 ±8.1 – – – 55m √lts Local 43.0 ±23 – – – 1h07m √lts Soft 100.0 ±0.0 8 100.0 ±2 500 335.0 ±50 330 ±130 1h21m               
+
+> Table 4: POLO-19 test results (5 seeds). Local pruning discards any branch whose partial state ^𝑠 = ( 𝑟 0, 𝑐 0,5×5window )
+> has already been visited. Soft pruning dampens the rerooting weight via 𝑣 ′
+> 𝑡 =𝑣 𝑡 /𝑞 𝑡 (^ 𝑠 𝑡 ), preserving completeness.
+> Figure 3: Partially Observable Lights Out 19 ×19 .The agent only sees a window of 5×5(highlighted) around the last switched light.
+
+Partially Observable Lights Out 19 ×19 (POLO-19). In standard Lights Out, an action is to flip the state (on/off) of a chosen light bulb, which also flips the state of its four orthogonal neighbours; the goal is to turn off all lights (see Appendix E.4). We construct a partially observable variant on a board of size 19 ×19 (POLO-19, see Fig. 3) in which the agent starts at (0 , 0) , tracks only its current grid coordinates (𝑟 0, 𝑐 0) (the last pressed switch), and observes and acts exclusively within the 5×5 window centered at (𝑟 0, 𝑐 0) (25 actions). The full state space 10 has size ≈10 104 ,whereas the partial observation space ˆ𝑠 = ( 𝑟 0, 𝑐 0, 5×5 window ) has only 
+
+| ˆ𝒮| ≈ 19 2 · 225 ≈ 10 10 configurations—a minuscule fraction of 𝒮 . The con-text model uses 10 mutex sets: the 9 overlapping 3×3 tiles covering the 
+
+5×5 visible window (with out-of-bounds cells padded) plus the last action (the coordinates of the pressed light relative to the previous position); the position (𝑟 0, 𝑐 0) is withheld from the context model to keep the learnt policy and rerooter translation-invariant, and is used solely in the partial-state key 
+
+ˆ𝑠 for local or soft pruning. 
+
+Results. Table 4 compares all three pruning strategies on 1 000 uniformly random solvable POLO-19 instances. Without pruning, LTS+CM ol solves only ∼50% of test instances, and √lts ∼60% (with high variance). Adding hard local pruning severely hurts both LTS+CM ol and √lts , which confirms that the search can become incom-plete and lose solutions. By contrast, √lts with soft pruning combines duplicate suppression with completeness, solving 100.0% of all test instances across all five seeds. 
+
+Remark 10 (Soft pruning in fully observable domains) . Replacing hard transposition-table pruning with soft pruning on fully observable domains such as Rubik’s Cube ( @3k and L10) still bootstraps to 99.9–100% test solve rate with comparable search effort in preliminary experiments. The main difference with hard pruning is that soft pruning has no effect on the very first bootstrapping batch, since the rerooter is uninformed. But once rerooting becomes helpful, dampening duplicates is enough to prevent redundant exploration without ever (hard-)pruning a branch. 
+
+# 6 Related Work 
+
+Planning. Most classical planners, including those based on landmark heuristics [Hoffmann et al., 2004] or pattern databases [Culberson and Schaeffer, 1998, Edelkamp, 2001], rely on a rich logical representation of the environment, such as PDDL [Ghallab et al., 1998]. This representation allows classical planners to derive structural properties of the state space, such as necessary subgoals, before the search begins. In contrast, our setting assumes only a forward simulator and a set of problems of varied difficulty. The algorithm must infer the environment’s structure solely through learning. 
+
+Non-Bootstrap Algorithms. Outside the bootstrap settings, recent work has shown how to learn to solve problems by generating solution trajectories for training. DeepCubeA [Agostinelli et al., 2019] learns to find near-optimal solutions to random Rubik’s Cube instances, using approximate value iteration with an automatic curriculum. LHBL [Hadar et al., 2026] improves upon DeepCubeA by performing limited-horizon Bellman backups. It still requires a backward simulator to generate initial states. Designing a backward simulator is trivial on reversible domains like STP, Lights Out and Rubik’s Cube (forward=backward), but can be non-trivial        
+
+> 10 Lights Out 19 ×19 has rank deficiency 16 [Oeis Foundation Inc., 2009], making its solvable state space of size 219 2−16 ≈10 104
+> (times 19 2with agent position).
+
+13 in non-reversible domains like Sokoban (see Agostinelli et al., 2019), or even just as hard as solving problems in domains like The Witness where the final state contains the solution path (DeepCubeA was not tested on The Witness). However, LHBL is less reliant on the backward simulator than DeepCubeA and could, in principle, be adapted to our bootstrap setting where shuffled sets of initial states are available. Training LHBL requires billions of training states. Takano [2023], Chervov et al. [2025] use a more straightforward approach of supervised training on whole solution trajectories, enabling significantly more efficient use of GPUs. Chervov et al. [2025] demonstrated that their supervised learning approach scales to the 4×4×4 Rubik’s Cube, and (at least) partially to the 5×5×5. By contrast, we consider the more difficult discovery setting, where the agent cannot have access to the solutions to difficult problems without developing the competence to find them first. This imposes a strong reliance on search during training .
+
+Subgoals, Options and Macros. Search algorithms have been augmented with learnt subgoal generators for high-level planning, but this can lead to incomplete algorithms [Czechowski et al., 2021, Kujanpää et al., 2023] due to imperfect subgoal construction and scalability issues in complex environments [Kujanpää et al., 2023], and can have substantial computational overhead [Tuero et al., 2025]. In Reinforcement Learning, the options 
+
+framework [Sutton et al., 1999] can help address long-horizon problems by introducing temporal abstractions —policies that execute for multiple steps until a termination condition is met. Similar approaches have been applied to search algorithms using macro-actions [Korf, 1985, Allen et al., 2021]. By augmenting the low-level action space, these high-level abstractions allow the agent to bridge long horizons and compose behaviours. However, options are notoriously difficult to learn and are still the subject of intensive research: the macro-action space must be heavily constrained to limit the branching factor, learnt options tend to be redundant or collapse to single steps [Arumugam et al., 2025], and long-horizon options are hard to compose [Nayyar and Srivastava, 2025]. By contrast, the high-level rerooting abstraction of √lts bypasses these pitfalls: it does not require a terminating condition, nor an explicit inference of subgoals, the action space remains the low-level one, and LTS instances are automatically composed by aggregating them into a single cost function. 
+
+√lts with Slenderness 𝜆 [Orseau et al., 2025]. In earlier work [Orseau et al., 2025] we presented the theory of the first √lts algorithm, which is based on slenderness instead of depth to define the cost function. It comes with stronger theoretical guarantees, where the upper bound on the search time matches the lower bound on a large class of ‘clue-like’ environments. In the current paper we focus on the depth-based version, which has a few advantages: it is easier to understand, easier to analyze, slightly easier to implement, and in practice it is also more aggressive when learning the policy. The main drawback is that the upper bound is loose by a factor of 𝑑 (𝑛 𝑇 ) compared to 𝜆 (𝑛 𝑇 ) ≤ 1 + 𝑑 (𝑛 𝑇 ): when the path probability is decreasing exponentially with the depth, 𝜆 (𝑛 𝑇 ) = 𝑂 (1) ≪ 𝑑 (𝑛 𝑇 ).
+
+Structure-Induced Rerooting [Tuero et al., 2026]. Tuero et al. [2026] published the first algorithm that uses √lts (with slenderness, based on Orseau et al., 2025, see above) in an experimental setup. The rerooter is defined based on i) a learnt heuristic distance to the goal, or ii) counts based on a clustering algorithm, or iii) a mixture of both, with the purpose of showing strong bootstrap capability even in the absence of any found solution. Their work is thus complementary to the present work. Due to the additivity of rerooters (proven and demonstrated in the same paper), a learnt rerooter could also be added to the mixture, providing further signal for fast bootstrapping. 
+
+# 7 Conclusion 
+
+We introduced √lts , a tree search algorithm that performs time sharing over virtual Levin Tree Search instances rooted at every visited node. On the theory side, √lts competes with the best subtask decomposition in hindsight (Theorem 4), yielding exponential speedups over LTS. A simple robustness normalization guarantees worst-case performance within a logarithmic factor of LTS even under arbitrary rerooting weights (Corollary 6), and √lts can emulate (in principle) any best-first search ordering within a logarithmic factor (Theorem 7). To make the framework practical in the discovery/bootstrap setting, we derived a convex surrogate loss for jointly learning the policy and the rerooter. Empirically, using lightweight context models on a single CPU server, √lts achieves consistent gains over LTS+CM ol and prior bootstrap and GPU-trained methods across diverse combinatorial domains. Notably, it learns to solve Rubik’s Cube from only 3 000 unsolved problems in 1 minute, generalizes to fully scrambled puzzles from shallow training walks ( ≤ 10 moves on Rubik’s Cube, ≤ 40 on STP 5×5), solves 100% of partially observable POLO-19 instances via soft pruning, and—to our knowledge—is the first algorithm to bootstrap from scratch on Rubik’s Revenge ( 4×4×4). Because √lts is model-agnostic, promising directions for future work include richer convex context models ( e.g. , via parameter sharing or automated/LLM-assisted context 14 design), neural policies and rerooters, cost-to-go heuristics, or classical landmark heuristics [Hoffmann et al., 2004]. 
+
+Limitations. First, our theoretical bounds (Theorems 4 and 7) are exploitation and expressivity guarantees for given policies and rerooters, and do not guarantee that learning will find the optimal rerooter. In particular, our convex loss (Eq. (9)) is derived from an all-ancestors subtask decomposition rather than the non-convex minimum over decompositions in Theorem 4. Learning the optimal rerooter even from fixed solution trajectories remains an open problem. Second, on the algorithmic side, √lts prioritizes fast bootstrapping and low search effort over minimal solution length, though solutions can be substantially shortened at test time without retraining by adjusting 
+
+𝛽 𝑤  
+
+> depth
+
+and 𝜎 test (Appendix I). During training, the visit slack 𝜎 adds a constant-factor overhead on solved instances. This overhead is minor compared to the time taken by unsolved instances, and often pays for itself by finding shorter trajectories that enable faster subsequent bootstrapping (Appendix G). Third, the performance of both the policy and the rerooter depends on the features exposed by the chosen context model; while simple operators such as relative tilings and ‘all-pairs’ contexts are already general enough to work well across multiple domains (Appendix F), automating or further extending context-model expressivity remains an important direction. Finally, our formulation assumes a deterministic forward simulator, which covers a wide range of combinato-rial and reasoning tasks. Extending √lts to stochastic transitions—for example by fixing random seeds during search and training across seeds for robustness—is left for future work. 
+
+Acknowledgements 
+
+We would like to thank the following people for their valuable help on this project: Jake Tuero, Mark Row-land, Matthew Flatt, Sam Tobin-Hochstadt, Tor Lattimore, Alan Malek, Alex Ayoub, András György, Csaba Szepesvári, Eser Aygün, Ankit Anand, Gagan Jain, Alex Hofer, Abbas Mehrabian, Ivo Danihelka. 
+
+# References 
+
+Zachary Abel, Jeffrey Bosboom, Michael J. Coulombe, Erik D. Demaine, Linus Hamilton, Adam Hesterberg, Justin Kopinsky, Jayson Lynch, Mikhail Rudoy, and Clemens Thielen. Who witnesses The Witness? finding witnesses in The Witness is hard and sometimes impossible. Theor. Comput. Sci. , 839:41–102, 2020. Forest Agostinelli, Stephen McAleer, Alexander Shmakov, and Pierre Baldi. Solving the Rubik’s cube with deep reinforcement learning and search. Nature Machine Intelligence , 1:356–363, 2019. Cameron Allen, Michael Katz, Tim Klinger, George Konidaris, Matthew Riemer, and Gerald Tesauro. Efficient black-box planning using macro-actions with focused effects. In Proceedings of the Thirtieth International Joint Conference on Artificial Intelligence , pages 4024–4031, 2021. Marlow Anderson and Todd Feil. Turning Lights Out with Linear Algebra. Mathematics Magazine , 71(4): 300–303, October 1998. ISSN 0025-570X, 1930-0980. doi: 10.1080/0025570X.1998.11996658. Hemanath Arumugam, Falong Fan, and Bo Liu. Enhancing hierarchical reinforcement learning through change point detection in time series, 2025. arXiv preprint arXiv:2510.24988. Alexander Chervov, Kirill Khoruzhii, Nikita Bukhal, Jalal Naghiyev, Vladislav Zamkovoy, Ivan Koltsov, Lyud-mila Cheldieva, Arsenii Sychev, Arsenii Lenin, Mark Obozov, Egor Urvanov, and Alexey M. Romanov. Amachine learning approach that beats Rubik’s cubes. In Proceedings of the 39th Conference on Neural Infor-mation Processing Systems (NeurIPS 2025) , 2025. Spotlight. Joseph C. Culberson. Sokoban is PSPACE-Complete. In Fun With Algorithms , pages 65–76, 1999. Joseph C. Culberson and Jonathan Schaeffer. Pattern databases. Computational Intelligence , 14(3):318–334, 1998. Konrad Czechowski, Tomasz Odrzygóźdź, Marek Zbysiński, Michał Zawalski, Krzysztof Olejnik, Yuhuai Wu, Łukasz Kuciński, and Piotr Miłoś. Subgoal search for complex reasoning tasks. Advances in Neural Informa-tion Processing Systems , 34:624–638, 2021. Rüdiger Ebendt and Rolf Drechsler. Weighted A* search – unifying view and application. Artificial Intelligence ,173(14):1310 – 1342, 2009. 15 Stefan Edelkamp. Planning with pattern databases. In Proceedings of the European Conference on Planning ,pages 13–24, 2001. Kevin Ellis, Catherine Wong, Maxwell Nye, Mathias Sablé-Meyer, Lucas Morales, Luke Hewitt, Luc Cary, Armando Solar-Lezama, and Joshua B. Tenenbaum. DreamCoder: bootstrapping inductive program synthesis with wake-sleep library learning. In Proceedings of the 42nd ACM SIGPLAN International Conference on Programming Language Design and Implementation , PLDI 2021, pages 835–850. Association for Computing Machinery, 2021. Rudolf Fleischer and Jiajin Yu. A Survey of the Game “Lights Out!”. In Andrej Brodnik, Alejandro López-Ortiz, Venkatesh Raman, and Alfredo Viola, editors, Space-Efficient Data Structures, Streams, and Algorithms ,volume 8066, pages 176–198. Springer Berlin Heidelberg, Berlin, Heidelberg, 2013. ISBN 978-3-642-40272-2 978-3-642-40273-9. doi: 10.1007/978-3-642-40273-9_13. Michael R Garey and David S Johnson. Computers and intractability . W.H. Freeman, New York, NY, April 1979. Malik Ghallab, Adele Howe, Craig Knoblock, Drew McDermott, Ashwin Ram, Manuela Veloso, Daniel Weld, and David Wilkins. PDDL—the planning domain definition language. Technical Report CVC TR-98-003, Yale Center for Computational Vision and Control, 1998. Arthur Guez, Mehdi Mirza, Karol Gregor, Rishabh Kabra, Sebastien Racaniere, Theophane Weber, David Raposo, Adam Santoro, Laurent Orseau, Tom Eccles, Greg Wayne, David Silver, Timothy Lillicrap, and Victor Valdes. An investigation of model-free planning: boxoban levels. https://github.com/deepmind/ boxoban-levels/, 2018. Accessed: 2023-05-01. Gal Hadar, Forest Agostinelli, and Shahaf S. Shperberg. Beyond single-step updates: Reinforcement learning of heuristics with limited-horizon search. In Fortieth AAAI Conference on Artificial Intelligence, Thirty-Eighth Conference on Innovative Applications of Artificial Intelligence, Sixteenth Symposium on Educational Advances in Artificial Intelligence, AAAI 2026, Singapore, January 20-27, 2026 , pages 36955–36963. AAAI Press, 2026. Peter E. Hart, Nils J. Nilsson, and Bertram Raphael. A formal basis for the heuristic determination of minimum cost paths. IEEE transactions on Systems Science and Cybernetics , 4(2):100–107, 1968. Jörg Hoffmann, Julie Porteous, and Laura Sebastiá. Ordered landmarks in planning. Journal of Artificial Intelligence Research , 22:215–278, 2004. Marcus Hutter. Human knowledge compression prize, 2020. open ended, http://prize.hutter1.net/. S. Jabbari Arfaee, S. Zilles, and R. C. Holte. Learning heuristic functions for large state spaces. Artificial Intelligence , 175(16-17):2075–2098, 2011. Subbarao Kambhampati, Karthik Valmeekam, Lin Guan, Mudit Verma, Kaya Stechly, Siddhant Bhambri, Lu-cas Paul Saldyt, and Anil B Murthy. Position: LLMs can’t plan, but can help planning in LLM-modulo frameworks. In Proceedings of the 41st International Conference on Machine Learning , volume 235 of Pro-ceedings of Machine Learning Research , pages 22895–22907. PMLR, 21–27 Jul 2024. Levente Kocsis and Csaba Szepesvári. Bandit based Monte-Carlo planning. In Johannes Fürnkranz, Tobias Scheffer, and Myra Spiliopoulou, editors, Machine Learning: ECML 2006 , pages 282–293, Berlin, Heidelberg, 2006. Springer Berlin Heidelberg. ISBN 978-3-540-46056-5. Richard E. Korf. Macro-operators: A weak method for learning. Artificial Intelligence , 26(1):35–77, 1985. Kalle Kujanpää, Joni Pajarinen, and Alexander Ilin. Hierarchical imitation learning with vector quantized models. In International Conference on Machine Learning , pages 17896–17919, 2023. Kalle Kujanpää, Joni Pajarinen, and Alexander Ilin. Hybrid search for efficient planning with completeness guarantees. In Advances in Neural Information Processing Systems , volume 36, pages 22688–22701. Curran Associates, Inc., 2023. Guillaume Lample, Timothee Lacroix, Marie-Anne Lachaux, Aurelien Rodriguez, Amaury Hayat, Thibaut Lavril, Gabriel Ebner, and Xavier Martinet. Hypertree proof search for neural theorem proving. In Advances in Neural Information Processing Systems , volume 35, pages 26337–26349. Curran Associates, Inc., 2022. Leonid A. Levin. Universal sequential search problems. Problems of Information Transmission , 9(3):265–266, 1973. 16 Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. In International Conference on Learning Representations , 2019. Matthew V. Mahoney. Adaptive weighting of context models for lossless data compression. Florida Institute of Technology CS Dept, Technical Report CS-2005-16 , 2005. Christopher Mattern. Linear and geometric mixtures - analysis. Proceedings of the Data Compression Confer-ence , pages 301–310, 02 2013. Dixant Mittal, Siddharth Aravindan, and Wee Sun Lee. ExPoSe: Combining state-based exploration with gradient-based online search. 22nd International Conference on Autonomous Agents and Multiagent Systems ,2023. Rashmeet Kaur Nayyar and Siddharth Srivastava. Autonomous option invention for continual hierarchical reinforcement learning and planning. Proceedings of the AAAI Conference on Artificial Intelligence , 39(18): 19642–19650, 2025. Oeis Foundation Inc. The on-line encyclopedia of integer sequences, 2009. https://oeis.org/A159257/list. Laurent Orseau and Levi H. S. Lelis. Policy-guided heuristic search with guarantees. Proceedings of the AAAI Conference on Artificial Intelligence , 35(14):12382–12390, May 2021. Laurent Orseau, Levi H.S. Lelis, Tor Lattimore, and Theophane Weber. Single-agent policy tree search with guarantees. In S. Bengio, H. Wallach, H. Larochelle, K. Grauman, N. Cesa-Bianchi, and R. Garnett, editors, 
+
+Advances in Neural Information Processing Systems , volume 31. Curran Associates, Inc., 2018. Laurent Orseau, Marcus Hutter, and Levi H. S. Lelis. Levin tree search with context models. In Proceedings of the Thirty-Second International Joint Conference on Artificial Intelligence, IJCAI-23 , pages 5622–5630. International Joint Conferences on Artificial Intelligence Organization, 2023. Main Track — Distinguished Paper Award. Laurent Orseau, Marcus Hutter, and Levi H. S. Lelis. Exponential speedups by rerooting Levin tree search, 2025. URL https://arxiv.org/abs/2412.05196. Judea Pearl. Heuristics: Intelligent Search Strategies for Computer Problem Solving . Addison-Wesley Longman Publishing Co., Inc., USA, 1984. ISBN 0201055945. Sumedh Pendurkar and Guni Sharon. Policy-guided search on tree-of-thoughts for efficient problem solving with bounded language model queries. Transactions on Machine Learning Research , 2025. ISSN 2835-8856. Yanlin Qu, Tomas Rokicki, and Hillary Yang. Rubik’s cube scrambling requires at least 26 random moves, 2024. arXiv preprint arXiv:2410.20630. Daniel Ratner and Manfred Warmuth. Finding a shortest solution for the 𝑁 ×𝑁 extension of the 15-puzzle is intractable. In Proceedings of the Fifth AAAI National Conference on Artificial Intelligence , AAAI’86, pages 168–172. AAAI Press, 1986. Larry Rendell. A new basis for state-space learning systems and a successful implementation. Artificial Intelli-gence , 20(4):369–392, 1983. ISSN 0004-3702. J. Rissanen. A universal data compression system. IEEE Transactions on Information Theory , 29(5):656–664, 1983. A. L. Samuel. Some studies in machine learning using the game of checkers. IBM Journal of Research and Development , 3(3):210–229, 1959. Jürgen Schmidhuber, Jieyu Zhao, and Marco Wiering. Shifting inductive bias with success-story algorithm, adaptive Levin search, and incremental self-improvement. Machine Learning , 28(1):105–130, July 1997. ISSN 1573-0565. Marwin H. S. Segler, Mike Preuss, and Mark P. Waller. Planning chemical syntheses with deep neural networks and symbolic AI. Nature , 555(7698):604–610, March 2018. David Silver, Thomas Hubert, Julian Schrittwieser, Ioannis Antonoglou, Matthew Lai, Arthur Guez, Marc Lanctot, Laurent Sifre, Dharshan Kumaran, Thore Graepel, Timothy Lillicrap, Karen Simonyan, and Demis Hassabis. A general reinforcement learning algorithm that masters chess, shogi, and Go through self-play. 
+
+Science , 362(6419):1140–1144, 2018. 17 Rishabh Singh and Sumit Gulwani. Synthesizing number transformations from input-output examples. In 
+
+International Conference on Computer Aided Verification , pages 634–651, 2012. Richard S. Sutton, Doina Precup, and Satinder Singh. Between MDPs and semi-MDPs: A framework for temporal abstraction in reinforcement learning. Artificial Intelligence , 112(1):181–211, 1999. ISSN 0004-3702. Kyo Takano. Self-supervision is all you need for solving Rubik’s cube. Transactions on Machine Learning Research , 2023. ISSN 2835-8856. Jake Tuero, Michael Buro, and Levi H.S. Lelis. Subgoal-guided policy heuristic search with learned subgoals. In Forty-second International Conference on Machine Learning , 2025. Jake Tuero, Michael Buro, Laurent Orseau, and Levi Lelis. Structure-induced information for rerooting Levin tree search. In Forty-third International Conference on Machine Learning , 2026. URL https://openreview. net/forum?id=195EfI9ae5. Richard J. Waldinger and Richard C. T. Lee. PROW: A step toward automatic program writing. In International Joint Conference on Artificial Intelligence , pages 241–252, 1969. Frans M. J. Willems, Yuri M. Shtarkov, and Tjalling J. Tjalkens. The context tree weighting method: Basic properties. IEEE Transactions on Information Theory , 41:653–664, 1995. Shunyu Yao, Dian Yu, Jeffrey Zhao, Izhak Shafran, Thomas L. Griffiths, Yuan Cao, and Karthik R Narasimhan. Tree of thoughts: Deliberate problem solving with large language models. In Thirty-seventh Conference on Neural Information Processing Systems , 2023. 
+
+# Use of AI 
+
+AI was used to fix bugs in the codebase, orchestrate experiments, and help with the prose. All ideas, theoretical results and proofs, and > 90% of the original implementation of the codebase are by human authors. 
+
+# A √lts Theory 
+
+Remark 11. The current paper is a fully revised version of the theory-only preprint [Orseau et al., 2025]. The latter defines a version of √lts that uses the quantity 𝜆 𝜋 instead of 𝑑 𝜋 , which yields tighter theoretical guarantees but at the expense of simplicity. A lower bound is also provided for the class of ‘clue’ environments, and it is shown that the upper bound of √lts with 𝜆 𝜋 matches this lower bound within a constant factor — by contrast, √lts with 𝑑 𝜋 matches it within a factor of 𝑑 (𝑛 𝑇 ). More details on robustness are also provided. In preliminary comparisons, we have also observed that the 𝜆 𝜋 variant is more conservative, often leading to 1.5×
+
+slower bootstrapping (and also to 1.5× shorter solutions). 
+
+To prove Theorem 4, we need a couple of intermediate results. First, we restate the LTS upper bound for our generalization of 𝑑 𝜋 rooted elsewhere in the tree. Then we provide a simple bound for √lts that does not use subtask decomposition, before proving the main theorem. For all 𝑛 𝑘 ≺ 𝑛 , recall that 𝑛 𝑘 corresponds to the node visited at step 𝑘 of the best-first search enumeration (for an underlying cost function), and that 𝑛 is a descendant of 𝑛 𝑘 . Also,  
+
+> 𝑑 𝜋
+
+(𝑛 𝑘 ≺ 𝑛 ) = 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )
+
+𝜋 (𝑛 |𝑛 𝑘 ) ,𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ) = 1
+
+𝑤 𝑘 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) , (12) 
+
+𝑐 √lts (𝑛 ) = min   
+
+> 𝑛 1⪯𝑛 𝑘 ≺𝑛
+
+𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ) . (13) Moreover, for a rooted cost function 𝑐 (either 𝑑 𝜋 or 𝑐 √lts ), if 𝑛 𝑘 ̸ ≺ 𝑛 then 𝑐 (𝑛 𝑘 ≺ 𝑛 ) = ∞.
+
+Remark 12. In particular, 𝑐 (𝑛 𝑘 ≺ 𝑛 𝑘 ) = ∞. This means that 𝑐 √lts (𝑛 1) = ∞, but this is not a problem: i) in Algorithm 1, 𝑛 1 is initially the only node in the queue, so its cost is irrelevant, ii) in the analysis below, we treat 𝑛 1 as a separate case. 
+
+18 A.1 LTS Rooted Bound 
+
+First, for completeness we restate the main property of 𝑑 𝜋 [Orseau et al., 2018, Theorem 3], adapted to an arbitrary root. 
+
+Theorem 13 ( 𝑑 𝜋 upper bound, from Theorem 3, Orseau et al. [2018]) . Let 𝑛 𝑘 be a node. For every cost bound 
+
+𝐶 ≥ 0, the set of descendants of 𝑛 𝑘 with 𝑑 𝜋 cost rooted in 𝑛 𝑘 at most 𝐶 , excluding 𝑛 𝑘 , is bounded in size by 𝐶 :
+
+|{ 𝑛 : 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) ≤ 𝐶 }| ≤ 𝐶 . (14) 
+
+Proof. Define 𝒩 𝐶 = {𝑛 : 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) ≤ 𝐶 }. Then 
+
+|𝒩 𝐶 | ≤ ∑︁  
+
+> 𝑛 ∈leaves (𝒩 𝐶 )
+
+[𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )] (15a) 
+
+≤∑︁  
+
+> 𝑛 ∈leaves (𝒩 𝐶 )
+
+𝜋 (𝑛 |𝑛 𝑘 )𝐶 (15b) 
+
+≤ 𝐶 (15c) (a) because every leaf of 𝒩 𝐶 has at most 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 ) ancestors (including 𝑛 ) up to 𝑛 𝑘 ,(b) because 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) ≤ 𝐶 so by definition of 𝑑 𝜋 we have 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 ) ≤ 𝜋 (𝑛 |𝑛 𝑘 )𝐶 ,(c) because the probability mass 𝜋 (𝑛 𝑘 ) is partitioned among all its descendants, and thus ∑︀ 𝑛 ∈leaves (𝒩 𝐶 ) 𝜋 (𝑛 |𝑛 𝑘 ) ≤
+
+1.From Theorem 13, taking 𝑛 𝑘 = 𝑛 1 (global root) and 𝐶 = 𝑑 𝜋 (𝑛 1 ≺ 𝑛 *) for a solution node 𝑛 * retrieves the original bound: when visiting 𝑛 *, no node of cost more than 𝑑 𝜋 (𝑛 1 ≺ 𝑛 *) has been visited, therefore the number of nodes visited by LTS upon visiting 𝑛 * is bounded by 
+
+|{ 𝑛 1} ∪ { 𝑛 : 𝑑 𝜋 (𝑛 1 ≺ 𝑛 ) ≤ 𝑑 𝜋 (𝑛 1 ≺ 𝑛 *)}| ≤ 1 + 𝑑 𝜋 (𝑛 1 ≺ 𝑛 *) .
+
+A.2 √lts Simple Bound 
+
+Lemma 14 (√lts cost bound) . For every finite cost bound 𝐶 ≥ 0, at step 𝑇 of the √lts search, the number of visited nodes of cost at most 𝐶 (which excludes the root 𝑛 1) is bounded by 
+
+|{ 𝑛 𝑡 : 𝑡 ≤ 𝑇, 𝑐 √lts (𝑛 𝑡 ) ≤ 𝐶 }| ≤ 𝑤 <𝑇 𝐶 . (16) 
+
+Proof. We have 
+
+|{ 𝑛 𝑡 : 𝑡 ≤ 𝑇, 𝑐 √lts (𝑛 𝑡 ) ≤ 𝐶 }| = |{ 𝑛 𝑡 : 1 < 𝑡 ≤ 𝑇, min  
+
+> 𝑛 1⪯𝑛 𝑘 ≺𝑛 𝑡
+
+𝑐 √lts (𝑛 𝑘 ≺ 𝑛 𝑡 ) ≤ 𝐶 }| (17a) 
+
+=⃒⃒⃒⃒⃒⋃︁  
+
+> 𝑛 𝑘 :𝑘<𝑇
+
+{𝑛 𝑡 : 𝑡 ≤ 𝑇, 𝑛 1 ⪯ 𝑛 𝑘 ≺ 𝑛 𝑡 , 𝑐 √lts (𝑛 𝑘 ≺ 𝑛 𝑡 ) ≤ 𝐶 }⃒⃒⃒⃒⃒ 
+
+=⃒⃒⃒⃒⃒⋃︁ 
+
+> 𝑘<𝑇
+
+{𝑛 𝑡 : 𝑡 ≤ 𝑇, 𝑐 √lts (𝑛 𝑘 ≺ 𝑛 𝑡 ) ≤ 𝐶 }⃒⃒⃒⃒⃒ 
+
+≤∑︁ 
+
+> 𝑘<𝑇
+
+|{ 𝑛 𝑡 : 𝑡 ≤ 𝑇, 𝑐 √lts (𝑛 𝑘 ≺ 𝑛 𝑡 ) ≤ 𝐶 }| (17b) 
+
+=∑︁ 
+
+> 𝑘<𝑇
+
+|{ 𝑛 𝑡 : 𝑡 ≤ 𝑇, 1
+
+𝑤 𝑘 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 𝑡 ) ≤ 𝐶 }| (17c) 
+
+=∑︁ 
+
+> 𝑘<𝑇
+
+|{ 𝑛 𝑡 : 𝑡 ≤ 𝑇, 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 𝑡 ) ≤ 𝑤 𝑘 𝐶 }| ≤∑︁ 
+
+> 𝑘<𝑇
+
+|{ 𝑛 : 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) ≤ 𝑤 𝑘 𝐶 }| (17d) 
+
+≤∑︁  
+
+> 𝑛 𝑘 :𝑘<𝑇
+
+𝑤 𝑘 𝐶 = 𝑤 <𝑇 𝐶 , (17e) with (a) by Eq. (13), (b) using a union bound, (c) by Eq. (12), (d) by relaxing the condition on 𝑡 , (e) by Theorem 13. 19 Theorem 15 (√lts visit bound) . The number 𝑇 of nodes visited by √lts upon visiting the node 𝑛 𝑇 is such that 
+
+𝑇 ≤ 1 + 𝑤 <𝑇 max 
+
+> 𝑛 1≺𝑛 ⪯𝑛 𝑇
+
+𝑐 √lts (𝑛 ) .
+
+Equivalently, 
+
+𝑇 ≤ 1 + max 
+
+> 𝑛 1≺𝑛 ⪯𝑛 𝑇
+
+min  
+
+> 𝑛 𝑘 ≺𝑛
+
+𝑤 <𝑇 
+
+𝑤 𝑘 𝑑 𝜋 (𝑛 𝑘 ≺ 𝑛 ) .
+
+Proof. By the definition of best-first search (see Section 2), the root 𝑛 1 is visited at step 1 independently of its cost, since it is the only node in the queue. Now let us consider what happens after 𝑛 1 has been visited. By contrast to 𝑑 𝜋 , the cost 𝑐 √lts is not monotone increasing from parent to child, so we cannot take directly 
+
+𝐶 = 𝑐 √lts (𝑛 𝑇 ) in Lemma 14. Instead, let 𝐶 = max 𝑛 1≺𝑛 ⪯𝑛 𝑇 𝑐 √lts (𝑛 ) be the maximum cost on the path from the root 𝑛 1 to 𝑛 𝑇 , and let 𝑛 max be the deepest ancestor of 𝑛 𝑇 with cost 𝐶 . First, upon visiting 𝑛 max , due to the enumeration order of BFS, no node of cost larger than 𝐶 has been visited. If 𝑛 max ≺ 𝑛 𝑇 , then after visiting 
+
+𝑛 max the child of 𝑛 max on the path to 𝑛 𝑇 must be visited before any node of cost larger than 𝐶 . By induction, 
+
+𝑛 𝑇 is visited before any node of cost larger than 𝐶 is visited. Therefore, by Lemma 14, 
+
+𝑇 = |{ 𝑛 1}| + |{ 𝑛 𝑡 : 1 < 𝑡 ≤ 𝑇, 𝑐 √lts (𝑛 𝑡 ) ≤ 𝐶 }| ≤ 1 + 𝑤 <𝑇 𝐶 . 
+
+The result follows by definition of 𝐶 .
+
+A.3 Subtask Decomposition Bound 
+
+Theorem 4 (p. 4, √lts subtask bound) . The number 𝑇 of nodes visited by √lts upon visiting the node 𝑛 𝑇 is such that, for all subtask decompositions 𝑛 1 = 𝑛 𝑇 1 ≺ 𝑛 𝑇 2 ≺ · · · ≺ 𝑛 𝑇 𝑚 = 𝑛 𝑇 of 𝑛 𝑇 ,
+
+𝑇 ≤ 1 + 𝑤 <𝑇 max  
+
+> 𝑖<𝑚
+
+𝑐 √lts (𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ) .
+
+Equivalently, 
+
+𝑇 ≤ 1 + max 
+
+> 𝑖<𝑚
+
+𝑤 <𝑇 
+
+𝑤 𝑇 𝑖  
+
+> 𝑑 𝜋
+
+(𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ) .
+
+Proof. Let 𝑛 max ∈ argmax 𝑛 1≺𝑛 ⪯𝑛 𝑇 𝑐 √lts (𝑛 ). Consider an arbitrary subtask decomposition 𝑛 1 = 𝑛 𝑇 1 ≺ 𝑛 𝑇 2 ≺· · · ≺ 𝑛 𝑇 𝑚 = 𝑛 𝑇 of 𝑛 𝑇 . Let 𝑗 be such that 1 ≤ 𝑗 < 𝑚 and 𝑛 𝑇 𝑗 ≺ 𝑛 max ⪯ 𝑛 𝑇 𝑗 +1 . Then 
+
+max 
+
+> 𝑛 1≺𝑛 ⪯𝑛 𝑇
+
+𝑐 √lts (𝑛 ) (𝑎 )
+
+≤ 𝑐 √lts (𝑛 𝑇 𝑗 ≺ 𝑛 max ) (𝑏 )
+
+≤ 𝑐 √lts (𝑛 𝑇 𝑗 ≺ 𝑛 𝑇 𝑗 +1 ) ≤ max  
+
+> 𝑖<𝑚
+
+𝑐 √lts (𝑛 𝑇 𝑖 ≺ 𝑛 𝑇 𝑖 +1 ) ,
+
+with (𝑎 ) Eq. (13), (𝑏 ) because 𝑛 max ⪯ 𝑛 𝑇 𝑗 +1 and 𝑑 𝜋 (𝑛 𝑇 𝑗 ≺ · ) is monotone increasing from parent to child, and therefore 𝑐 √lts (𝑛 𝑇 𝑗 ≺ · ) is also monotone from parent to child. The result then follows from Theorem 15. 
+
+A.4 Robust Subtask Decomposition Bound 
+
+Proof of Corollary 6. The case 𝑇 = 1 is trivial. Now assume that 𝑇 ≥ 2. Using 1 − 1/𝑥 ≤ ln 𝑥 , we obtain 
+
+𝑤 𝑡 = 1 − 𝑣 <𝑡  
+
+> 𝑣 ≤𝑡
+
+≤ ln 𝑣 ≤𝑡  
+
+> 𝑣 <𝑡
+
+for all 𝑡 ≥ 2. Then by telescoping we have 
+
+𝑤 <𝑇 = 𝑤 1 +∑︁ 
+
+> 2≤𝑡<𝑇
+
+𝑤 𝑡 ≤ 𝑤 1 +∑︁ 
+
+> 2≤𝑡<𝑇
+
+ln 𝑣 ≤𝑡 
+
+𝑣 <𝑡 
+
+= 1 + ln 𝑣 <𝑇 
+
+𝑣 1
+
+.
+
+Plugging 𝑤 <𝑇 
+
+> 𝑤 𝑇 𝑖
+
+≤ (1 + ln( 𝑣 <𝑇 /𝑣 1)) 𝑣 ≤𝑇 𝑖 
+
+> 𝑣 𝑇 𝑖
+
+into Theorem 4 gives the first result. For the second result, since 𝑣 𝑡 ∈ [0 , 1] ∀𝑡 , we can bound the cumulative weight by 𝑣 <𝑇 ≤ 𝑇 . And since 
+
+𝑣 1 ≥ 𝑇 −𝑂 (1) (which includes 𝑣 1 = Ω(1 /𝑇 )) then ln( 𝑣 <𝑇 /𝑣 1) = 𝑂 (ln 𝑇 ).Finally, the bound is of the form 𝑇 ≤ 𝑏 + 𝑎 ln 𝑇 . Using ln 𝑇 = ln( 𝑇 /𝑎 ) + ln 𝑎 and ln 𝑥 ≤ 𝑥/𝑒 we obtain 
+
+𝑇 ≤ 𝑏 + 𝑇 /𝑒 + 𝑎 ln 𝑎 , that is, 𝑇 ≤ 𝑒 𝑒 − 1 (𝑏 + 𝑎 ln 𝑎 )
+
+(The 𝑒/ (𝑒 − 1) < 1.6 constant factor can be tightened to an asymptotic factor of 1.) That is, 𝑇 = ˜𝑂 (𝑏 + 𝑎 ) as required. 20 A.5 Application of the Theory: Noisy Digicodes 
+
+Let us make the digicode example of Example 1 more interesting, by assuming that beeps may be faulty, either by not being triggered when they should (false negative), or by being triggered when they should not (false positive). Using Theorem 4, we show that the speedups are still exponential compared to LTS, even in the presence of a large amount of false positives, or even when only one beep is heard instead of 𝑁 on the solution path. We still assume that 𝑤 1 = 1 , and 𝑤 𝑡 = 1 if a beep is heard at step 𝑡 , and 𝑤 𝑡 = 0 otherwise. The solution node 𝑛 𝑇 is still visited at step 𝑇 .
+
+False Positives. Assume that, for each of the 𝑁 digicodes, a number 𝑋 ≥ 2 of codes make a beep sound (but only exactly one of these is the correct code). If we apply Theorem 4 naively, we might loosely bound 
+
+𝑤 <𝑇 with the total number of nodes where a beep is heard. But this would give 𝑤 <𝑇 = Ω(10 3𝑁 ) because for each of the 10 3( 𝑁 −1) first digicode sequences, there are 𝑋 codes of the last digicode that make a beep—and thus would not lead to an exponential speedup. However, we can filter almost all such nodes by using the maximum cost visited during the search (see Eq. (5)). Indeed, we can calculate that max 𝑛 ⪯𝑛 𝑇 𝑐 √lts (𝑛 ) = 3000 ,and thus any node with cost larger than this is not visited during the search (by the property of best-first search ordering of the nodes). This applies in particular to any node 𝑛 which has any end-of-digicode ancestor without a beep, since 𝑛 necessarily has cost strictly larger than 3000 . Therefore, we can restrict the number of heard beeps to all sequences containing a beep at the end of each digicode in the sequence. This gives a total of at most 𝑋 + 𝑋 2 + 𝑋 3 + · · · + 𝑋 𝑁 ≤ 𝑋 𝑁 +1 /(𝑋 − 1) beeps heard during the whole search. Therefore, 
+
+𝑤 <𝑇 ≤ 1 + 𝑋 𝑁 +1 /(𝑋 − 1) , and Theorem 4 gives the bound 𝑇 − 1 ≤ (1 + 𝑋 𝑁 +1 /(𝑋 − 1)) · 3000 . Compared to the LTS bound of 3𝑁 · 10 3𝑁 , this gives a speedup of speedup false positives = 3𝑁 · 10 3𝑁 
+
+(1 + 𝑋 𝑁 +1 /(𝑋 − 1)) · 3000 = Ω (︃ 𝑁 𝑋 (︂ 
+
+1000 
+
+𝑋 )︂  
+
+> 𝑁 −1
+
+)︃ 
+
+which is still exponential in 𝑁 as long as 𝑋 < 1000 . For example, even if half of the codes are false positives for each digicode ( 𝑋 = 500 ), the speedup is still of the order of 2𝑁 .
+
+False Negatives. Now assume instead that some beeps do not sound when they should (false negatives). We show that we can still expect an exponential speedup compared to the LTS bound, even in the extreme case where only one beep out of 𝑁 is heard. If the one true beep on the solution trajectory is heard at the end of digicode 𝑖 (in {1, . . . , 𝑁 }) at node 𝑛 𝜏 , then for Theorem 4 we choose the subtask decomposition {𝑛 1, 𝑛 𝜏 , 𝑛 𝑇 }
+
+which gives 
+
+𝑇 − 1 ≤ 𝑤 <𝑇 max {︀ 𝑑 𝜋 (𝑛 1 ≺ 𝑛 𝜏 ), 𝑑 𝜋 (𝑛 𝜏 ≺ 𝑛 𝑇 )}︀ = 2 max {3𝑖 10 3𝑖 , 3( 𝑁 − 𝑖 )10 3( 𝑁 −𝑖 )}
+
+and 𝑤 <𝑇 ≤ 2 since only 𝑤 𝜏 = 1 and 𝑤 1 = 1 . We can further upper bound the linear term and re-express the exponent: 
+
+𝑇 − 1 ≤ 6𝑁 · 10 3( 𝑁/ 2+ |𝑁/ 2−𝑖 |)
+
+This gives a speedup compared to the LTS bound of speedup 𝑁 −1 false negatives ≥ 3𝑁 · 10 3𝑁 
+
+6𝑁 · 10 3( 𝑁/ 2+ |𝑁/ 2−𝑖 |) = 12 10 3( 𝑁/ 2−| 𝑁/ 2−𝑖 |)
+
+Hence, for all 𝑖 ∈ [𝛼𝑁, 𝑁 − 𝛼𝑁 ] for any 𝛼 ∈ (0 , 1/2] , the speedup is Ω(1000 𝛼𝑁 ).Moreover, assuming the positive event 𝑖 is uniformly distributed among the digicodes, this gives an expected speedup of 
+
+E[speedup 𝑁 −1 false negatives ] ≥ 1
+
+𝑁 
+
+> 𝑁
+
+∑︁ 
+
+> 𝑖 =1
+
+12 10 3( 𝑁/ 2−| 𝑁/ 2−𝑖 |)
+
+≥ 12𝑁 10 3( 𝑁/ 2−| 𝑁/ 2−⌊ 𝑁/ 2⌋| )
+
+≥ 12𝑁 10 3( 𝑁/ 2−1/2) .
+
+Hence the speedup is still exponential in 𝑁 even under a heavy rate of false negatives. 21 A.6 Expressivity: Simulating Arbitrary Best-First Search with √lts 
+
+Theorem 7 (p. 5, BFS Emulation) . Let 𝒜 be an arbitrary Best-First Search algorithm with a maximum branching factor 𝑏 . For each node 𝑛 , let 𝑡 BFS (𝑛 ) denote the step at which 𝑛 is visited by 𝒜 . Then there exist a proper policy 𝜋 and rerooting weights 𝑤 such that, for all 𝑇 ∈ N1, the number of nodes 𝑇 visited by √lts (𝜋, 𝑤 )
+
+upon visiting the node 𝑛 𝑇 satisfies: 
+
+𝑇 ≤ 1 + (1 + ln( 𝑏𝑇 )) 𝑡 BFS (𝑛 𝑇 ) = ˜𝑂 (𝑡 BFS (𝑛 𝑇 )) .
+
+Proof. For any node 𝑛 with children 𝒞 (𝑛 ), define the normalizer: 
+
+𝑍 (𝑛 ) = ∑︁ 
+
+> 𝑛 ′∈𝒞 (𝑛 )
+
+1
+
+𝑡 BFS (𝑛 ′) .
+
+We define the transition policy 𝜋 (· | 𝑛 ) and the rerooting weight 𝑤 (𝑛 ) at node 𝑛 as: 
+
+𝜋 (𝑛 ′ | 𝑛 ) = 1
+
+𝑡 BFS (𝑛 ′)𝑍 (𝑛 ) for 𝑛 ′ ∈ 𝒞 (𝑛 ), and 𝑤 (𝑛 ) = 𝑍 (𝑛 ) .
+
+By construction, ∑︀ 𝑛 ′∈𝒞 (𝑛 ) 𝜋 (𝑛 ′ | 𝑛 ) = 1 , so 𝜋 is a proper probability distribution over actions. If 𝑛 has no children or 𝑍 (𝑛 ) = 0 (using 1/∞ = 0 ), we set 𝑤 (𝑛 ) = 0 and the policy is arbitrary. Evaluating the rooted cost of child 𝑛 ′ with respect to its immediate parent 𝑛 = par (𝑛 ′) under Eq. (5), we have 𝑑 (𝑛 ′) − 𝑑 (𝑛 ) = 1 and: 
+
+𝑐 √lts (𝑛 ≺ 𝑛 ′) = 1
+
+𝑤 (𝑛 )
+
+𝑑 (𝑛 ′) − 𝑑 (𝑛 )
+
+𝜋 (𝑛 ′ | 𝑛 ) = 1
+
+𝑍 (𝑛 ) · 1
+
+> 1
+> 𝑡 BFS (𝑛 ′)𝑍 (𝑛 )
+
+= 𝑡 BFS (𝑛 ′) .
+
+It follows that 
+
+𝑐 √lts (𝑛 ′) = min   
+
+> 𝑛 𝑘 ≺𝑛 ′
+
+𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ′) ≤ 𝑐 √lts (par (𝑛 ′) ≺ 𝑛 ′) = 𝑡 BFS (𝑛 ′) .
+
+Now consider the cumulative weight 𝑤 <𝑇 after 𝑇 node visits of √lts :
+
+𝑤 <𝑇 =∑︁ 
+
+> 𝑡<𝑇
+
+𝑤 (𝑛 𝑡 ) = ∑︁ 
+
+> 𝑡<𝑇
+
+∑︁ 𝑛 ′∈𝒞 (𝑛 𝑡 )
+
+1
+
+𝑡 BFS (𝑛 ′) .
+
+Expanding at most 𝑇 nodes generates at most 𝑏𝑇 distinct children, each assigned a unique integer rank 
+
+𝑡 BFS (𝑛 ′) ≥ 1. Therefore: 
+
+𝑤 <𝑇 ≤
+
+> 𝑏𝑇
+
+∑︁ 
+
+> 𝑘 =1
+
+1
+
+𝑘 ≤ 1 + ln( 𝑏𝑇 ) .
+
+Applying Theorem 4 (and including all ancestors of 𝑛 𝑇 in the subtask decomposition), the number 𝑇 of visited nodes upon visiting 𝑛 𝑇 is bounded by: 
+
+𝑇 ≤ 1 + 𝑤 <𝑇 max 
+
+> 𝑛 1≺𝑛 ⪯𝑛 𝑇
+
+1
+
+𝑤 (par( 𝑛 ))  
+
+> 𝑑 𝜋
+
+(par( 𝑛 ) ≺ 𝑛 )= 1 + 𝑤 <𝑇 max 
+
+> 𝑛 1≺𝑛 ⪯𝑛 𝑇
+
+𝑡 BFS (𝑛 )
+
+≤ 1 + (1 + ln( 𝑏𝑇 )) 𝑡 BFS (𝑛 𝑇 ) ,
+
+where the last inequality is because 𝑡 BFS (𝑛 ) < 𝑡 BFS (𝑛 𝑇 ) for every ancestor 𝑛 of 𝑛 𝑇 , and substituting 𝑤 <𝑇 .Solving 𝑇 ≤ 1 + (1 + ln( 𝑏𝑇 )) 𝑡 BFS (𝑛 𝑇 ) yields 𝑇 = ˜𝑂 (𝑡 BFS (𝑛 𝑇 )) , completing the proof. 
+
+# B Calculating 𝑐 √lts Efficiently 
+
+In this section we show how to efficiently calculate the √lts cost function 𝑐 √lts , reducing the naive 𝑂 (𝑑 (𝑛 )) 
+
+steps at node 𝑛 of Algorithm 1 to 𝑂 (1) in most cases — and remaining 𝑂 (𝑑 (𝑛 )) in the worst case. At each node 
+
+𝑛 , we maintain the set of ancestors whose rooted cost functions may be necessary to calculate the costs of the descendants of 𝑛 , and we discard the other ancestors. In our experiments, the average number of ancestors that need to be maintained per node is rarely more than 4, even for STP 7×7 where the solution length can exceed 1000. 22 Lemma 16. Let 𝑛 𝑘 ≺ 𝑛 𝑡 . If 𝜋 (𝑛 𝑘 )/𝑤 𝑘 ≥ 𝜋 (𝑛 𝑡 )/𝑤 𝑡 then 𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ) ≥ 𝑐 √lts (𝑛 𝑡 ≺ 𝑛 ) for every descendant 𝑛 of 
+
+𝑛 𝑡 (excluded). Proof. From Eq. (12), for every 𝑛 𝑘 ≺ 𝑛 𝑡 ≺ 𝑛 ,
+
+𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ) = 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )
+
+𝑤 𝑘 𝜋 (𝑛 |𝑛 𝑘 ) = 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )
+
+𝑤 𝑘 
+
+𝜋 (𝑛 𝑘 )
+
+𝜋 (𝑛 )
+
+≥ 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑡 )
+
+𝑤 𝑘 
+
+𝜋 (𝑛 𝑘 )
+
+𝜋 (𝑛 ) ≥ 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑡 )
+
+𝑤 𝑡 
+
+𝜋 (𝑛 𝑡 )
+
+𝜋 (𝑛 ) = 𝑐 √lts (𝑛 𝑡 ≺ 𝑛 ) ,
+
+where the first inequality follows from 𝑛 𝑘 ≺ 𝑛 𝑡 and so 𝑑 (𝑛 𝑘 ) < 𝑑 (𝑛 𝑡 ), and the second inequality is by assumption on 𝜋/𝑤 .This means that, upon visiting the node 𝑛 𝑡 , any subroot 𝑛 𝑘 with larger 𝜋/𝑤 ratio than for 𝑛 𝑡 can be discarded when calculating the costs of every descendant 𝑛 of 𝑛 𝑡 . This observation gives us our first cost-filtering algorithm, see cost_insert_subroot in Algorithm 2. 
+
+Remark 17 (𝑂 (1) complexity for binary rerooting weights) . If rerooting weights can only take the values 0 and 1 (and 𝑤 1 = 1 ), then only a single cost function subroot needs to be maintained per node: Indeed, at step 𝑡 , if 
+
+𝑤 𝑡 = 0 then 𝑐 √lts (𝑛 𝑡 ≺ · ) = ∞ (taking the limit to 0+), and if 𝑤 𝑡 = 1 then 𝑐 √lts (𝑛 𝑡 ≺ 𝑛 ) < 𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ) for every ancestor 𝑛 𝑘 of 𝑛 𝑡 .
+
+We can deduce an even more general filtering function that we apply when calculating the cost of the node. It uses the following result. 
+
+Lemma 18. Let 𝑛 𝑎 , 𝑛 𝑏 be two ancestors of a node 𝑛 . If 𝜋 (𝑛 𝑎 )/𝑤 𝑎 ≥ 𝜋 (𝑛 𝑏 )/𝑤 𝑏 and 𝑐 √lts (𝑛 𝑎 ≺ 𝑛 ) ≥ 𝑐 √lts (𝑛 𝑏 ≺ 𝑛 ),then also 𝑐 √lts (𝑛 𝑎 ≺ 𝑛 ′) ≥ 𝑐 √lts (𝑛 𝑏 ≺ 𝑛 ′) for every descendant 𝑛 ′ of 𝑛 .
+
+In other words, under these conditions, discarding 𝑛 𝑎 from the set of ancestors when calculating the costs of 𝑐 √lts (𝑛 ′) does not change the cost. 
+
+Proof. Define, for every node 𝑛 and for any two (unordered) ancestors 𝑛 𝑎 and 𝑛 𝑏 of 𝑛 ,
+
+𝑓 (𝑛 𝑎 , 𝑛 𝑏 , 𝑛 ) = 𝜋 (𝑛 ) [ 𝑐 √lts (𝑛 𝑎 ≺ 𝑛 ) − 𝑐 √lts (𝑛 𝑏 ≺ 𝑛 )] .
+
+Then 
+
+𝑓 (𝑛 𝑎 , 𝑛 𝑏 , 𝑛 ) ≥ 0 is equivalent to 𝑐 √lts (𝑛 𝑎 ≺ 𝑛 ) ≥ 𝑐 √lts (𝑛 𝑏 ≺ 𝑛 ) .
+
+Following the definition of 𝑐 √lts , we have 
+
+𝑓 (𝑛 𝑎 , 𝑛 𝑏 , 𝑛 ) = 𝜋 (𝑛 )[︂ 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑎 )
+
+𝑤 𝑎 
+
+𝜋 (𝑛 𝑎 )
+
+𝜋 (𝑛 ) − 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑏 )
+
+𝑤 𝑏 
+
+𝜋 (𝑛 𝑏 )
+
+𝜋 (𝑛 )]︂ 
+
+= 𝑑 (𝑛 )[︂ 𝜋 (𝑛 𝑎 )
+
+𝑤 𝑎 
+
+− 𝜋 (𝑛 𝑏 )
+
+𝑤 𝑏 ]︂ −[︂ 𝑑 (𝑛 𝑎 )𝜋 (𝑛 𝑎 )
+
+𝑤 𝑎 
+
+− 𝑑 (𝑛 𝑏 )𝜋 (𝑛 𝑏 )
+
+𝑤 𝑏 ]︂ 
+
+Since 𝑑 (𝑛 ′) ≥ 𝑑 (𝑛 ) for every descendant 𝑛 ′ of 𝑛 , if 𝑓 (𝑛 𝑎 , 𝑛 𝑏 , 𝑛 ) ≥ 0 and 𝜋 (𝑛 𝑎 )/𝑤 𝑎 − 𝜋 (𝑛 𝑏 )/𝑤 𝑏 ≥ 0, then necessarily 𝑓 (𝑛 𝑎 , 𝑛 𝑏 , 𝑛 ′) is also nonnegative and thus 𝑐 √lts (𝑛 𝑎 ≺ 𝑛 ′) ≥ 𝑐 √lts (𝑛 𝑏 ≺ 𝑛 ′).From Lemma 18 we can deduce an efficient filtering algorithm. If 𝑆 is the list of filtered ancestors of 𝑛 sorted by decreasing 𝜋/𝑤 , we can calculate the cost of 𝑛 while discarding ancestors that are dominated according to Lemma 18. See Algorithm 2. 
+
+Numerical Stability. The path probabilities 𝜋 (𝑛 ) often decrease exponentially fast with the depth of 𝑛 ,quickly dropping below fixed numerical precision. To avoid these issues, they should be maintained in log-space. We strongly advise doing the same for the rerooting weights and the costs. Specifically, for a node 𝑛 and ancestor 𝑛 𝑘 , the log-cost can be computed stably as: 
+
+ln 𝑐 √lts (𝑛 𝑘 ≺ 𝑛 ) = ln( 𝑑 (𝑛 ) − 𝑑 (𝑛 𝑘 )) − ln 𝑤 𝑘 + ln 𝜋 (𝑛 𝑘 ) − ln 𝜋 (𝑛 ) .
+
+To calculate the path log-probability of a child 𝑛 ′ of 𝑛 , we can then use ln 𝜋 (𝑛 ′) = ln 𝜋 (𝑛 ) + ln 𝜋 (𝑛 ′|𝑛 ) — note that these are negative values. The product mixing (a softmax) of Eq. (2) and Eq. (8) should also use standard offsetting by the maximum value, or use a readily available implementation. Similarly, the addition of 𝜀 mix in the policy Eq. (3) should be performed using a stable log-sum-exp operation ( e.g. , logaddexp in NumPy or lg+ 
+
+in Racket) — but recall that we take 𝜀 mix = 0 during optimization. 23 Algorithm 2 Efficient calculation of the cost function 𝑐 √lts by maintaining and filtering a list of ancestors at each node. See Lemma 16 and Lemma 18. 1 # S: List of a subset of the ancestors of 𝑛 𝑡 , ordered by decreasing 𝜋/𝑤 .
+
+2 # To be called upon visiting the node 𝑛 𝑡 .
+
+3 # Returns the new (still sorted) list of ancestor subroots, 
+
+4 # discarding all ancestors with larger 𝜋/𝑤 than for 𝑛 𝑡 .
+
+5 # The result of this function will then be passed to 𝑐 √lts _fast below 
+
+6 def cost_insert_subroot( 𝑆 , 𝑛 𝑡 ): 
+
+7 if 𝑤 𝑡 = 0 : return 𝑆 
+
+8 return [ 𝑛 𝑡 ] + [ 𝑛 𝑘 for 𝑛 𝑘 in 𝑆 if 𝜋 (𝑛 𝑘 )/𝑤 𝑘 < 𝜋 (𝑛 𝑡 )/𝑤 𝑡 ]
+
+910 # S: List of a subset of the ancestors of 𝑛 , ordered by decreasing 𝜋/𝑤 .
+
+11 # To be called when calculating the cost of the children of the currently visited node 
+
+12 # ( 𝑛 𝑡 in the function above), before pushing them into the priority queue. 
+
+13 # Returns: the 𝑐 √lts cost of 𝑛 and the new list of nodes for the children of 𝑛 .
+
+14 # This algorithm takes 𝑂 (|𝑆 |) steps (despite the double loop, since any element can 
+
+15 # only be discarded once). 
+
+16 def 𝑐 √lts _fast( 𝑆 , 𝑛 ): 
+
+17 𝑆 ′ = [] 
+
+18 for 𝑛 𝑎 in 𝑆 :
+
+19 # 𝑆 ′ is always sorted by increasing cost and by decreasing 𝜋/𝑤 .
+
+20 # Discard all the last elements whose cost is too large. 
+
+21 while 𝑆 ′̸ = [] and 𝑐 √lts (𝑆 ′[-1] ≺ 𝑛 ) ≥ 𝑐 √lts (𝑛 𝑎 ≺ 𝑛 ): 𝑆 ′.pop() 
+
+22 𝑆 ′.append( 𝑛 𝑎 )
+
+23 24 return 𝑐 √lts (𝑆 ′[0] ≺ 𝑛 ), 𝑆 ′
+
+Slight Improvement with Slack. In Algorithm 1, once a first solution is found at depth 𝑑 1, all nodes of depth at least 𝑑 1 can be safely pruned for efficiency. Once a second solution is found at depth 𝑑 2, we can also prune all nodes of depth at least 𝑑 2 and so on. Moreover, the solutions set can be advantageously replaced with just the current minimum-depth solution. 
+
+# C Gradients for Context Models 
+
+We provide the gradients of the per-problem loss Eq. (9) and batch loss Eq. (11). Let 𝑛 𝑇 be a solution node visited at step 𝑇 and returned by √lts (𝜋, 𝑤 ) (using the ‘behaviour’ policy 𝜋 and rerooter 𝑤 ) after 𝐸 (𝑛 𝑇 )
+
+expansions (including slack). 
+
+Policy. Recall Eq. (2). Let 𝑎 𝑡 be the action taken at node 𝑛 𝑡 ≺ 𝑛 𝑇 leading to its child 𝑛 𝑡 ′ on the solution path toward 𝑛 𝑇 , so 𝜋 ′ 
+
+> 𝑡
+
+= 𝜋 (𝑛 𝑡 ′ |𝑛 𝑡 ) = 𝑝 ×(𝑛 𝑡 , 𝑎 𝑡 ; 𝛽 ) (with 𝜀 mix = 0 during optimization). Then for all contexts 
+
+𝑐 ∈ 𝒬 (𝑛 𝑡 ) and all actions 𝑎 :
+
+𝜕 (− ln 𝜋 ′
+
+> 𝑡
+
+)
+
+𝜕𝛽 𝜋 𝑐,𝑎 
+
+= 𝑝 ×(𝑛 𝑡 , 𝑎 ; 𝛽 ) − J𝑎 = 𝑎 𝑡 K , (18) and the partial derivative with respect to 𝛽 𝜋 𝑐 ′,𝑎 for any 𝑐 ′ /∈ 𝒬 (𝑛 𝑡 ) is 0.
+
+Rerooter. At the root ( 𝑡 = 1 ), 𝑢 1 = 𝑣 1 = 1 are constants independent of the parameters. For all 𝑡 > 1, from Eq. (8): 
+
+𝜕 ln 𝑢 𝑡 
+
+𝜕𝛽 𝑤 𝑐 
+
+= J𝑐 ∈ 𝒬 (𝑛 𝑡 )K , 𝜕 ln 𝑢 𝑡 
+
+𝜕𝛽 𝑤 
+
+> depth
+
+= − ln 𝑑 (𝑛 𝑡 ) , 𝜕 ln 𝑣 𝑡 
+
+𝜕 ln 𝑢 𝑡 
+
+= 1 − 𝑣 𝑡 .
+
+Define the two per-problem normalizers (computed during the first search pass): 
+
+𝑈 = 𝑢 <𝑇 =∑︁ 
+
+> 𝑡<𝑇
+
+𝑢 𝑡 , 𝑌 =∑︁  
+
+> 𝑛 𝑗 ≺𝑛 𝑇
+
+[𝑣 𝑗 𝜋 ′ 
+
+> 𝑗
+
+]−1/ ln 𝐴 , 𝑦 𝑡 = [𝑣 𝑡 𝜋 ′
+
+> 𝑡
+
+]−1/ ln 𝐴 
+
+𝑌 ,
+
+24 where the behaviour policy (with 𝜀 mix > 0) is used inside 𝑌 and 𝑦 𝑡 to avoid division by zero. The gradients of 
+
+ln ℓ(𝑛 𝑇 ) are then: 
+
+𝜕 ln ℓ(𝑛 𝑇 )
+
+𝜕𝛽 𝑤 𝑐 
+
+=∑︁ 
+
+> 1<𝑡<𝑇
+
+𝑢 𝑡 
+
+𝑈 J𝑐 ∈ 𝒬 (𝑛 𝑡 )K −∑︁ 
+
+> 𝑛 1≺𝑛 𝑡 ≺𝑛 𝑇
+
+𝑦 𝑡 (1 − 𝑣 𝑡 ) J𝑐 ∈ 𝒬 (𝑛 𝑡 )K , (19) 
+
+𝜕 ln ℓ(𝑛 𝑇 )
+
+𝜕𝛽 𝑤 
+
+> depth
+
+= −∑︁ 
+
+> 1<𝑡<𝑇
+
+𝑢 𝑡 
+
+𝑈 ln 𝑑 (𝑛 𝑡 ) + ∑︁ 
+
+> 𝑛 1≺𝑛 𝑡 ≺𝑛 𝑇
+
+𝑦 𝑡 (1 − 𝑣 𝑡 ) ln 𝑑 (𝑛 𝑡 ) , (20) 
+
+𝜕 ln ℓ(𝑛 𝑇 )
+
+𝜕𝛽 𝜋 𝑐,𝑎 
+
+=∑︁ 
+
+> 𝑛 1⪯𝑛 𝑡 ≺𝑛 𝑇
+
+𝑦 𝑡 (︀ 𝑝 ×(𝑛 𝑡 , 𝑎 ; 𝛽 ) − J𝑎 = 𝑎 𝑡 K)︀ J𝑐 ∈ 𝒬 (𝑛 𝑡 )K . (21) For a batch 𝑆 of solved problems (Eq. (11)), each problem 𝑛 𝑇 ∈ 𝑆 contributes its gradient weighted by 𝐸 (𝑛 𝑇 )/ ¯𝐸 ,where ¯𝐸 = 1
+
+> |𝑆 |
+
+∑︀ 𝑛 ′∈𝑆 𝐸 (𝑛 ′). See Algorithm 3. 
+
+Algorithm 3 Gradient collection callback at step 𝑡 of rootLTS (see Appendix C, called from Algorithm 4). Gradients are collected only for known (previously collected) contexts; information to calculate 𝑈 and 𝑌 is assumed collected during the first pass. 1 # 𝑛 𝑡 : current node during the search, visited at step 𝑡 
+
+2 # 𝑛 𝑇 : solution node, visited at step 𝑇 
+
+3 # 𝛽 : parameter matrix (plus scalar 𝛽 𝑤 
+
+> depth
+
+)
+
+4 # 𝐺 : gradient accumulator (same structure as 𝛽 )
+
+5 # 𝜏 = 𝐸 (𝑛 𝑇 )/ ¯𝐸 : Per-problem gradient weight 
+
+6 def collect_gradients( 𝑛 𝑡 , 𝑛 𝑇 , 𝛽, 𝐺, 𝜏 ): 
+
+7 if 𝑡 < 𝑇 :
+
+8 # LSE normalizers (should be calculated during the first pass): 
+
+9 𝑈 =∑︀ 𝑗<𝑇 𝑢 𝑗 
+
+10 𝑌 =∑︀ 𝑛 𝑗 ≺𝑛 𝑇 [𝑣 𝑗 𝜋 ′ 
+
+> 𝑗
+
+]−1/ ln 𝐴 
+
+11 12 Calculate 𝑢 𝑡 , 𝑣 𝑡 as in Eq. (8) # ( 𝑢 1 = 𝑣 1 = 1 at root 𝑡 = 1 )
+
+13 if 𝑛 𝑡 ≺ 𝑛 𝑇 : # on solution path 
+
+14 let 𝑎 𝑡 be the action at 𝑛 𝑡 on the path to 𝑛 𝑇 
+
+15 𝜋 ′ 
+
+> 𝑡
+
+= 𝑝 ×(𝑛 𝑡 , 𝑎 𝑡 ; 𝛽 )(1 − 𝜀 mix ) + 𝜀 mix /|𝒞 (𝑛 𝑡 )| # behaviour policy, Eqs. (2) and (3) 
+
+16 𝑦 𝑡 = [ 𝑣 𝑡 𝜋 ′
+
+> 𝑡
+
+]−1/ ln 𝐴 /𝑌 
+
+17 # Scalar depth parameter 𝛽 𝑤  
+
+> depth
+
+gradient (for 𝑡 > 1)
+
+18 if 𝑡 > 1:
+
+19 𝐺 𝛽 𝑤  
+
+> depth
+
++= −𝜏 ×(𝑢 𝑡 /𝑈 ) ln 𝑑 (𝑛 𝑡 )
+
+20 if 𝑛 𝑡 ≺ 𝑛 𝑇 : # on solution path 
+
+21 𝐺 𝛽 𝑤  
+
+> depth
+
++= 𝜏 ×𝑦 𝑡 (1 − 𝑣 𝑡 ) ln 𝑑 (𝑛 𝑡 )
+
+22 for 𝑐 ∈ 𝒬 (𝑛 𝑡 ): # active contexts at 𝑛 𝑡 
+
+23 if 𝛽 has an entry for context 𝑐 :
+
+24 # Policy gradient (solution path only) 
+
+25 if 𝑛 𝑡 ≺ 𝑛 𝑇 :
+
+26 for 𝑎 = 1 to |𝒞 (𝑛 𝑡 )|:
+
+27 𝐺 𝜋 𝑐,𝑎 += 𝜏 ×𝑦 𝑡 ×(𝑝 ×(𝑛 𝑡 , 𝑎 ; 𝛽 ) − J𝑎 = 𝑎 𝑡 K)
+
+28 # Rerooter gradient (for 𝑡 > 1; see Eq. (19) )
+
+29 if 𝑡 > 1:
+
+30 𝐺 𝑤 𝑐 += 𝜏 ×𝑢 𝑡 /𝑈 # negative example (whole tree) 
+
+31 if 𝑛 𝑡 ≺ 𝑛 𝑇 :
+
+32 𝐺 𝑤 𝑐 += −𝜏 ×𝑦 𝑡 (1 − 𝑣 𝑡 ) # positive example (solution path) 
+
+# D Bootstrap Search-and-Learn Loop 
+
+We use a simple bootstrap loop with a fixed budget and a fixed number of bootstrap iterations. See Algorithm 4. Processing a batch of problems is done in 3 stages: • attempt to solve all problems in the batch and collect solutions, 25 Sokoban 10 5 15 21 20 12 7 1 22 819 9 2 18 23 6 4 16 24 313 17 14 11 STP 5×58 9 12 20 6 28 4 17 13 34 35 25 15 1 33 18 14 32 5 10 7 3 22 224 29 26 21 19 11 31 23 27 16 30 STP 6×624 38 3 23 25 14 17 7 48 9 34 19 32 29 42 11 5 28 20 12 39 45 40 15 16 1 27 47 18 37 44 33 43 22 31 36 2 30 10 21 86 35 41 13 26 46 4 STP 7×7    
+
+> Lights Out 7×7POLO-19 *Witness
+> (Grid) Traveling Salesman Problem
+> Rubik’s Cube Rubik’s Revenge
+
+Figure 4: Examples of each domain. 
+
+• extend the context model parameter matrix 𝛽 with new contexts collected on the solution paths, • collect the gradients and perform an optimization pass. 
+
+Sparse Contexts. For efficiency, the parameter matrix 𝛽 contains rows only for contexts that have been previously collected on found solution paths (see Line 27 of Algorithm 4). For the product mixing rule Eq. (2), this is equivalent to setting all parameters of unknown contexts to 0 ( i.e. , the uniform distribution). 
+
+# E Domains 
+
+In this section we detail the domains of the paper. An example for each domain is given in Fig. 4. For datasets that are generated with a random walk, we use a ‘pure’ random walk over the entire action set, without filtering out self-canceling pairs, and without using any other domain-specific knowledge. Also note that all actions are always valid in any state, but may result in the same state as the parent. 
+
+E.1 Sokoban (Boxoban) 
+
+Sokoban is a non-reversible domain where the player must push boxes on goal spots. Deadlocks (like pushing a box in a corner) make the game particularly challenging, and it is PSPACE complete in general [Culberson, 1999]. We consider two Boxoban settings ( 10 ×10 , 4 boxes) [Guez et al., 2018]. In Boxoban , we train on the 50k problem set (the first 50k of the 900k ‘unfiltered’ problems), and test on the standard 1000 ‘unfiltered’ test set. In Boxoban Hard , we train on the 450k ‘medium’ problem set, and test on the 3332 ‘hard’ problems. Some algorithms of the literature (in particular outside the bootstrap setting) are often trained on more problems, e.g. , ExPoSe [Mittal et al., 2023] was trained on all of unfiltered and medium (1.35M problems). The action space is the set of all four directional actions. 26 Algorithm 4 Pseudocode for the bootstrap search-and-learn loop for √lts with slack (see Algorithm 1). For simplicity and memory efficiency, the gradient collection is performed as an additional call to rootLTS —alternative implementations are possible, in particular for models with a fixed number of parameters such as neural networks. Context collection can also be implemented as replaying a solution trajectory 𝑛 1 ⪯ 𝑛 ≺ 𝑛 𝑇 so as to avoid the memory cost of keeping track of all new contexts during the first call to rootLTS .1 # problem_batch: A list of problems to solve (root nodes) 
+
+2 # 𝛽 : parameters for the policy and the rerooter 
+
+3 # budget: The computational budget for solving each problem 
+
+4 # 𝜎 : visit slack factor 
+
+5 # is_soln: is a node a solution 
+
+6 def bootstrap_rootLTS( 𝛽 , is_soln, problems, budget, n_iter, batch_size, 𝜎 = 1 ): 
+
+7 for bootstrap_iter in range(n_iter): 
+
+8 for problem_batch in make_batches(problems, batch_size): 
+
+9 process_batch( 𝛽 , is_soln, problem_batch, budget, 𝜎 )
+
+10 11 12 def process_batch( 𝛽 , is_soln, problem_batch, budget, 𝜎 ): 
+
+13 # Solve the batch of problems, collect solutions 
+
+14 solutions = {} 
+
+15 𝜋 = make_ 𝜋 (𝛽, 𝜀 mix ) # See Eq. (3) 
+
+16 𝑣 = make_ 𝑣 (𝛽 , bias=ln(budget)) # See Eq. (8) 
+
+17 for 𝑛 1 in problem_batch: # pick a root node 
+
+18 𝑤 = rob( 𝑣 ) # Robust rerooting weights. See Eq. (6) 
+
+19 𝑛 𝑇 = rootLTS( 𝜋 , 𝑤 , is_soln, 𝑛 1, budget, 𝜎 )
+
+20 if 𝑛 𝑇 :
+
+21 solutions[ 𝑛 1] = 𝑛 𝑇 # Also collect 𝑇 alongside 𝑛 𝑇 
+
+22 23 if not solutions: return 
+
+24 25 # Collect new contexts, extend parameter matrix 𝛽 ,
+
+26 # and associate new row indices with their corresponding contexts. 
+
+27 for 𝑛 1, 𝑛 𝑇 in solutions: 
+
+28 for 𝑛 such that 𝑛 1 ⪯ 𝑛 ≺ 𝑛 𝑇 :
+
+29 for ctx, row_dict in zip( 𝒬 (𝑛 ), row_dicts): # 𝒬 (𝑛 ) is assumed ordered 
+
+30 if ctx not in row_dict: 
+
+31 row_dict[ctx] = n_rows( 𝛽 ) # See Appendix F.2 
+
+32 𝛽 .extend_by_one_row() # init to 0 
+
+33 34 # Collect the gradients 
+
+35 𝐺 = [0, ...] # Reset the gradients 
+
+36 # Average expansions (collected during first pass) 
+
+37 ¯𝐸 = sum( 𝐸 (𝑛 𝑇 ) for 𝑛 1, 𝑛 𝑇 in solutions) / len(solutions) 
+
+38 # Only for solved problems 
+
+39 for 𝑛 1, 𝑛 𝑇 in solutions: 
+
+40 # perform exactly the same search again, but collect the gradients at the same time 
+
+41 rootLTS( 𝜋 , rob( 𝑣 ), is_soln, 𝑛 1, budget, 𝜎 )
+
+42 with callback: collect_gradients( 𝑛 𝑡 , 𝑛 𝑇 , 𝛽 , 𝐺 , 𝐸 (𝑛 𝑇 )/ ¯𝐸 ) # See Algorithm 3 
+
+43 on Line 5 of BFS (Algorithm 1) 
+
+44 45 # Optimization pass with Adam. Note that policy and rerooter may have different learning rates. 
+
+46 adam_update( 𝛽 , 𝐺 )
+
+27 E.2 Witness 
+
+The Witness 11 is a color-partitioning problem on a 4×4 grid that is NP-hard in general [Abel et al., 2020]. The agent controls the tip of a ‘growing snake’ and must draw a continuous line on the edges of the cells from a start position to a finish position, making sure that colors are partitioned in different rooms. The same color can be in different rooms. The snake cannot cross over itself. The Witness dataset was introduced by Orseau and Lelis [2021]. Despite being a seemingly simple problem, it appears that WA* struggles on this domain. In this domain, and by contrast to Sokoban or STP, a solution state cannot be generated directly from an initial state without finding a solution trajectory ( i.e. , without solving the problem), because the solution trajectory is contained in the solution state. The action space is the set of all four directional actions. 
+
+E.3 Sliding Tile Puzzle 
+
+The Sliding Tile Puzzle 𝑁 ×𝑁 is a classic sorting puzzle benchmark for A* and WA* algorithms, for which finding the shortest solutions within an additive constant is NP-hard in general [Ratner and Warmuth, 1986]. When the rules of the game are known, finding a solution of any length is not particularly challenging for humans. The difficulty for our bootstrap evaluation is that the learners do not have prior information about the rules (sorting the tiles), nor about the meaning of the tile numbers and their ordering. The state space is also very large, as it scales as (𝑁 2)! /2 for 𝑁 ∈ { 5, 6, 7}, that is, approximately 10 25 , 10 41 and 10 62 .For 𝑁 = {5, 6, 7}, we generate training sets of {50k, 100k, 400k} problems by shuffling at most {1000 , 1500 , 2000 }
+
+times. The test sets contain 1000 truly random problems. We generate the test sets using random placement of the tiles, with a parity check, which can make the test sets significantly more difficult than the training sets. The action space is the set of all four directional actions: Moving a tile into the blank space is equivalent to swapping the position of this tile with the blank, which can be seen as ‘moving’ the blank. 
+
+E.4 Lights Out 
+
+Lights Out 𝑁 ×𝑁 is an 𝑁 ×𝑁 board of light bulbs that can be either on or off. An action corresponds to choosing one of the positions on the board, which flips the state of the 5 light bulbs around this position (center, up, down, left, right). The goal is to switch off all the light bulbs. For theoretical results about this domain, see Anderson and Feil [1998], Fleischer and Yu [2013]; other results mentioned here are direct corollaries or have an easy proof. Solving a Lights Out 𝑁 ×𝑁 board is equivalent to solving an 𝑁 2×𝑁 2 linear system over the boolean field Z2. Alternatively, a random (solvable) board can be solved with a greedy row-by-row elimination strategy, which succeeds with probability 2𝑧 𝑁 −𝑁 where 𝑧 𝑁 is the nullity of the corresponding matrix. For 𝑁 = 7 , the nullity is 0 while for 𝑁 = 19 , the nullity is 16. That is, row-by-row succeeds with probability 1/128 for 𝑁 = 7 
+
+and with probability 1/8 for 𝑁 = 19 .Despite this, the fully observable Lights Out 19 ×19 is in some aspects still significantly more challenging to bootstrap on than for 𝑁 = 7 : the all-board action space is much larger (361 vs 49), the number of possible states is immensely larger ( 7 · 10 103 vs 6 · 10 14 ), and minimal solutions are almost 6 times longer on average (141 vs 24.5). Partial observability of POLO-19 (see Section 5.4) increases the difficulty. 
+
+Lights Out 7×7. The action space is each of the 49 positions of the board. The context model (see Algo-rithm 6) is a relative tiling over the 7×7 board with tiles of size 3×3. The training set is generated by playing at most 40 random actions from the all-lights-off state, and the number of training problems is 100k. The test set contains 1000 problems, where each of the 49 lights is pressed with 50% chance (which ensures that every initial configuration is solvable). Non-bootstrap algorithms have used Lights Out 7×7 for benchmarking [Agostinelli et al., 2019, Takano, 2023], showing they obtain very short solutions — sometimes optimally efficiently [Takano, 2023]. However, as a side note, any solution for Lights Out 7×7 can be trivially made length-optimal by keeping the set of actions with odd multiplicity. Hence, for this board size, it matters more to (learn to) solve fast than to find short solutions. While this reduction procedure can also be used to reduce solutions found for 19 ×19 , this does not guarantee the length-optimality of the resulting solution. We do not reduce solutions in the results we report. 
+
+POLO-19. See Section 5.4. The agent can easily learn to ‘move around’ by choosing an action away from its current position (which flips some light bulbs) and then immediately play again at its new position to undo the previous flips. 
+
+> 11 https://github.com/levilelis/h-levin/tree/master/problems/witness
+
+28 E.5 Rubik’s Cube and Rubik’s Revenge 
+
+Rubik’s Cube is a reversible domain that can be particularly challenging as it often requires displacing many ‘cubies’ close to the goal. Rubik’s Revenge (Rubik’s Cube 4×4×4) is substantially harder: there are 7.4 · 10 45 
+
+states, the branching factor is 24, and some states that are seemingly very close to the goal may require more than 25 moves to solve. For Rubik’s {Cube, Revenge}, we generate training sets of {100k, 1M} problems by scrambling the cube between 5 and {40, 25} times. For the test sets, the cubes are scrambled between 900 and 1000 times, which is widely considered more than enough to generate properly scrambled cubes. For Rubik’s Cube, the 12 actions are the set of all 6 face rotations, clockwise and counterclockwise. For Rubik’s Revenge, there are 24 actions (6 faces and 6 slices, clockwise and counterclockwise). This is called the quarter-turn metric (QTM). While many people today know how to solve the Rubik’s Cube by looking up so-called ‘algorithms’, learning 
+
+to solve it from scratch without prior knowledge (not even of symmetries, group theory, reversibility, etc.) is a different kind of challenge altogether. Additionally learning to find short solutions is even more challenging. DeepCubeA [Agostinelli et al., 2019] was the first machine-learning system to learn a strategy that can find short solutions with WA*, using a curriculum and dynamic programming updates based on generated solution trajectories. Recent works [Takano, 2023, Chervov et al., 2025] have made significant improvements in terms of efficiency by making better use of GPUs and using fully supervised learning on given solution trajectories (without following a curriculum). Using beam search at test time, these algorithms can find very short solutions quickly — assuming access to a GPU. While the assumptions (reversibility, supervised training) made in these works allow for efficient training, they also limit their applicability. By contrast, in the bootstrap setting, we do not assume knowledge of symmetries or reversibility, and train only from a dataset of unsolved problems. That is, in this setting, to access a solution to a hard problem, the agent must work its way up, which is an inherently non-stationary problem. 
+
+E.6 (Grid) Traveling Salesman Problem 
+
+The grid version of the Traveling Salesman Problem (TSP) [Tuero et al., 2025] is a grid-world variant of the classic shortest-path TSP problem, which is NP-hard [Garey and Johnson, 1979]. The action space is the set of all four directional actions. We use the ‘hard’ training set from Tuero et al. [2025]. Each (train or test) problem requires the salesman to travel through 12 cities on a 10 ×10 grid with ‘walls’ and go back to the first visited city. The difficulty for this grid variant resides not just in the lack of knowing the rules of the game, but also the difficulty of the dataset due to the lack of curriculum ( e.g. , fewer cities). The training set contains 20 000 problems, and the test set contains 100 problems. 
+
+# F Context Models 
+
+Context models (CM) come from the compression literature ( e.g. , Rissanen, 1983, Willems et al., 1995). Models based on CMs with geometric mixing ( e.g. , Mattern, 2013, Mahoney, 2005) are at the time of writing still the latest winners 12 of the ongoing Hutter compression prize [Hutter, 2020], which imposes a trade-off between compression ratio, program size and efficiency. In the context of bootstrap algorithms, context models were introduced by Orseau et al. [2023] as a param-eterized policy class for Levin Tree Search. They show with examples how CMs can both leverage the wisdom of the crowd, and achieve generalization and specialization at the same time. Context models have distinct properties from neural networks (NN): • Convexity: The LTS loss function (and the log-loss) is convex for CMs for given solution trajectories, allowing for convergence guarantees that are difficult to obtain with NNs. Convexity for √lts is discussed in Remark 8. • Incrementality: NNs have a fixed number of parameters, while CMs are initially empty and the number of parameters increases (up to a ceiling) as more solutions are observed. • Sparsity and Efficiency: All NN parameters are used at inference time, requiring GPUs for efficiency, while CMs are very sparse and lightweight: only a small fraction of all the parameters are used at any inference call, which is why they can run efficiently even on a single CPU core, without the overhead of GPU data transfer or heavy tensor libraries. • Simplicity: As shown in the algorithms below, the feature extraction logic is often reducible to a few lines of standard combinatorial logic ( e.g. , relative offsets or pairwise combinations). 
+
+> 12 https://github.com/kaitz/fx-cmix
+
+29 On the flip side, CMs are shallow, while NNs can (in principle) construct hierarchical representations — but this is also precisely where convexity is lost. In the following subsections, first we give some general design principles and implementation details, then we detail the context models used for each domain. 
+
+F.1 Design Principles 
+
+A context model is an ensemble of independent contextual predictors (or experts), organized into 𝑀 mutex sets 
+
+(mutually exclusive sets). At any given node in the search tree, exactly one context is active for each mutex set. The policy is derived from the product of the predictions of these 𝑀 active contexts — see Eq. (2) and Eq. (8). That is, independently of the total number of parameters in the context model, at every inference call only 𝑀 ×(𝐴 + 1) + 1 parameters are used — 𝑀 ×𝐴 parameters for the policy, where 𝐴 is the number of actions, and 𝑀 + 1 parameters for the rerooter, including the scalar 𝛽 𝑤 
+
+> depth
+
+.The design of a single mutex set follows a trade-off between generalization and specialization . Consider Sokoban, where each cell that does not contain the agent can take 5 values (empty, wall, goal, box, box on goal), and a cell with the agent can take 2 values (agent, agent on goal). A small mutex set that looks at the agent’s cell and the cell just above thus has a cardinality of 5×2,that is, exactly one of 10 different contexts is active for this mutex set in any Sokoban state. This implies that the data observed for training (each state on a found solution path) is partitioned among these contexts: Each context sees 1/10 of the training data on average (assuming uniform partitioning). Since each context of each mutex set has its own set of parameters, a mutex set with small cardinality will train fast, and can help bootstrap in the early stages. However, such a mutex set also bears little information and may not help much in the later stage of bootstrapping where a more precise policy is required. A larger mutex set , by contrast, can be very specific and help learn a precise policy. For example, a mutex set that looks at a tile of 3×3 cells centered on the agent has cardinality 58×2 = 781 250 .13 Each of these contexts is more specialized and can thus help learn a more precise contextual policy. However, the training data for this mutex set is now partitioned among (at most) 781 250 contexts, which means that a lot more data will be required to train all these contexts than to train the contexts of the small mutex set. As a consequence, for Sokoban, a mutex set of size 5×5 centered on the agent is likely far too specific, as its cardinality is 524 ×2 ≈ 1.2 · 10 17 . Unless the distribution of these contexts in the training data is highly non-uniform, this mutex set only brings noise to the learner. It is possible (and useful) to combine more general and more specialized mutex sets into a context model, so as to leverage the ‘wisdom of the crowd.’ The product mixing and learning will figure out which are more useful (see Figure 1 in Orseau et al., 2023). However, increasing the number of mutex sets 𝑀 comes at a cost. First, the computational effort to calculate the product mixing scales linearly with 𝑀 . Second, since we set the Adam learning rates proportionally to 1/𝑀 ,a large number of mutex sets can slow down overall learning. Observe that these design principles are based on the input representation of the domain, and not particularly on the logic of the domain. 
+
+F.2 Implementation Details 
+
+A context model function ( e.g. , Algorithm 6) returns a list of integers — one per active context, i.e. , one per mutex set. To generate these integers uniquely from raw feature values, we use a helper function ctx_code which performs mixed-radix encoding:  
+
+> def ctx_code(ints, sizes): code = 0 for i, s in zip(ints, sizes): code = code
+
+× s + i return code 
+
+Here sizes are feature cardinalities, and each feature value i is assumed to be in {0, . . . , s − 1}. We will omit the  
+
+> sizes
+
+argument in the context model algorithms below for brevity, as it can easily be derived from the domain definition. We ensure the resulting integer, called the context code , fits within 53 bits without collisions — a mutex set with more than 253 possible contexts is likely far too specialized, see Appendix F.1. The context code is independent of the parameter matrix 𝛽 . Each context code is mapped to a row in 𝛽 
+
+only if the context is known (observed in a training solution, see Algorithm 4). Parameters 𝛽 𝑐, · for unknown contexts are implicitly 0, which is also the value for new known contexts. This separation between ctx_code   
+
+> 13 In reality the distribution is rarely uniform and many of these contexts may never be observed, that is, the effective cardinality of the mutex set may be much smaller than its cardinality.
+
+30 and row_dict allows for extending the parameter matrix 𝛽 with new rows (see Algorithm 4) without having to sort them to fit the code order. Moreover, only the parameter matrix and row_dicts need to be saved when checkpointing the model, since ctx_code is fixed. This ensures that the number of parameters in memory grows with the effective cardinality of the mutex sets, rather than with their maximum cardinality. To perform this mapping efficiently, we maintain one dictionary row_dicts[i] for each mutex set index i:
+
+> # Collect context codes (via ctx_code) for the current state
+> codes = sokoban_CM(sokoban_state)
+> # Map codes to matrix rows using the specific dictionary for each mutex set. # Unknown contexts are skipped (implicitly 0 parameter value).
+> rows = [row_dict[c] for row_dict, c in zip(row_dicts, codes) if c in row_dict]
+
+The list rows is then used to calculate the product mixing for the rerooter and for the policy (Eqs. (2) and (8)). 
+
+F.3 Context Models for the Domains 
+
+The context models used in this paper are largely generic and require minimal domain-specific tuning. For grid-based domains, the same relative tiling scheme applies to Sokoban, Witness, and the Sliding Tile Puzzle. For Rubik’s variants, both use the same all-pairs model. The only domain-specific knowledge is the choice of which features of the state to expose to the context model ( e.g. , tile values for grids, cubie orientations for Rubik’s), which is a natural encoding of the state. All context models are augmented with one additional mutex set for the last action (or none ) leading to the current node from its parent, except Lights Out 7×7 where it bears no information, and The Witness where it is replaced with the goal position. For Sokoban, it is the last action for non-push moves, or none otherwise. This can help the learner avoid undoing its last action, for example. Note that the order of the collected contexts matters ( i.e. , list instead of set), and the index of a context in the list bears information. That is, if the collected contexts are [125, 233] , the product mixing will use different parameters than for the collected contexts [233, 125] .The number of mutex sets for each domain is given in Table 5. 
+
+F.4 Grid-based Domains and Relative Tiling 
+
+Orseau et al. [2023] propose a generic operator for 2D grid-based domains called relative tiling . It extracts features from rectangular regions relative to a reference position. The context models for Lights Out, POLO-19 and TSP each use a single 3×3 relative tiling centered on the board, the last light switch and the agent (respectively), hence spanning a 7×7 window ( 5×5 for POLO-19). We provide the Python-like pseudocode in Algorithm 5. The original LTS+CM context models for Sokoban, Witness and STP 5×5, as well as those for Lights Out and TSP all use relative_tiling — see Algorithm 6. 
+
+F.5 Sliding Tile Puzzle 𝑁 ×𝑁 
+
+The original STP 5×5 context model (see Algorithm 6) does not scale well to STP 7×7. Indeed, RT(2, 2, 3, 3) 
+
+generates 36 mutex sets, each of maximum cardinality (7 2)! /(7 2 − 4)! ≈ 5 · 10 6 contexts (vs about 3 · 10 5 for the 
+
+5×5). Following the design principles Appendix F.1, this may partition the data between the contexts more than 10 × more than for the 5×5, slowing down learning considerably and increasing the number of parameters unnecessarily. Following the success of the simple ‘all-pairs’ context model for Rubik’s Cube, we propose a simpler context model for STP, not based on tiling but merely on pairing cells: i) pairing each cell content with the location of the blank (global unary cells), ii) pairing cells together within a 3×3 window around the blank (local pairs of cells). With this design, both the number of mutex sets grows linearly with the size of the board (𝑁 2), and the cardinality of the mutex sets scales quadratically ( 𝑁 4, vs 𝑁 8 for the 2×2 tilings of ‘orig’). For STP 7×7, each mutex set has at most 49 2 contexts — which is a strong reduction from 5 · 10 6. See Algorithm 7. 
+
+F.6 Rubik’s Cube and Rubik’s Revenge 
+
+The context model for both Rubik’s Cube and Rubik’s Revenge is the ‘all-pairs’ model (Algorithm 8), originally introduced in LTS+CM [Orseau et al., 2023] for Rubik’s Cube. For Rubik’s Revenge, this generates (︀ 56 2)︀ = 1540 
+
+mutex sets. Note that in Rubik’s Revenge the visual ambiguity of edges and centers is reflected by cubies sharing the same cubie number. 31 Problems Source / Gen. Budget Domain 𝐴 𝑀 Train Test Train Test Boot. Batch Train Test 
+
+Standard benchmarks 
+
+Boxoban Hard 4 110 450k 3 332 [Guez et al., 2018] 1 1k 20k 3M Boxoban 4 110 50k 1k [Guez et al., 2018] 3 1k 20k 3M The Witness 4 126 50k 1k [Orseau and Lelis, 2021] 3 1k 20k 300k STP 5×5 (orig) 4 102 50k 1k [3..1k] unif. 3 1k 20k 300k STP 5×5 4 62 50k 1k [3..1k] unif. 3 1k 20k 300k STP 6×6 4 73 100k 1k [3..1.5k] unif. 3 1k 20k 300k STP 7×7 4 86 400k 1k [3..2k] unif. 3 1k 20k 3M Rubik’s Cube 12 191 100k 1k [5..40] [900..1k] 3 1k 20k 300k Lights Out 7×7 49 25 100k 1k [2..40] unif. 3 1k 20k 300k 
+
+Data efficiency ( @3k )
+
+Boxoban @3k 4 110 3k 1k [Guez et al., 2018] 3 250 20k 3M STP 5×5 @3k 4 62 3k 1k [3..1k] unif. 6 250 20k 300k Rubik’s Cube @3k 12 191 3k 1k [5..40] [900..1k] 6 250 20k 300k 
+
+Length generalization 
+
+STP 5×5 L40 4 62 50k 1k [3..40] unif. 3 1k 20k 300k Rubik’s Cube L10 12 191 100k 1k [5..10] [900..1k] 1 1k 20k 300k Rubik’s Revenge L25 24 1 541 1M 1k [5..25] [900..1k] 3 1k 20k 300k 
+
+Partial observability ( 5×5 local window) 
+
+POLO-19 25 10 100k 1k [5..500] unif. 3 1k 20k 300k 
+
+Bootstrapping difficulty 
+
+Grid TSP 4 26 20k 100 [Tuero et al., 2025] 3 250 500k 300k Table 5: Table of domain specifications. 𝐴 is the number of actions (branching factor); 𝑀 is the number of mutex sets; 
+
+Problems Train is the number of problems to bootstrap on; Problems Test is the number of held out test problems; 
+
+Source / Gen is the provenance of the datasets: [3..1k] means that the problems are generated with a random walk from the solution state of between 3 actions and 1000 actions, ‘unif’ means the initial state is generated uniformly (see Appendix E for more details); Boot. is the number of bootstrap iterations; Batch is the number of problems per mini-batch during training; Budget is the maximum number of node visits before the visit slack factor. 
+
+Algorithm 5 Relative tiling. Returns a list of active context codes, extracted from a grid relative to (row0 , col0) . It generates (2 row_dist + 2 - row_span) ×(2 col_dist + 2 - col_span) mutex sets. If each cell can contain 𝑉 distinct values, the maximum number of contexts per mutex set (the cardinality of the mutex set) is 
+
+𝑉 row_span ×col_span .1 # board: the state of the grid-world environment. 
+
+2 # row0, col0: Reference location (e.g., agent or blank tile). 
+
+3 # row_dist, col_dist: Range of offsets for the top-left corner of the tile. 
+
+4 # row_span, col_span: Size of the extracted features. 
+
+5 # pad_value: padding value. 
+
+6 # Returns list of active context codes. 
+
+7 def relative_tiling(board, row0, col0, row_span, col_span, row_dist, col_dist, pad_value): 
+
+89 # Helper: Extracts a single flattened context vector for a tile at (r, c) 
+
+10 def get_tile_context(r, c): 
+
+11 ctx = [board[row, col] if in_bounds(board, row, col) else pad_value 
+
+12 for row in range(r, r + row_span) 
+
+13 for col in range(c, c + col_span)] 
+
+14 return ctx_code(ctx) 
+
+15 16 # Generate context codes for every valid tile offset 
+
+17 return [get_tile_context(r, c) 
+
+18 for r in range(row0 - row_dist, row0 + row_dist + 2 - row_span) 
+
+19 for c in range(col0 - col_dist, col0 + col_dist + 2 - col_span)] 
+
+32 Algorithm 6 Original context models for Sokoban, Witness, STP 5×5 from Orseau et al. [2023], along with the context models for Lights Out and TSP. 1 # All return the list of active context codes, one per mutex set. 
+
+23 # row0, col0: position of the agent. 
+
+4 def sokoban_CM(board, row0, col0): 
+
+5 # Helper function for clarity 
+
+6 def RT(r_span, c_span, r_dist, c_dist): 
+
+7 return relative_tiling(board, row0, col0, r_span, c_span, r_dist, c_dist, pad_value=wall) 
+
+89 return (RT(3, 3, 4, 4) + RT(2, 4, 2, 3) + RT(4, 2, 3, 2) + 
+
+10 RT(2, 2, 2, 2) + RT(1, 2, 1, 1) + RT(2, 1, 1, 1)) 
+
+11 12 # row0, col0: position of the tip of the ‘snake’. 
+
+13 # Each board cell pairs its snake-path (‘dots’) and color-grid values (as in LTS+CM). 
+
+14 def witness_CM(board, row0, col0): 
+
+15 def RT(r_span, c_span, r_dist, c_dist): 
+
+16 return relative_tiling(board, row0, col0, r_span, c_span, r_dist, c_dist, pad_value=pad) 
+
+17 18 return (RT(3, 3, 4, 4) + RT(2, 2, 4, 4) + 
+
+19 RT(1, 2, 1, 1) + RT(2, 1, 1, 1)) 
+
+20 21 # row0, col0: position of the blank tile. 
+
+22 def stp5x5_CM_orig(board, row0, col0): 
+
+23 def RT(r_span, c_span, r_dist, c_dist): 
+
+24 return relative_tiling(board, row0, col0, r_span, c_span, r_dist, c_dist, pad_value=25) 
+
+25 26 return (RT(2, 2, 3, 3) + RT(2, 1, 2, 2) + 
+
+27 RT(1, 2, 2, 2) + RT(1, 1, 2, 2)) 
+
+28 29 # ‘row0’ and ‘col0’ are fixed at the center (3, 3) of the board (making it an absolute tiling). 
+
+30 def lights_out7x7_CM(board): 
+
+31 return relative_tiling(board, 3, 3, 3, 3, 3, 3, pad_value=2) 
+
+32 33 # row0, col0: location of the last action (starts at 0,0). 
+
+34 # Note that the board has size 19x19, but the agent’s field of view is 5x5. 
+
+35 def POLO19_CM(board, row0, col0): 
+
+36 return relative_tiling(board, row0, col0, 3, 3, 2, 2, pad_value=2) 
+
+37 38 # row0, col0: location of the agent. 
+
+39 def tsp_CM(board, row0, col0): 
+
+40 return relative_tiling(board, row0, col0, 3, 3, 3, 3, pad_value=wall) 
+
+33 Algorithm 7 GULP (global unary, local pairs) context model for Sliding Tile Puzzle 𝑁 ×𝑁 (the new default CM). This model does not use relative_tiling .1 # Returns the list of active context codes, one per mutex set. 
+
+2 def stp_CM_gulp(board, row0, col0): 
+
+3 # Global unary contexts: 
+
+4 # Mutex sets: 𝑁 2 (one per cell). 
+
+5 # Contexts: tile value + blank pos. 
+
+6 codes = [ctx_code([tile, row0, col0]) for tile in board] 
+
+78 # Local window for local pairs contexts: 
+
+9 # Collect values in the 3x3 window around the blank. 
+
+10 # Out-of-bounds positions map to the blank tile value (0). 
+
+11 window = [board[r, c] if in_bounds(board, r, c) else 0 
+
+12 for r in [row0 - 1, row0, row0 + 1] 
+
+13 for c in [col0 - 1, col0, col0 + 1]] 
+
+14 15 # Local pairs contexts: 
+
+16 # Mutex sets: 36 (all pairs in window around the blank). 
+
+17 # Contexts: pair of values. 
+
+18 codes += [ctx_code(p) for p in combinations(window, 2)] 
+
+19 20 return codes 
+
+Algorithm 8 All-pairs context model for Rubik’s Cube and Rubik’s Revenge (same as Orseau et al., 2023). 1 # state: list of cubies and their orientations in each location 
+
+2 # (20 for Rubik’s Cube, 56 for Rubik’s Revenge). 
+
+3 # Returns the list of active context codes, one per mutex set. 
+
+4 def rubiks_CM(state): 
+
+5 return [ctx_code(p) for p in combinations(state, 2)] 
+
+34 optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) 250 250 250 250 250 250 250 250 250 500 500 500 500 500 500 500 500 500 750 750 750 750 750 750 750 750 750 1000 1000 1000 1000 1000 1000 1000 1000 1000 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 (a) Solve rate per batch during bootstrapping. optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter optim-iter Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) Solution length (avg) (1/ √t smoothing) 250 250 250 250 250 250 250 250 250 500 500 500 500 500 500 500 500 500 750 750 750 750 750 750 750 750 750 1000 1000 1000 1000 1000 1000 1000 1000 1000 000000000200 200 200 200 200 200 200 200 200 400 400 400 400 400 400 400 400 400 600 600 600 600 600 600 600 600 600 800 800 800 800 800 800 800 800 800 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 (b) Average solution length per batch. seconds seconds seconds seconds seconds seconds seconds seconds seconds %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) %batch solved now (1/ √t smoothing) 1000 1000 1000 1000 1000 1000 1000 1000 1000 2000 2000 2000 2000 2000 2000 2000 2000 2000 3000 3000 3000 3000 3000 3000 3000 3000 3000 4000 4000 4000 4000 4000 4000 4000 4000 4000 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=1.5 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=2.5 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 slack=3 
+
+(c) Solve rate over time. 
+
+Slack 𝜎 Solved Exp. Len. Exp./Len. 1 100.0% 6 337 1 583 4.00 1.5 100.0% 3 243 1 025 3.16 
+
+2 100.0% 4 939 776 6.36 2.5 100.0% 3 821 800 4.78 3 99.1% 60 172 751 80.17 
+
+(d) Test results after the third bootstrap iteration. 
+
+Figure 5: Effect of the slack factor on bootstrapping for √lts on STP 7×7 (single fixed seed). 
+
+# G Effect of the Slack Factor 𝜎 During Bootstrapping 
+
+Figure 5 shows the effect of the slack factor 𝜎 ∈ { 1, 1.5, 2, 2.5, 3} when √lts bootstraps on STP 7×7.First, as expected, Fig. 5c shows that computation time increases linearly as we increase the slack, and Fig. 5b shows that the average solution length per batch is lower for larger slack, with diminishing returns. However, Fig. 5a reveals bootstrapping becomes more difficult as the slack increases, since the learner must constantly shorten its strategy instead of consolidating it. Moreover, on Fig. 5d we observe that the test solution length decreases also with the slack, but the average number of expansions reaches its minimum at 𝜎 = 1 .5. This demonstrates that short solutions can help efficiency. However, forcing solutions to be too short eventually increases the number of expansions, either because of capacity limitations of the parameterized context model, or because of the intrinsic complexity of the domain. 
+
+# H Effect of Learning 𝛽 𝑤 
+
+depth During Bootstrapping 
+
+To isolate the effect of learning the depth-penalty scalar 𝛽 𝑤 
+
+depth (Eq. (8)), we compare fixing 𝛽 𝑤 
+
+depth throughout bootstrapping (including 𝛽 𝑤 
+
+depth fixed to 0, which effectively removes the feature) against our default of learning 
+
+𝛽 𝑤 
+
+depth (initialized at 2) during bootstrapping on STP 5×5, Boxoban, and Rubik’s Cube. See Table 6. Removing the depth penalty ( 𝛽 𝑤 
+
+depth = 0 , first row) substantially increases both solution lengths and expan-sions across all three domains. Conversely, no single fixed value is optimal (in expansions) everywhere: STP 5×5
+
+and Boxoban favor smaller values ( 𝛽 𝑤 
+
+depth ∈ [0 .5, 1.0] ) and suffer 1.5–3× more expansions at 𝛽 𝑤 
+
+depth ∈ [2 , 3] ,whereas Rubik’s Cube achieves its fewest expansions around 𝛽 𝑤 
+
+depth = 1 .5 and continues to shorten solutions up to 3.0. Learning 𝛽 𝑤 
+
+depth adapts automatically to each domain, matching the best fixed settings in expansions at short solution lengths—and even improving on every fixed value on both metrics on STP 5×5.
+
+# I Effect of Slack Factor 𝜎 and 𝛽 𝑤 
+
+depth at Test Time 
+
+The trade-off between solution length and expansions can be controlled at test time by the slack factor and, to some extent, by modifying the learnt value of 𝛽 𝑤 
+
+depth . We ran a test sweep on Rubik’s Cube over the slack 
+
+𝜎 ∈ [1 , 4] and 𝛽 𝑤 
+
+depth ∈ [0 , 2] . See Fig. 6. Increasing the slack factor at test time 𝜎 test monotonically decreases the solution length, at the cost of a factor of 𝜎 test in the number of expansions (and in computation time). The monotone decrease is guaranteed by the branch-and-bound nature of the search within the slack window. Similarly, increasing 𝛽 𝑤 
+
+depth generally decreases the solution length, but expansions follow a U-shaped curve with a minimum around 𝛽 𝑤 
+
+depth = 0 .5, and, by contrast to the slack factor, the length improvement is not guaranteed. 35 STP 5×5 Boxoban Rubik’s Cube 
+
+𝛽 𝑤 
+
+depth Exp. Len. Exp. Len. Exp. Len. 
+
+0.0 660 393.2 629 43.3 433 248.9 learnt (0.27) 461 39.9 learnt (0.41) 455 190.2 
+
+0.5 523 230.6 421 40.4 195 98.2 1.0 526 204.9 430 39.1 180 83.1 learnt (1.09) 156 70.9 1.5 665 195.5 470 38.1 150 79.4 2.0 869 199.5 642 37.9 183 61.5 2.5 1 096 201.9 773 37.9 186 64.0 3.0 1 408 210.8 929 37.8 180 56.0 
+
+Table 6: Fixed vs. learnt 𝛽 𝑤  
+
+> depth
+
+(shaded cells) during bootstrapping on STP 5×5, Boxoban, and Rubik’s Cube (single fixed seed, 3 bootstrap iterations; all configurations solve 100% of the 1 000 test instances). The learnt values of 𝛽 𝑤 
+
+> depth
+
+correspond to their values at the end of the last bootstrap iteration—and were initialized at 2. Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) Avg. test solution length (QTM) 000000000 .5 .5 .5 .5 .5 .5 .5 .5 .5 111111111 1.5 1.5 1.5 1.5 1.5 1.5 1.5 1.5 1.5 22222222240 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 
+
+(a) Test solution length vs. 𝛽 𝑤 
+
+> depth
+
+.Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Test βw-depth Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) Avg. test expansions (log scale) 000000000 .5 .5 .5 .5 .5 .5 .5 .5 .5 111111111 1.5 1.5 1.5 1.5 1.5 1.5 1.5 1.5 1.5 22222222210² 10² 10² 10² 10² 10² 10² 10² 10² 10³ 10³ 10³ 10³ 10³ 10³ 10³ 10³ 10³ 10 ⁴10 ⁴10 ⁴10 ⁴10 ⁴10 ⁴10 ⁴10 ⁴10 ⁴                                              
+
+> 10 ⁵10 ⁵10 ⁵10 ⁵10 ⁵10 ⁵10 ⁵10 ⁵10 ⁵σ= 1 σ= 1 σ= 1 σ= 1 σ= 1 σ= 1 σ= 1 σ= 1 σ= 1
+> σ= 1.5 σ= 1.5 σ= 1.5 σ= 1.5 σ= 1.5 σ= 1.5 σ= 1.5 σ= 1.5 σ= 1.5
+> σ= 2 σ= 2 σ= 2 σ= 2 σ= 2 σ= 2 σ= 2 σ= 2 σ= 2
+> σ= 3 σ= 3 σ= 3 σ= 3 σ= 3 σ= 3 σ= 3 σ= 3 σ= 3
+> σ= 4 σ= 4 σ= 4 σ= 4 σ= 4 σ= 4 σ= 4 σ= 4 σ= 4 learnt learnt learnt learnt learnt learnt learnt learnt learnt
+
+(b) Test expansions vs. 𝛽 𝑤  
+
+> depth
+
+(log scale). 
+
+Figure 6: Test-time trade-off between solution length and search effort on Rubik’s Cube across 5 fixed trained √lts 
+
+models (1 000 test cubes scrambled 900–1 000 times; all 250 evaluations solve 100.0% of the test set). Dashed vertical line: learnt 𝛽 𝑤  
+
+> depth
+
+= 1 .21 ± 0.15 .
+
+# J Rubik’s Revenge Discovered Algorithms 
+
+Upon inspection, √lts appears to discover different types of strategies: i) solve the corners first, then centers, then edges, ii) centers first, then corners, then edges, iii) corners, edges, centers. See an example of the latter in Fig. 8. However, our rudimentary inspection did not allow for checking for more complex strategies. See Fig. 7 for a few so-called ‘algorithms’ discovered by √lts (SiGN notation, quarter-turn moves). Finishing with centers means that the learner must have found algorithms that fix the centers without disturbing (or only temporarily) the rest of the cube, such as Fig. 7b. From a learnt context model, we have extracted these algorithms from the 1000 solutions on the test set, filtering the most common repeating subsequences by number of occurrences, length and number of modified cubies. These algorithms exhibit a substantial amount of common subpatterns, and show that √lts effectively learns to decompose the problem into independent subtasks. 
+
+# K Training Curves 
+
+Training curves comparing LTS+CM ol with √lts can be found in Fig. 9. Notably, on some domains like Boxoban (@50k and @450k) and POLO-19, LTS+CM ol learns well but still struggles to reach 100% solve rate during training, while √lts reaches 100% quickly. LTS+CM ol can eventually fully solve STP 6×6, STP 7×7,and Rubik’s Cube perfectly with many more bootstrap iterations, but the rerooter clearly helps bootstrapping significantly faster. We have not been able to make LTS+CM ol solve random test instances of Rubik’s Revenge. 
+
+# L Additional Experimental Details and Results 
+
+Experimental Details. We used a single EPYC 7B13 (64 cores) server running on Linux with 240GB of RAM without GPU, similarly to LTS+CM [Orseau et al., 2023]. The global hyperparameters are given in Table 7. The model parameters are optimized with AdamW [Loshchilov and Hutter, 2019]. Let 𝑀 be the 36 2F 2D' 2F' 2D (a) Swaps 6 centers. Very frequent pat-tern. 2R' 2D R' 2D' 2R 2D R 2D' 
+
+(b) 3-way center swap: white →red, red →red, red →white. Sufficient to fix all centers. 2B 2R' 2B' 2R 2D 2R 2D' 2R' 
+
+(c) Swaps 6 centers (2 centers of the same color are also swapped). L 2U' L' 
+
+(d) Swaps 4 edges (+centers), useful to fix edges before centers. Most frequent 3 moves. D' L 2U L' D L 2U' L' 
+
+(e) Swaps 3 edges. L 2U' L' UL 2U L' UL 2U' L' U UL 2U L' 
+
+(f) Swaps 3 edges on the same face. 2B U L2U' L' U' L2U F' L' 2B' L F L' 
+
+(g) Swaps 2 pairs of edges on the same face. 2U' L' U L2U L' U L2U' L' U U L2U L' 2B U L2U' L' U' L2U F' L' 2B' L F
+
+(h) A variant of the canonical PLL par-ity algorithm. Heavy use of L 2U(’) L’ .F' F' D' F F DR D R' D' R U' R' U R' 
+
+(i) Like previous but moves the parity problem from/to the corners. 2B' D' 2B L 2U L' DL 2U' L' D' 2B' D
+
+(j) Swaps two edges at the expense of centers, all on a slice. Changes edge parity. Useful to fix edges before cen-ters. 
+
+Figure 7: Some algorithms discovered by √lts , using SiGN notation (quarter-turn moves). The move 2U denotes a turn of the second layer from the Up face (inner slice), L’ denotes a counter-clockwise turn of the Left face, etc. The sequence 
+
+L 2U(’) L’ is heavily reused in several algorithms. Most algorithms preserve edge parity (even number of inner slice turns), except (d) and (j). Note that we are not making any claim of novelty. 
+
+Hyperparameter √lts LTS+CM ol 
+
+Policy learning rate 𝜂 𝜋 2/𝑀 8/𝑀 
+
+Rerooter learning rate 𝜂 𝑤 1/𝑀 —Depth parameter 𝛽 𝑤  
+
+> depth
+
+(init, Adam LR) 2 (𝜂 = 0 .03 ) —Training visit slack (after first solution) 2×
+
+Test visit slack (after first solution) 1×
+
+Optimizer AdamW ( 𝛽 1 = 0 .7, 𝛽 2 = 0 .9, 𝜖 = 10 −8)Weight decay (policy / rerooter) 0.01 𝜂 𝜋 / 0
+
+Uniform action mixing 𝜀 mix 10 −3
+
+Parameter clipping |𝛽 | ≤ ln 10 4
+
+Table 7: Table of hyperparameters. Results throughout the paper are reported with these fixed hyperparameters. Better results (whether %solved, expansions or solution lengths) may be obtained by tuning them for specific domains. 𝑀 is the number of mutex sets. 
+
+37 Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube 000000000 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 000000000222222222444444444666666666888888888Corners Corners Corners Corners Corners Corners Corners Corners Corners Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube 000000000 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 00000000055555555510 10 10 10 10 10 10 10 10 15 15 15 15 15 15 15 15 15 20 20 20 20 20 20 20 20 20 Edges Edges Edges Edges Edges Edges Edges Edges Edges Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube 000000000 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 00000000055555555510 10 10 10 10 10 10 10 10 15 15 15 15 15 15 15 15 15 20 20 20 20 20 20 20 20 20 Centers Centers Centers Centers Centers Centers Centers Centers Centers Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Action steps Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube Di ff erences to solved cube 000000000 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 00000000010 10 10 10 10 10 10 10 10 20 20 20 20 20 20 20 20 20 30 30 30 30 30 30 30 30 30 40 40 40 40 40 40 40 40 40 50 50 50 50 50 50 50 50 50 Total Total Total Total Total Total Total Total Total Figure 8: Rubik’s Revenge solution for a single test problem: number of unsolved (wrong place or wrong orientation) cubies for corners, edges, centers, and in total. This strategy solves the corners first (around step 44), then the edges (around step 149), and finally the centers. We clearly see the step-by-step subtask structure: the agent repeatedly applies learnt macro-actions that temporarily perturb and then restore the corners while solving edges, and subsequently perturb and restore both corners and edges while solving centers. The last plot shows a linear decrease of the number of unsolved cubies, even though up to 40 cubies need to be displaced just before solving the whole cube. See Fig. 7 for examples of such macro-actions discovered by √lts .
+
+number of mutex sets in the context model (see Appendix F). We set the policy and rerooter learning rates 
+
+𝜂 𝜋 = 2 /𝑀 and 𝜂 𝑤 = 1 /𝑀 , and we found that 𝜂 𝜋 = 8 /𝑀 is globally better for LTS+CM ol . The motivation for considering 𝑂 (1 /𝑀 ) learning rates is by observing that for a simple online gradient step the ‘amount of change’ 
+
+‖𝛽 𝑡 +1 − 𝛽 𝑡 ‖1 of the parameters 𝛽 is proportional to 𝜂𝑀 for context models (see Appendix C). The policy weight decay of 𝜂 𝜋 /100 is applied only if the cumulative gradient in the batch is non-zero (due to updates being sparse for context models). The rerooter weight decay is set to 0 — we have never found it to be helpful. The parameter matrices are 𝛽 𝜋 ∈ [− ln 10 4, ln 10 4]| ^𝒬 𝜅 |× 𝐴 and 𝛽 𝑤 ∈ [− ln 10 4, ln 10 4]1+ | ^𝒬 𝜅 |, where 𝐴 is the maximum number of actions of the domain, and | ˆ𝒬 𝜅 | is the number of learnt contexts at optimization step 𝜅 . The number of bootstrap iterations is set to 3 for most domains (the 450k Boxoban set has so much data that a single iteration is more than enough). 
+
+Pruning (transposition tables). As is standard with best-first search algorithms, we use domain-independent pruning based on state equality, where subsequent visits to a state are discarded. Note that this simple pruning strategy may prevent finding a node 𝑛 *
+
+1 of minimum monotonic cost 𝑛 ↦ → max 𝑛 ′⪯𝑛 𝑐 √lts (𝑛 ′), but it always keeps at least one path to an equivalent solution node 𝑛 *
+
+2. The guarantees of Theorems 4 and 15 can still be applied to 𝑛 *
+
+2 (or whichever solution node is found first), but may in principle not be as tight as for 𝑛 *
+
+1. A ‘safe’ pruning strategy that ensures finding 𝑛 *
+
+1 would require re-expansions , but in practice this is usually not worth the computational overhead. 
+
+L.1 Grid TSP 
+
+Tuero et al. [2025] define the Grid TSP domain (see Appendix E.6) to demonstrate that their clustering-based algorithm is able to bootstrap even in the absence of any found solutions. The drawback of their approach is that the clustering algorithm is computationally expensive. By contrast, our algorithms require solutions to bootstrap, but the context models are particularly lightweight. We demonstrate this by increasing the budget to 500k node visits (by contrast to the 20k of the main text), so as to find a few initial solutions to bootstrap from. Once these are found, in 2–3 optimization iterations, both algorithms reach 100% solve rate on the bootstrapping set, leading to a speedup of almost a factor of 20 compared to the numbers reported by Tuero et al. [2025]. See results in Table 8. 38 %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved 25 25 25 25 25 25 25 25 25 50 50 50 50 50 50 50 50 50 75 75 75 75 75 75 75 75 75 100 100 100 100 100 100 100 100 100 125 125 125 125 125 125 125 125 125 150 150 150 150 150 150 150 150 150 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS Boxoban @50k 100 100 100 100 100 100 100 100 100 200 200 200 200 200 200 200 200 200 300 300 300 300 300 300 300 300 300 400 400 400 400 400 400 400 400 400 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS Boxoban @450k %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved 25 25 25 25 25 25 25 25 25 50 50 50 50 50 50 50 50 50 75 75 75 75 75 75 75 75 75 100 100 100 100 100 100 100 100 100 125 125 125 125 125 125 125 125 125 150 150 150 150 150 150 150 150 150 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS 
+
+Witness 25 25 25 25 25 25 25 25 25 50 50 50 50 50 50 50 50 50 75 75 75 75 75 75 75 75 75 100 100 100 100 100 100 100 100 100 125 125 125 125 125 125 125 125 125 150 150 150 150 150 150 150 150 150 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS STP 5×5 (orig) %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved 25 25 25 25 25 25 25 25 25 50 50 50 50 50 50 50 50 50 75 75 75 75 75 75 75 75 75 100 100 100 100 100 100 100 100 100 125 125 125 125 125 125 125 125 125 150 150 150 150 150 150 150 150 150 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS 
+
+STP 5×550 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 250 250 250 250 250 250 250 250 250 300 300 300 300 300 300 300 300 300 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS STP 6×6%Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved 250 250 250 250 250 250 250 250 250 500 500 500 500 500 500 500 500 500 750 750 750 750 750 750 750 750 750 1000 1000 1000 1000 1000 1000 1000 1000 1000 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS 
+
+STP 7×750 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 250 250 250 250 250 250 250 250 250 300 300 300 300 300 300 300 300 300 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS Rubik’s Cube %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved 500 500 500 500 500 500 500 500 500 1000 1000 1000 1000 1000 1000 1000 1000 1000 1500 1500 1500 1500 1500 1500 1500 1500 1500 2000 2000 2000 2000 2000 2000 2000 2000 2000 2500 2500 2500 2500 2500 2500 2500 2500 2500 3000 3000 3000 3000 3000 3000 3000 3000 3000 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS 
+
+Rubik’s Revenge 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 250 250 250 250 250 250 250 250 250 300 300 300 300 300 300 300 300 300 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS Lights Out 7×7Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved %Solved 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 250 250 250 250 250 250 250 250 250 300 300 300 300 300 300 300 300 300 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 
+
+> √LTS (soft) √LTS (soft) √LTS (soft) √LTS (soft) √LTS (soft) √LTS (soft) √LTS (soft) √LTS (soft) √LTS (soft)
+> √LTS (local) √LTS (local) √LTS (local) √LTS (local) √LTS (local) √LTS (local) √LTS (local) √LTS (local) √LTS (local) LTS (none) LTS (none) LTS (none) LTS (none) LTS (none) LTS (none) LTS (none) LTS (none) LTS (none)
+> √LTS (none) √LTS (none) √LTS (none) √LTS (none) √LTS (none) √LTS (none) √LTS (none) √LTS (none) √LTS (none) LTS (local) LTS (local) LTS (local) LTS (local) LTS (local) LTS (local) LTS (local) LTS (local) LTS (local)
+
+POLO-19 Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. Optim. iter. 50 50 50 50 50 50 50 50 50 100 100 100 100 100 100 100 100 100 150 150 150 150 150 150 150 150 150 200 200 200 200 200 200 200 200 200 00000000020 20 20 20 20 20 20 20 20 40 40 40 40 40 40 40 40 40 60 60 60 60 60 60 60 60 60 80 80 80 80 80 80 80 80 80 100 100 100 100 100 100 100 100 100 LTS LTS LTS LTS LTS LTS LTS LTS LTS 
+
+√LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS √LTS Grid TSP 
+
+Figure 9: Bootstrapping curves for LTS (LTS+CM ol ) and √lts on various domains. x-axis: optimization iteration; y-axis: average solve rate (%) per batch ( 1/√𝑡 moving average). The shaded area corresponds to the minimum and maximum values recorded for each algorithm, over 5 runs with different random shuffling on the training set. √lts is far more data efficient than LTS+CM ol on almost all of these domains, and successfully bootstraps to solving 100% (96% on POLO-19) on the training set, while LTS+CM ol struggles to reach even 60% on 4 out of 12 domains. 
+
+39 Algorithm %solved Expansions Length Test (ms) Train Grid TSP (20k) LevinTS (𝜋 sg ) 100.0 570.0 40.9 n/a 4h33m PHS *(𝜋 sg ) 100.0 41.9 41.7 n/a 1h15m LTS+CM ol 100.0 ±0.0 74.8 ±7.6 53.0 ±1.4 1 ±0 2m √lts (ours) 100.0 ±0.0 79.4 ±5.2 45.4 ±0.9 1 ±0 4m 
+
+Table 8: Results for Grid TSP. 
+
+# M Table of Notation 
+
+Symbol Description 
+
+Jtest K 1 if test is true, 0 otherwise. 
+
+𝒩 Set of all nodes in the search space. 
+
+𝑛 𝑡 Node visited at step 𝑡 of the underlying best-first search (usually √lts ). 
+
+par( 𝑛 ) Parent of the node 𝑛 .
+
+𝒞 (𝑛 ) Set of children of 𝑛 .
+
+𝑛 *, 𝒩 * A solution node, set of all solution nodes. 
+
+anc( 𝑛 ) Set of ancestors of node 𝑛 .
+
+𝑛 𝑎 ≺ 𝑛 𝑏 𝑛 𝑎 is an ancestor of 𝑛 𝑏 .
+
+𝑛 𝑎 ⪯ 𝑛 𝑏 𝑛 𝑎 ≺ 𝑛 𝑏 or 𝑛 𝑎 = 𝑛 𝑏 .
+
+Q Priority queue for best-first search. 
+
+𝒬 (𝑛 ) Active contexts at node 𝑛 .
+
+𝑝 × Product mixing, see Eq. (2). 
+
+𝜋 Policy, see Eq. (3). 
+
+𝜋 (𝑛 ) Path probability of reaching node 𝑛 from the root 𝑛 1 under policy 𝜋 .
+
+𝑑 (𝑛 ) Depth of node 𝑛 (𝑑 (𝑛 1) = 0 ). 
+
+𝑢 𝑡 Pre-sigmoid rerooting score at step 𝑡 , see Eq. (8). 
+
+𝑣 𝑡 Rerooting weight before robustness transformation, see Eq. (8). 
+
+𝑣 ≤𝑡 Cumulative pre-robust rerooting weight up to step 𝑡 (included). 
+
+𝑤 𝑡 Rerooting weight for node 𝑛 𝑡 , provided by the rerooter. 
+
+𝑤 <𝑇 Cumulative rerooting weight up to BFS step 𝑇 (excluded). 
+
+𝛽 𝑤  
+
+> depth
+
+Learnable scalar depth-penalty parameter of the rerooter, see Eq. (8). 
+
+𝐵 Training search budget (node visits), also serving as initial rerooter bias − ln 𝐵 .
+
+𝐸 (𝑛 𝑇 ) Number of node expansions performed upon returning a solution node 𝑛 𝑇 .
+
+𝜎 test Visit slack factor applied at test time (default 1; swept in Appendix I).  
+
+> 𝑑 𝜋
+
+LTS cost function.  
+
+> 𝑑 𝜋
+
+(𝑛 𝑏 ≺ 𝑛 𝑎 ) LTS cost function for 𝑛 𝑎 , rooted in 𝑛 𝑏 , see Eq. (4). 
+
+𝑐 √lts (𝑛 ) √lts cost function for node 𝑛 . See Eq. (5). 
+
+𝑐 √lts (𝑛 𝑏 ≺ 𝑛 𝑎 ) See Eq. (12). 
+
+𝐴 Number of actions, maximum branching factor for a given domain. 
+
+𝑀 Number of mutex sets. 
+
+𝜀 mix See Eq. (3). 
+
+𝜎 Visit slack factor. 
+
+𝛽 Parameters of the model: 𝛽 𝜋 for the policy, 𝛽 𝑤 for the rerooter. 
+
+𝜂 𝜋 , 𝜂 𝑤 Policy and rerooter learning rates. 
+
+rob( 𝑣 ) Robustness transformation of the rerooting weights 𝑣 .40

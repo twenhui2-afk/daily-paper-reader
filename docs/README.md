@@ -6,54 +6,57 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-20
-- 运行时间：2026-12-21 06:01:03 UTC+8
+- 最新运行日期：2026-12-22
+- 运行时间：2026-12-22 09:27:22 UTC+8
 - 运行状态：成功
-- 本次总论文数：11
-- 精读区：0
+- 本次总论文数：12
+- 精读区：1
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《Comet: Growing Full-Body Motion from Egocentric Observations》（6.2/10）, 《Rechecking Root-Cause Analysis Benchmark Comparisons Without Reruns》（6.2/10）, 《The exact optimum for 2-coloring cycles in one round》（6.1/10）
+- 今日共生成 12 篇推荐（精读 1 篇，速读 11 篇）
+- 精读：《HierarchicalRCA: A Multi-Agent Framework for Joint Root-Cause Diagnosis and Fault Propagation Reconstruction》（8.4/10）
+- 速读：《Triptych: Benchmarking LLM Agents on RTL Bugs with Linked Root Causes, Assertions, and Stimuli》（6.4/10）, 《Capacity and Reconstructibility of Coloring Channels》（6.4/10）, 《Search-and-Learn Faster by Rerooting Levin Tree Search》（6.3/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/20/README](/202612/20/README)
+- 详情：[/202612/22/README](/202612/22/README)
 
 ### 精读区论文标签
-- 本次无精读推荐。
+1. [HierarchicalRCA: A Multi-Agent Framework for Joint Root-Cause Diagnosis and Fault Propagation Reconstruction](/202612/22/2612.30905v1-hierarchicalrca-a-multi-agent-framework-for-joint-root-cause-diagnosis-and-fault-propagation-reconstruction)  
+   标签：评分：8.4/10
+   evidence：检索回退候选
 
 ### 速读区论文标签
-1. [Comet: Growing Full-Body Motion from Egocentric Observations](/202612/20/2612.25656v1-comet-growing-full-body-motion-from-egocentric-observations)  
+1. [Triptych: Benchmarking LLM Agents on RTL Bugs with Linked Root Causes, Assertions, and Stimuli](/202612/22/2612.26821v1-triptych-benchmarking-llm-agents-on-rtl-bugs-with-linked-root-causes-assertions-and-stimuli)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+2. [Capacity and Reconstructibility of Coloring Channels](/202612/22/2612.27023v1-capacity-and-reconstructibility-of-coloring-channels)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+3. [Search-and-Learn Faster by Rerooting Levin Tree Search](/202612/22/2612.27053v1-search-and-learn-faster-by-rerooting-levin-tree-search)  
+   标签：评分：6.3/10
+   evidence：检索回退候选
+4. [Constant-Factor Approximation for Generalized Max-Min Degree Arborescence in Quasi-Polynomial Time](/202612/22/2612.27203v1-constant-factor-approximation-for-generalized-max-min-degree-arborescence-in-quasi-polynomial-time)  
+   标签：评分：6.3/10
+   evidence：检索回退候选
+5. [Mixed Pressure--Displacement Finite-Volume Solid Mechanics: Algebraically Monolithic Formulations with Generalised Pressure Stabilisation and Jacobian-Free Newton--Krylov Solution](/202612/22/2612.27297v1-mixed-pressure--displacement-finite-volume-solid-mechanics-algebraically-monolithic-formulations-with-generalised-pressure-stabilisation-and-jacobian-free-newton--krylov-solution)  
    标签：评分：6.2/10
    evidence：检索回退候选
-2. [Rechecking Root-Cause Analysis Benchmark Comparisons Without Reruns](/202612/20/2612.26092v1-rechecking-root-cause-analysis-benchmark-comparisons-without-reruns)  
+6. [How Far Does the First Post Go? LLM and Human Diagnosis of Performance Problems Reported by FPGA HLS Developers](/202612/22/2612.27861v1-how-far-does-the-first-post-go-llm-and-human-diagnosis-of-performance-problems-reported-by-fpga-hls-developers)  
    标签：评分：6.2/10
    evidence：检索回退候选
-3. [The exact optimum for 2-coloring cycles in one round](/202612/20/2612.26328v1-the-exact-optimum-for-2-coloring-cycles-in-one-round)  
+7. [A Transaction-Identity Framework for Deterministic Timeout Root-Cause Isolation in Subsystem and SoC Verification](/202612/22/2612.27919v1-a-transaction-identity-framework-for-deterministic-timeout-root-cause-isolation-in-subsystem-and-soc-verification)  
    标签：评分：6.1/10
    evidence：检索回退候选
-4. [Scaling limits of series-parallel graphs with both vertex and edge counts](/202612/20/2612.26623v1-scaling-limits-of-series-parallel-graphs-with-both-vertex-and-edge-counts)  
+8. [Improved Consistent Release of Hierarchical Counts](/202612/22/2612.28307v1-improved-consistent-release-of-hierarchical-counts)  
    标签：评分：6.1/10
    evidence：检索回退候选
-5. [Non-crossing probability of a square-root boundary by coalescing and annihilating Brownian motions](/202612/20/2612.26655v1-non-crossing-probability-of-a-square-root-boundary-by-coalescing-and-annihilating-brownian-motions)  
+9. [Recovery of iterated antiderivatives from noisy Chebyshev coefficients and boundary moments](/202612/22/2612.28326v1-recovery-of-iterated-antiderivatives-from-noisy-chebyshev-coefficients-and-boundary-moments)  
    标签：评分：6.0/10
    evidence：检索回退候选
-6. [SEMix3D: Statistical-Energy Multiscale Mixing for Efficient 3D Medical Image Segmentation](/202612/20/2612.19456v1-semix3d-statistical-energy-multiscale-mixing-for-efficient-3d-medical-image-segmentation)  
+10. [Asymptotic Scaling of Planar Covering Routes](/202612/22/2612.20384v1-asymptotic-scaling-of-planar-covering-routes)  
    标签：评分：6.0/10
    evidence：检索回退候选
-7. [Reading Space, Learning Regions: Grounding and Policy Optimization for Medical Reasoning Segmentation](/202612/20/2612.19652v1-reading-space-learning-regions-grounding-and-policy-optimization-for-medical-reasoning-segmentation)  
-   标签：评分：6.0/10
-   evidence：检索回退候选
-8. [LesionParse: Learning 3D Lesion Segmentation from Masks and Routine Radiology Reports through Visual Understanding](/202612/20/2612.19815v1-lesionparse-learning-3d-lesion-segmentation-from-masks-and-routine-radiology-reports-through-visual-understanding)  
-   标签：评分：6.0/10
-   evidence：检索回退候选
-9. [SHINE: Uncertainty-Aware Specular Reflection Removal in Endoscopic Imaging with Cascaded State-Space Models](/202612/20/2612.19850v1-shine-uncertainty-aware-specular-reflection-removal-in-endoscopic-imaging-with-cascaded-state-space-models)  
-   标签：评分：6.0/10
-   evidence：检索回退候选
-10. [Anatomy-Guided Tokenization for 3D Medical Vision-Language Learning](/202612/20/2612.19862v1-anatomy-guided-tokenization-for-3d-medical-vision-language-learning)  
-   标签：评分：6.0/10
-   evidence：检索回退候选
-11. [Two-Dimensional versus Three-Dimensional U-Net for Ischemic Stroke Lesion Segmentation: Effects of Diffusion Input and Lesion Size](/202612/20/2612.21963v1-two-dimensional-versus-three-dimensional-u-net-for-ischemic-stroke-lesion-segmentation-effects-of-diffusion-input-and-lesion-size)  
+11. [How Much Can Stealthy Insiders Degrade a Team of LLM Agents?](/202612/22/2612.20397v1-how-much-can-stealthy-insiders-degrade-a-team-of-llm-agents)  
    标签：评分：6.0/10
    evidence：检索回退候选
 
