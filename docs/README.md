@@ -6,60 +6,54 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-24
-- 运行时间：2026-12-24 08:09:23 UTC+8
+- 最新运行日期：2026-12-25
+- 运行时间：2026-12-25 08:06:59 UTC+8
 - 运行状态：成功
-- 本次总论文数：13
-- 精读区：2
+- 本次总论文数：11
+- 精读区：0
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 13 篇推荐（精读 2 篇，速读 11 篇）
-- 精读：《ROOT: Trajectory-Guided RTL Optimization via Imitation Learning from Synthesis-Selected Rewriting》（8.2/10）, 《From Detection to Fixing: A Root-Cause-Driven Agentic Repair Framework for RTL Power Side-Channel Leakage》（8.1/10）
-- 速读：《Analytic Continuation and Roots of Subset Partition Zeta Functions》（7.6/10）, 《Uniform boundedness of roots of the $Q$-polynomial for alternating arborescent diagrams》（7.6/10）, 《What Does a Paused Writer Cost? Exact Space Bounds for Direct CAS Publication》（7.1/10）
+- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
+- 速读：《Sampling and Counting Equilibria of Nonlinear Dynamical Systems with a Jacobian-Corrected Residual Ensemble》（7.8/10）, 《Beyond the Protocol: Understanding and Addressing Issues in Model Context Protocol Application Development》（7.6/10）, 《Infinite-Delay SFDE Limit of Many-Server Queues with Positively Dependent Service and Patience Times》（7.0/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/24/README](/202612/24/README)
+- 详情：[/202612/25/README](/202612/25/README)
 
 ### 精读区论文标签
-1. [ROOT: Trajectory-Guided RTL Optimization via Imitation Learning from Synthesis-Selected Rewriting](/202612/24/2612.36620v1-root-trajectory-guided-rtl-optimization-via-imitation-learning-from-synthesis-selected-rewriting)  
-   标签：评分：8.2/10
-   evidence：检索回退候选
-2. [From Detection to Fixing: A Root-Cause-Driven Agentic Repair Framework for RTL Power Side-Channel Leakage](/202612/24/2612.37414v1-from-detection-to-fixing-a-root-cause-driven-agentic-repair-framework-for-rtl-power-side-channel-leakage)  
-   标签：评分：8.1/10
-   evidence：检索回退候选
+- 本次无精读推荐。
 
 ### 速读区论文标签
-1. [Analytic Continuation and Roots of Subset Partition Zeta Functions](/202612/24/2612.35922v1-analytic-continuation-and-roots-of-subset-partition-zeta-functions)  
+1. [Sampling and Counting Equilibria of Nonlinear Dynamical Systems with a Jacobian-Corrected Residual Ensemble](/202612/25/2612.35382v2-sampling-and-counting-equilibria-of-nonlinear-dynamical-systems-with-a-jacobian-corrected-residual-ensemble)  
+   标签：评分：7.8/10
+   evidence：检索回退候选
+2. [Beyond the Protocol: Understanding and Addressing Issues in Model Context Protocol Application Development](/202612/25/2612.38522v1-beyond-the-protocol-understanding-and-addressing-issues-in-model-context-protocol-application-development)  
    标签：评分：7.6/10
    evidence：检索回退候选
-2. [Uniform boundedness of roots of the $Q$-polynomial for alternating arborescent diagrams](/202612/24/2612.36142v1-uniform-boundedness-of-roots-of-the-q-polynomial-for-alternating-arborescent-diagrams)  
-   标签：评分：7.6/10
-   evidence：检索回退候选
-3. [What Does a Paused Writer Cost? Exact Space Bounds for Direct CAS Publication](/202612/24/2612.32075v1-what-does-a-paused-writer-cost-exact-space-bounds-for-direct-cas-publication)  
-   标签：评分：7.1/10
-   evidence：检索回退候选
-4. [An Anatomy of Agent-Specific Bugs in LLM-Based Multi-Agent Systems](/202612/24/2612.32710v1-an-anatomy-of-agent-specific-bugs-in-llm-based-multi-agent-systems)  
-   标签：评分：7.1/10
-   evidence：检索回退候选
-5. [Traceback to the Future: What Logs Add to LLM-Based Root-Cause Localization](/202612/24/2612.32895v1-traceback-to-the-future-what-logs-add-to-llm-based-root-cause-localization)  
+3. [Infinite-Delay SFDE Limit of Many-Server Queues with Positively Dependent Service and Patience Times](/202612/25/2612.35326v2-infinite-delay-sfde-limit-of-many-server-queues-with-positively-dependent-service-and-patience-times)  
    标签：评分：7.0/10
    evidence：检索回退候选
-6. [Boundary Layer Limits for Markovian Approximations of the Volterra Square-Root Process](/202612/24/2612.34446v1-boundary-layer-limits-for-markovian-approximations-of-the-volterra-square-root-process)  
-   标签：评分：7.0/10
-   evidence：检索回退候选
-7. [Infinite-Delay SFDE Limit of Many-Server Queues with Positively Dependent Service and Patience Times](/202612/24/2612.35326v1-infinite-delay-sfde-limit-of-many-server-queues-with-positively-dependent-service-and-patience-times)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-8. [The $(p,p)$ Norm of $aI+bH$: Homogeneous Obstacles, a Three-Leaf Formula, and the Critical Radius](/202612/24/2612.36272v1-the-pp-norm-of-aibh-homogeneous-obstacles-a-three-leaf-formula-and-the-critical-radius)  
+4. [Chunk Granularity and Load Tradeoffs for AllReduce on Even Square Tori](/202612/25/2612.38332v1-chunk-granularity-and-load-tradeoffs-for-allreduce-on-even-square-tori)  
    标签：评分：6.8/10
    evidence：检索回退候选
-9. [Screening Integrals and the Irregular BPZ-KZ Correspondence in Type $A_{n-1}$](/202612/24/2612.29119v1-screening-integrals-and-the-irregular-bpz-kz-correspondence-in-type-an-1)  
+5. [Boundary Laws and Phase Transitions for an All-Sibling-Pair Ising Model on Rooted Cayley Trees: Exact Low-Order Coexistence, Periodic States, and Field Folds](/202612/25/2612.38826v1-boundary-laws-and-phase-transitions-for-an-all-sibling-pair-ising-model-on-rooted-cayley-trees-exact-low-order-coexistence-periodic-states-and-field-folds)  
+   标签：评分：6.8/10
+   evidence：检索回退候选
+6. [The Hilbert--Schmidt Theorem for a Class of Infinite-Dimensional Hamiltonian Operators](/202612/25/2612.39239v1-the-hilbert--schmidt-theorem-for-a-class-of-infinite-dimensional-hamiltonian-operators)  
+   标签：评分：6.8/10
+   evidence：检索回退候选
+7. [Geometrical particle models on null curves in $(2+1)$ dimensions: Hamiltonian formulation and integrability](/202612/25/2612.39563v1-geometrical-particle-models-on-null-curves-in-21-dimensions-hamiltonian-formulation-and-integrability)  
+   标签：评分：6.7/10
+   evidence：检索回退候选
+8. [PPOC-LL: Prototype Learning-based Progressive Offset Correction for Landmark Localization in Medical Images](/202612/25/2612.25765v1-ppoc-ll-prototype-learning-based-progressive-offset-correction-for-landmark-localization-in-medical-images)  
    标签：评分：6.0/10
    evidence：检索回退候选
-10. [The Vassiliev--Karasev lower bound for the Schwarz genus of configuration spaces is sharp](/202612/24/2612.29248v1-the-vassiliev--karasev-lower-bound-for-the-schwarz-genus-of-configuration-spaces-is-sharp)  
+9. [ASUKA: Aligned Semantics and Unified Karyology Architecture for Pathology-Grounded Coarse-to-Fine Nuclei Instance Segmentation](/202612/25/2612.25777v1-asuka-aligned-semantics-and-unified-karyology-architecture-for-pathology-grounded-coarse-to-fine-nuclei-instance-segmentation)  
    标签：评分：6.0/10
    evidence：检索回退候选
-11. [Limits of Architecture-Level Metrics for Characterizing OS Behavior in SPEC CPU2026 and CPU2017](/202612/24/2612.29818v1-limits-of-architecture-level-metrics-for-characterizing-os-behavior-in-spec-cpu2026-and-cpu2017)  
+10. [HistoRefiner: Environment Reasoning on Cross-Patch Tissue Structures for Histopathology Segmentation Refinement](/202612/25/2612.25778v1-historefiner-environment-reasoning-on-cross-patch-tissue-structures-for-histopathology-segmentation-refinement)  
+   标签：评分：6.0/10
+   evidence：检索回退候选
+11. [Automated Nucleus-Level Quality Control of Cellpose Segmentations in H&E Oral Cancer Tissue](/202612/25/2612.27563v1-automated-nucleus-level-quality-control-of-cellpose-segmentations-in-he-oral-cancer-tissue)  
    标签：评分：6.0/10
    evidence：检索回退候选
 
