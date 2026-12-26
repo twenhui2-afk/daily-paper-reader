@@ -1,0 +1,588 @@
+Title: CoPaCT: Recursive BVH Prefetching for Hardware Ray Tracing
+
+URL Source: https://arxiv.org/pdf/2612.34975v1
+
+Published Time: Tue, 22 Dec 2026 07:18:41 GMT
+
+Number of Pages: 12
+
+Markdown Content:
+# CoPaCT: Recursive BVH Prefetching for Hardware Ray Tracing 
+
+# Wenbin Liao, Zengshi Wang, Zhuoyuan Yang, Chao Fu, Jun Han *
+
+Fudan University, Shanghai, China 
+
+wbliao24@m.fudan.edu.cn zswang23@m.fudan.edu.cn zhuoyuanyang22@m.fudan.edu.cn cfu19@fudan.edu.cn junhan@fudan.edu.cn *Corresponding author 
+
+## Abstract 
+
+GPU ray-tracing units can hide memory latency by advancing one ray while another waits for data. With a demand-first stack prefetcher on packed geometry, however, nearly half of all warp memory wait occurs when only one ray remains. Direct descents to internal nodes and leaf reads account for 87.8% of this one-ray wait. During bounding volume hierarchy (BVH) traversal, the Tree Traversal Prefetcher (TTP) can fetch the root of a deferred branch while the ray explores another. Even when the root arrives early, its child boxes remain untested until traversal reaches that branch. Our key insight is that a single ray can expose memory-level parallelism across BVH branches. The hardware can identify candidate reads in a deferred branch before traversal determines whether to visit it. 
+
+We propose CoPaCT, a hardware prefetcher that recursively explores deferred branches without changing traversal order. CoPaCT tests prefetched nodes against the saved ray, allowing each test to trigger further prefetches of internal nodes or leaf data. It combines requests for sibling triangles stored in the same packet and prioritizes prefetches for warps with fewer unfinished rays. Across 16 simulated path-tracing scenes, CoPaCT achieves geometric-mean kernel speedups of 2.26× over a demand-only ray-tracing unit and 1.51× over TTP, including the benefits of geometry packing. At matched layout, selector timing and demand priority, CoPaCT achieves a 1.152× geometric-mean speedup over TTP-Group, the packed TTP baseline. 
+
+## 1 Introduction 
+
+A GPU can trace millions of rays in a frame, yet a single ray can keep an entire warp waiting. Consider two neighboring pixels in a reflection [1]. One ray hits a wall. The other passes through a window and continues searching the room beyond. Even rays that start close together can take very different paths [5, 6]. A hardware ray-tracing unit (RTU) [2–4] can advance these rays independently, but the warp retains its RTU context until its last ray finishes. To find the nearest surface beyond the window, the RTU de-scends a bounding volume hierarchy (BVH). For each child, an internal node stores an address and a box enclosing the geometry in that branch. A ray that misses the box can skip the entire branch. Crossing the box makes the branch a candidate. The ray may still miss every surface inside it. The RTU must read each node before it can test the boxes of its children. Successive cache misses can therefore delay the ray at every level. Treelet Prefetching [7] anticipates future reads by fetching groups of nearby nodes. The Tree Traversal Prefetcher (TTP) [8] draws on decisions the RTU has already made for this ray. When a ray crosses several child boxes, depth-first traversal follows one branch and saves the others on the ray’s stack. Each stack entry gives TTP the address of a deferred node. TTP can fetch that node while the ray explores the current branch. (a) Warp memory wait with stack prefetching        
+
+> Total One ray 49.9% 2–32 rays 50.1%
+> One ray Direct descents + leaf reads 87.8% 12.2%
+
+(b) Early access to C1’s child X X Read issued Time  
+
+> PC0 C1
+
+X      
+
+> Visit first On stack Demand Visit C0 Visit C1
+> TTP Test C1
+> X
+> CoPaCT Test C1
+> X
+> Retest C1
+> C1 arrives C0 ends
+
+Figure 1: (a) The lower bar expands the one-ray share of warp memory wait under TTP-Group. (b) In this example, both designs fetch C1 early and traversal later visits it. The markers show when each issues the read of X. Timing is schematic. 
+
+While one ray waits for data, the RTU can often advance another ray in the same warp. Each ray that finishes removes one oppor-tunity to hide a miss. We measure warp memory wait , the cycles a warp spends waiting for demand data with no other work ready. We profile 16 path-tracing scenes using TTP-Group, a demand-first stack prefetcher operating on packed triangle data. Across these scenes, 49.9% of all warp memory wait occurs with just one ray left 
+
+(Figure 1(a)). With one ray left, we can attribute each waiting cycle to a single read. Two kinds of reads account for 87.8% of this wait. The ray either descends directly to an internal node ( Downward ) or fetches primitive data at a leaf ( Leaf ). Both can stall the ray immediately after a successful stack prefetch. Figure 1(b) shows how a direct descent can incur this delay. The ray crosses the boxes of both children of P. Our RTU visits matching children in stored order. C0 comes first in P, so the RTU enters C0 and saves C1 on the stack. Here the ray misses all geometry in C0, so it still visits C1. TTP uses that stack entry to fetch C1. The timeline begins when C1 arrives, well before traversal finishes C0. The box and address of C1’s child X are now in the cache, yet no stack entry names X. When traversal finally reaches C1, it tests the box of X and descends directly to X without ever pushing it. A cache hit on C1 can thus lead straight to a stall on X. 
+
+Our key insight is that a single ray exposes memory-level paral-lelism across BVH branches despite the serial dependencies along each path. A hit in C0 can determine whether the ray will enter C1. As soon as C1 returns, the RTU can already determine which children the ray might need by testing their boxes against a saved copy of the ray. The read of X still depends on C1, but both reads can overlap work in C0. 
+
+> 1arXiv:2612.34975v1 [cs.AR] 21 Dec 2026
+
+(a) One ray, three instances (b) BVH and triangle records          
+
+> Instance B Instance C
+> Instance A
+> C0 C1
+> T0 T1 T2 T4 T3
+> Ray
+> Hit
+> Intersected triangle box Triangle selected for testing
+> TLAS BLAS Triangle records
+> R
+> A Transform + pointer
+> CBPB root C0 direct C1 saved
+> T0 Miss
+> T1 Skipped
+> T2 Miss
+> T3 Skipped
+> T4 Hit
+> A and C share the BLAS rooted at P.
+
+(c) Logical demand reads and traversal stack Traversal order 
+
+> Demand read RTU work Traversal stack Access class
+> R
+> Test bounds
+> Downward
+> empty
+> Instance A
+> Transform ray
+> Instance
+> empty
+> P
+> C0, C1 boxes
+> Downward
+> C1
+> Push
+> C0
+> T0–T2 boxes
+> Downward
+> C1
+> TTP peek
+> T0
+> Miss
+> Leaf
+> C1
+> Hold
+> T2
+> Miss
+> Leaf
+> C1
+> Pop
+> C1
+> T3, T4 boxes
+> Upward
+> empty
+> T4
+> Hit
+> Leaf
+> empty
+
+Figure 2: A closest-hit query with separate triangle records. (a) The ray misses T0 and T2 but hits T4. (b) Instances A and C share a BLAS. (c) Eight logical reads in traversal order. For clarity, the stack row shows only the deferred internal node C1. TTP peeks at C1 when the RTU selects C0 and leaves C1 on the stack. 
+
+We build on this insight with CoPaCT, a hardware prefetcher that uses spare box-test slots to explore deferred branches. In Figure 1(b), CoPaCT issues the read of X before C0 finishes. When X returns, the same test can expose another node or a block of triangle data. These early tests guide prefetching alone. Demand traversal retains its original order and retests C1 with the latest hit distance. A closer hit may leave a prefetch unused. Recursive lookahead can expose new candidates faster than the RTU can issue reads. A returning node may reveal several children while its siblings still await issue. With limited tracking space, the RTU may have to discard a useful candidate. At a leaf, the RTU can often track several candidates together. CoPaCT groups sibling triangles into a memory block called a packet . When one ray selects two triangles in a packet, the RTU recognizes their common address and tracks the fetch in a single entry. This leaves room for another branch even if no other ray visits the leaf. The concentration of wait near warp completion guides which requests to issue first. Delaying discovery until only one ray remains would lose much of the time available for prefetching. CoPaCT starts looking ahead while many rays are active. When requests compete for an idle port, it favors the warp with fewer unfinished rays. A request can gain priority as its warp approaches completion. We compare CoPaCT with TTP-Group using the same packet lay-out, selector timing and port priority. The stack prefetcher prevents more misses on returns to deferred branches. CoPaCT prevents more misses on direct descents and leaf reads. Warps finish sooner on average in every scene, even in the 11 where total misses rise. We make three contributions. 
+
+• We identify a common source of delay at warp completion. Under TTP-Group, a single ray waiting for a direct descent or leaf data accounts for 43.8% of all warp memory wait (Section 3). 
+
+• We introduce CoPaCT, which tests returning nodes against saved rays to expose dependent reads across branches. It tracks nodes per ray, shares leaf reads by packet and priori-tizes warps near completion (Section 4). 
+
+• CoPaCT delivers geometric-mean (GM) kernel speedups of 2.26× over the baseline RTU and 1.51× over TTP. Both gains include packing. With the same layout and selector timing, it achieves 1 .152 × over TTP-Group (Section 6). 
+
+## 2 Background 2.1 BVH Organization and Traversal 
+
+Figure 1(b) shows a direct descent from C1 to an internal node X. Figure 2 shows the leaf case. Here C1 holds the boxes and addresses of triangles T3 and T4. We follow a closest-hit query from the root to T4. In Figure 2(a), the RTU must establish that no surface closer than T4 intersects the ray. A ray–box test [9] excludes instance B and all its triangles at once. In instance A, the ray crosses the boxes of T0 and T2 but misses both triangles. A ray–triangle test [10] confirms the actual hit on T4. A two-level BVH organizes these tests [11]. The top-level accel-eration structure (TLAS) bounds instances in world space. Each mesh has a bottom-level acceleration structure (BLAS) in local co-ordinates [12]. In Figure 2(b), instances A and C place the same mesh at different scales. Their records point to the same BLAS root P but specify different transforms from world to mesh coordinates. Figure 2(c) follows the ray through eight logical demand reads. The baseline stores each triangle in a separate record. A logical read can span several cache sectors. We classify reads by the record fetched and, for internal nodes, by how the ray reaches it. 
+
+Entering the mesh (reads 1–3). The RTU reads the TLAS root R and tests the instance boxes. Only A survives. The RTU reads A’s record, transforms the ray and fetches P. Both R and P start a descent and belong to the Downward class. The intervening read of A belongs to the Instance class.      
+
+> 2(a) Warp cycles (b) Memory wait with one ray left
+> Wait Other Downward Leaf Pooled 87.8%
+> 0100M 200M
+> Rays Wait
+> 5–32
+> 41.6%
+> 2–4
+> 72.7%
+> 1
+> 87.6%
+> 0% 50% 100%
+> Robot Bath Park WKND Spon Chest Party Forest Car Spring Fox Lands Bunny Carn Ship Refl
+> Pooled
+
+Figure 3: Warp memory wait under TTP-Group. (a) Resident warp-cycles by unfinished rays. Labels below the bars give the fraction spent waiting. (b) Breakdown of one-ray wait. The pooled bar weights scenes by waiting cycles. 
+
+Descending into C0 (reads 4–6). The ray crosses both boxes at P. The RTU pushes C1 and takes C0 directly, another Downward read. Of the three child boxes in C0, only those of T0 and T2 intersect the ray. The RTU reads these two triangles in turn. Both tests miss. We classify all reads of triangle or procedural primitive data as Leaf ,including those that follow a stack pop. 
+
+Resuming at C1 (reads 7–8). The RTU pops C1 and reads it with-out revisiting P. We call the read of a deferred internal node Upward .In C1, the ray crosses only T4’s box. The RTU reads T4 and confirms the hit. With the stack empty, it can return T4 as the closest hit. A closer hit in C0 could eliminate reads 7 and 8. Each accepted hit tightens the distance bound 𝑡 hit . If the ray enters C1 beyond this bound, the RTU skips the entire branch. A query that accepts the first hit can terminate even earlier. 
+
+## 2.2 Hardware-Accelerated Ray Traversal 
+
+Each streaming multiprocessor (SM) in our model has one RTU. The RTU retains a warp’s context until its last ray finishes. It tracks each ray’s origin, direction, distance bound, current hit and stack independently, so one ray can advance while another waits. The upper half of Figure 4 shows the demand path of the baseline RTU (B0). For a ready ray, traversal control places the next address, ray identifier and record type in the demand queue. The RT port sends the read to the SM’s shared L1 data cache (L1D), outside the RTU. L1D can merge requests for the same missing data. On return, the response router uses the ray identifier to recover the context and the record type to select a unit. The transform unit handles instances, the box unit tests children of internal nodes and the triangle unit tests raw triangles. Only the packed layout uses the decoder in Figure 4 (Section 4.2). Each result guides the next demand read. In Figure 2(c), the RTU learns that it must visit C1 only after T2 misses. It has known C1’s address since the test at P. A prefetcher can use this interval to bring C1 into L1D. 
+
+## 2.3 BVH Prefetching 
+
+Treelet Prefetching [7] fetches nearby nodes together. One predic-tion can cover several levels if the ray follows the predicted subtree. TTP [8] uses the ray’s own stack to find branches that have already passed a box test. In Figure 2(c), pushing C1 resets TTP’s pop count. The RTU takes C0 directly, avoiding an immediate push and pop. We count this selection as the first logical pop for TTP. The blue label in the C0 column marks the peek at C1. C1 stays on the stack through the tests of T0 and T2. Successive pops allow TTP to inspect more entries (Section 5.3). The peek identifies a prefetch candidate. The read gains a head start only when the RT port issues it. If C1 arrives before demand and remains in L1D, the eventual demand hits. A demand that arrives during the fill can still join the outstanding request. In either case, the stack entry names C1 alone. The address and box of T4 arrive with C1, but TTP waits for demand traversal to test that box. Since T4 is the only child that passes, the RTU reads T4 directly. Its address never appears on the stack. The same limitation applies to X in Figure 1(b). A stack entry can expose either a deferred node or a deferred triangle. A direct descent to X and a direct leaf read of T4 both bypass the stack, even when TTP fetches their parent well in advance. 
+
+## 3 Motivation 
+
+On the original layout, TTP reduces the mean L1D miss rate for Upward reads from 43.2% to 11.9% relative to an RTU without prefetching. Deferred leaves can also appear on the stack, and their access class benefits as well. The overall Leaf miss rate drops from 46.6% to 26.9%. For Downward reads, the rate barely changes, from 50.54% to 50.46%. The cost of the remaining misses depends on how much work the warp can do while they are in flight. 
+
+## 3.1 Memory Stalls Near Warp Completion 
+
+A miss on one ray can overlap work on another. We count a cycle of warp memory wait when a resident warp awaits demand data and has no selected demand, intersection work or ready read. We count the warp once, regardless of how many rays are waiting. A cache rejection counts as a structural stall. Other warps can advance during either stall. We measure the stalls that remain when TTP-Group prefetches from the traversal stack. It uses the same packet layout, decoder and two-stage selector timing as CoPaCT (Table 3). We pool warp-cycles across the 16 scenes in Table 2. Figure 3(a) groups resident warp-cycles by the number of un-finished rays. This count measures the work available for overlap, even for warps that enter the RTU with few active lanes. The full height of each bar shows how long warps spend in that group. The one-ray state alone occupies 39.0% of all resident warp-cycles with at least one unfinished ray. The dark portion shows how much of that time goes to memory wait. With 5–32 rays left, warps wait in 41.6% of resident cycles. This fraction rises to 72.7% with 2–4 rays and 87.6% with one. The ordering holds in every scene. The two effects compound. Warps spend a substantial part of their residence with one ray left, and memory stalls occupy most of that interval. Of 397.72 million waiting warp-cycles, 320.64 million 
+
+> 3
+
+RTU B0 demand path Reused units Packed only CoPaCT prefetch engine State / control        
+
+> Per-ray state
+> Ray context
+> Ray, hit, bound
+> Traversal stack
+> Deferred nodes
+> Traversal control
+> Enter BLAS Update hit Select next node
+> Read Update Push Pop
+> Address Demand queue RT port
+> Ray processing units Response router
+> Ray ID, type
+> Ray transform
+> Root + ray Instance
+> Triangle test Decode
+> Hit / miss Leaf
+> Ray–box tests
+> Box hits Node
+
+SM L1D      
+
+> Shared cache
+> MSHRs
+> §4.1 Recursive lookahead §4.2 Packet sharing §4.3 Issue and retirement
+> Ray snapshots
+> For later box tests
+> Hint generator
+> One per box hit
+> Saved ray 4Node ready + spare box slot
+> Prefetch frontier
+> Track nodes per ray
+> Merge by packet address
+> 1
+> Sector selector
+> Idle port + free tag
+> Return tags
+> 2
+> Live only 3
+> Helper return
+
+Figure 4: The RTU shares its RT port and box unit between the demand path (top) and the CoPaCT prefetch engine (bottom). The SM’s L1D is external. Only packed triangles use the decoder. The engine records a box hit (1), issues a sector (2), tracks its return (3) and tests the complete node with the saved ray (4). C0 Demand traversal C1 Early box test   
+
+> T1 T0 T2 T4 box
+> T3 box Ray
+> Testing T0 and T2 T4 can be prefetched
+
+Figure 5: One ray across two branches. While demand tests T0 and T2 in C0, an early box test in C1 makes T4 a prefetch candidate. A hit closer than the entry to C1 would leave this prefetch unused by the ray. 
+
+occur with four or fewer rays left, including 198.34 million with just one. 
+
+Observation 1. 80.6% of all warp memory wait occurs with 
+
+four or fewer rays left. The one-ray state alone accounts for 
+
+49.9% of the total. 
+
+## 3.2 Memory Accesses of the Last Ray 
+
+Observation 1 directs our attention to the last ray. Its waiting cycles also let us identify which reads hold up the warp. With several rays outstanding, a single waiting warp-cycle can coincide with reads from different access classes. With one ray left, we can attribute the entire cycle to that ray’s current read. Figure 3(b) breaks down this wait by access class. Of the 198.34 million cycles, direct descents account for 97.94 million and leaf reads for another 76.18 million. The same two classes dominate in every scene, with a combined share ranging from 73.3% to 92.4%. 
+
+Observation 2. With one ray left, direct descents to internal nodes ( Downward ) and reads of primitive data ( Leaf ) account for 87.8% of warp memory wait. 
+
+## 3.3 Cross-Branch Memory-Level Parallelism 
+
+Taken together, the two observations show that a single ray waiting for a Downward or Leaf read accounts for 43.8% of all warp memory wait. Only part of this time can be hidden. The first read of the root is a Downward read, yet no earlier branch can reveal its address. We focus on reads whose addresses the RTU can discover while the ray is still traversing another branch. At P in Figure 2, TTP can peek at C1 and bring it into L1D early. Even a peek at every stack entry would miss T4. Its box and address reside in C1. With TTP, the read of T4 still waits for traversal to finish C0 and test C1. Figure 5 shows what becomes possible when C1 returns. The red line represents the same ray in both branches. While traversal tests T0 and T2 on the left, the RTU can use the ray saved at P to test the child boxes in C1 on the right. The ray crosses T4’s box and misses T3’s. This test reveals the address of T4 before the RTU has read any triangle data from that branch. The RTU can now start fetching T4. Whether the ray will use it still depends on C0. In Figure 2, both triangle tests miss, so traversal enters C1 and confirms the hit on T4. A closer hit in C0 could instead tighten the distance bound enough to prune C1. The early read would then consume bandwidth without helping this ray. The same reasoning applies to the internal node X in Figure 1(b). Traversal can descend directly from C1 to X without ever pushing X. In both examples, the child read depends on the return of C1, yet both reads can overlap the visit to C0 . This is the source of cross-branch memory-level parallelism. The two observations guide different decisions. Observation 2 points to the reads that an early box test could expose. Waiting until only one ray remains could forfeit that opportunity. Observation 1 guides which of the reads already discovered should go first when several compete for the port. 
+
+## 4 CoPaCT Architecture 
+
+The prefetch engine in the lower half of Figure 4 follows a branch while the demand path above it traverses another. Both paths use the same RT port and box unit, with demand taking priority at each. An early box test can trigger more reads. Only demand traversal can modify the stack, update a hit or terminate a query.                 
+
+> 4(a) A leaf packet at Depth 2 Time
+> Demand C1 node Q1 sector
+> Visit C0 and Q0 Retest C1 L1 hit
+> Fetch C1 Box busy Test C1 Q1 hint
+> Free tag and idle port Wait Fetch Issue Fill Demand Arrival slack
+> Lead time
+> (b) Lookahead depth on the C1 branch
+> Start D1
+> D2
+> D3
+> PC0 C1 PC0 C1 Q1 Leaf XDownward Q1 Leaf
+
+Figure 6: Lookahead from P. (a) A Q1 sector waits for a tag and an idle port. Timing is schematic. (b) Demand follows the dashed edge to C0. The solid path reaches Q1 directly at D2 (left) or through X at D3 (right). 
+
+## 4.1 Recursive Lookahead 
+
+Consider the demand test at P in Figure 2. As the ray enters C0, the engine can start fetching C1. The lookahead depth limits the number of successive fetches along a path from this test. Any demand test can start a new chain, regardless of its level in the BVH. At Depth 1 (D1), the chain stops at C1. A later demand test at C1 can start a fresh chain, but an early return of C1 alone gives its children no head start. 
+
+Depth 2 (D2) allows the first expansion of a prefetched node. Fig-ure 6(b) shows two outcomes of testing C1 early. On the left, T4’s box passes as in Figure 5. In the packed layout, T4’s address points to Q1, the packet holding T3 and T4 (a Leaf read). On the right, the test selects internal node X (a Downward read). At Depth 3 (D3), the engine can also test X on return and fetch Q1 on the right-hand path. 
+
+Expanding a node. For each child box hit at P, the engine records a candidate address, or hint (step 1 in Figure 4). For an internal child such as C1, it also saves the ray’s origin, direction and distance bound in P’s coordinates. One box test can expose several children, but the RT port issues only one 32 B sector per cycle. The engine holds these candidates in the prefetch frontier . Each row tracks the issued and returned sectors of one block and, for an internal node, identifies the saved ray. In an idle port cycle the engine can issue a speculative sector read, or 
+
+helper (2). On return (3), each sector can fill L1D independently. Figure 6(a) follows the left tree while demand visits C0 and its packet Q0. Once all sectors of C1 arrive, the engine waits for a spare box slot (4). It uses at most one per cycle. We assume C1 remains accessible until then (Section 6.6). The test adds a hint for Q1 to the frontier. The sector still needs a free tag and an idle port. Its lead time starts at issue. If it fills before demand, the remaining interval is its arrival slack . Demand retests C1 with the current bound before using Q1. A packet ends the chain. Only demand decodes and tests tri-angles. At an instance boundary the engine may fetch an aligned, in-range BLAS root, but further expansion requires the transformed ray from demand traversal. (a) Three siblings share packet Q0         
+
+> C0
+> T0 T1 T2
+> Child Packet base Position
+> T0
+> 0
+> T1
+> 1
+> T2
+> 2
+> Q0 Q0 Q0
+> (b) Three hints share one frontier row
+> T0 T1 T2
+> Ray 0 Ray 1
+> Q0 Mask {T0, T2} Shared
+> S0
+> Filled
+> S1
+> In flight
+> S2
+> In flight
+> S3
+> Pending
+> (c) Each ray tests only the triangles on its stack
+> Ray 0
+> Q0[0] Q0[2] T0
+> T1
+> T2
+> Ray 1
+> Q0[2] T0 T1
+> T2
+
+Figure 7: Sharing a fetch across rays. (a) C0 gives each child a position in Q0. (b) Three hints share one row for sectors S0–S3. (c) Each ray keeps its own triangle positions. 
+
+## 4.2 Packet Sharing 
+
+An expansion can produce several hints while earlier reads still occupy the frontier. Whether hints can share a row depends on the work that remains when the data arrive. Two rays that request C0 may take different paths once it re-turns. The engine therefore tracks internal nodes by address, warp, lane and ray context. At a leaf, fetching the packet completes the speculative work. Even one ray may select several triangles in the same packet. 
+
+Recognizing a packet. The BVH builder visits sibling triangles in stored order. At each position it packs the largest group that shares a descriptor and fits with full-precision vertices. A 128 B packet (Group128) holds three or four triangles and a 64 B packet (Pair64) holds two. If neither fits, the current triangle keeps its original for-mat. Triangles retain their primitive identifiers and vertex indices, sharing vertices only for bitwise identical coordinates. The parent stores each triangle’s packet address and position, so a box test exposes the common address before any triangle data arrive. In Figure 7(a), C0 maps T0, T1 and T2 to positions 0, 1 and 2 in Q0. Ray 0 selects T0 and T2 (Figure 7(b)). Its first hint allocates one row for all four sectors of Q0. The second matches the acceleration structure and packet base, adding T2 to the mask without requesting any sector twice. Waiting for L1D to merge these reads would tie up two rows. Ray 1 selects only T2. Its hint marks Q0 as shared, so a closer hit on ray 0 alone cannot cancel the fetch. The allocating warp retains ownership for scheduling and retirement. If it retires, other rays can fetch missing sectors on demand. 
+
+Preserving traversal order. Figure 7(c) illustrates the distinction. Ray 0 needs Q0[0] and Q0[2]. Ray 1 needs only Q0[2], the triangle at position 2. Using the shared mask would make ray 1 test T0 as well. Each ray stores its own positions on the stack in existing type fields and spare address bits. A pop restores the aligned address and position. Closest-hit queries that skip any-hit shading can share a decoder reservation across consecutive siblings. First-hit queries preserve the original order because an accepted hit can end traversal. 
+
+> 5
+
+(a) Warp Unfinished lanes Candidate       
+
+> A2Selected
+> B6Lower priority
+> C1Pruned by closer hit
+
+(b) Stage Cycle n Cycle n + 1     
+
+> 1Select 2Recheck
+> A, first sector Next candidate
+> Prior selection A, first sector
+
+Figure 8: Progress-aware selection. (a) A closer hit prunes C’s candidate. A wins over B with two unfinished lanes versus six. (b) Selection overlaps the recheck of A’s sector. Context A finishes Reply for A Time  
+
+> Wait
+
+A Held for A B 
+
+> Drain
+
+A B reuses context  
+
+> A’s tag
+> (Drain)
+> Live Orphaned
+> Credit still held
+> Credit freed
+
+Figure 9: Wait holds A’s context until the reply. Drain lets B reuse it while A’s return tag and credit remain allocated. 
+
+## 4.3 Issue and Retirement 
+
+Each sector still needs a port cycle. Warps with few rays left have less work to hide a miss (Observation 1). The selector ranks ready sectors by the owning warp’s current unfinished-lane count. Re-quests gain priority as their warps approach completion. 
+
+Admission and issue. The engine admits a child only if the ray enters its box within the current bound, comparing distances in world units across instances. A closer hit can prune unissued sectors of a private row. When the frontier is full, a first-level hint from a demand test can reclaim an unissued row from a warp with more unfinished lanes. If no row qualifies, the engine drops the hint. Demand can still fetch the data. The selector considers the lowest unissued sector per ready row, excluding the previous cycle’s reservation. The warp with the fewest unfinished lanes wins. Row index breaks ties. In Figure 8(a), C has one lane left, but its candidate is invalid. Stage one selects A over B. In cycle 𝑛 + 1, stage two rechecks A’s sector for validity while stage one chooses the next sector (Figure 8(b)). Issue requires a free return tag and an idle RT port. A valid sector can retry if demand takes the port or L1D rejects it. Each accepted helper holds one credit. Its request identifier locates the tag that names the row and sector to update on return. 
+
+Retirement. Under Wait , an outstanding read delays reuse of warp A’s context (Figure 9). With Drain , once A finishes demand traversal, CoPaCT drops A’s selections and rows and marks its outstanding tags as orphans . Warp B can reuse the context in the next cycle. A’s reply releases its credit and may fill L1D. The orphan tag blocks any row update or further box test, even in the retirement cycle. Requests sharing a fill retain separate credits until their replies arrive. All requests drain before kernel completion. 
+
+Table 1: Simulated GPU and RTU. Latencies use core cycles.             
+
+> GPU and memory hierarchy
+> Compute 30 SMs, 32 threads/warp, up to 32 warps and 32 thread blocks per SM Core, network, L2 1,365 MHz, crossbar interconnect L1D per SM 64 KiB, fully associative LRU, 256 MSHRs, 128 B lines with four 32 B sectors L1D hit latency 20 cycles for demand and prefetch reads Unified L2 3 MiB, 24 slices, 16 ways, 128 B lines GDDR6 12 channels, 3,500 MHz, 336 GB/s peak
+> Baseline RTU (one per SM)
+> Warp contexts Four resident RT warps RT port One 32 B sector per cycle Ray–box tests 32 slots, demand first
+> Packet decoder and CoPaCT prefetch engine
+> Decoder Two banks, initiation interval of 4 cycles, first triangle after 8 cycles, then one per cycle Frontier 32 rows, one admission per cycle including merges, two-stage selector Prefetch limits 32 outstanding sectors, three levels of lookahead
+
+Table 2: LumiBench scenes. Triangle counts exclude instanc-ing. Depth is the deepest level visited. BLAS sizes are in MiB.                                                                                      
+
+> Scene Triangles Depth Raw Packed Saving (%) Robot10 20,610,049 19 1,721.30 1,235.94 28.2% Bathroom31 423,591 14 35.95 24.72 31.2% Park8 5,988,159 17 501.92 385.01 23.3% WKND1 070.09 0.09 0.0% Sponza21 262,267 17 21.98 15.60 29.0% Chestnut32 313,158 14 25.49 19.61 23.1% Party12 1,725,310 15 143.76 102.81 28.5% Forest14 4,205,127 15 348.57 262.96 24.6% Car9 12,734,834 19 1,076.47 760.44 29.4% Spring11 1,947,143 15 164.33 118.51 27.9% Fox13 1,563,616 15 127.73 97.31 23.8% Lands15 3,334,258 14 279.18 206.63 26.0% Bunny18 144,058 11 12.15 8.89 26.8% Carnival19 449,644 16 37.29 27.36 26.6% Ship20 6,255 12 0.52 0.36 29.5% Reflection30 448,892 13 37.08 27.75 25.2%
+
+## 5 Methodology 5.1 Simulation Model and Validation 
+
+We extend Vulkan-Sim [3] with the RTU in Figure 4 and use the GPU configuration in Table 1. Demand and prefetch requests share the RT port, box unit and memory hierarchy. We pack BVHs offline and model physical addresses, decoder reservations and triangle delivery latency. Vulkan-Sim executes shaders functionally to generate demand operations. The prefetch engine discovers requests during timing simulation as data returns and box slots become available. In Fig-ure 6(a), for example, the engine fetches all sectors of C1 and tests its boxes against the saved ray to discover Q1. The model accounts for both the fetch and the test even when traversal skips C1. At kernel exit, we verify that all accepted requests have returned, including those from retired warps. For every scene, all designs and controls match B0 on completed ray counts and a digest of per-pixel FP32 RGB values.                 
+
+> 61× 2× 3× 4×
+> Robot Bath Park WKND Spon Chest Party Forest Car Spring Fox Lands Bunny Carn Ship Refl GM
+> 1× 1.5× 2×
+
+(a) Kernel speedup over B0 TTP GM 1.496× TTP-Group GM 1.960× CoPaCT GM 2.26× 
+
+(b) CoPaCT speedup over stack prefetchers vs. TTP GM 1.51× vs. TTP-Group GM 1.152× Figure 10: Main comparison. Kernel speedup over (a) B0 and (b) the two stack prefetchers. Both axes start at parity ( 1×). Table 3: The four main designs. Wait retains the warp con-text until all reads return. Drain releases the context while outstanding reads retain their tags and credits.                     
+
+> Design Layout Hint source Selector Retirement B0 Raw None ——TTP Raw Stack 1 stage Wait TTP-Group Packed Stack 2 stages Wait CoPaCT Packed Box tests 2 stages Drain
+
+## 5.2 Workloads and Metrics 
+
+We trace paths [13] in 16 LumiBench scenes [14] at one sample per pixel and up to 16 bounces (Table 2). We use 128 2 pixels for 15 scenes and the 64 2 input from TTP [8] for Park8. All designs use the same shaders and inputs within each scene. Packing saves 27.3% of aggregate BLAS storage. WKND1 has only procedural primitives. Speedup is the ratio of reference to candidate kernel cycles, ex-cluding offline construction. We compute geometric means (GMs) from unrounded per-scene ratios and pool counts before comput-ing aggregate shares. We average RTU cycles from admission to completion over warps. Lane wait counts each lane awaiting data. Warp wait counts a stall cycle once (Section 3.1). We count demand reads per coalesced 32 B sector accepted by L1D. Lead time runs from prefetch issue to first demand. A first demand that hits after fill is timely . Its arrival slack runs from fill to that hit. A first demand that joins an outstanding fill is late . Both count as useful. 
+
+## 5.3 Evaluated Designs 
+
+Table 3 distinguishes the four main designs. B0 traverses on demand. TTP peeks at up to one, two and then 16 stack entries on successive pops, counting entries already marked. A push resets this sequence. Hints become eligible at demand selection. After 50 cycles without a prefetch attempt, TTP may probe ahead of demand. TTP-Group keeps TTP’s stack policy and uses the same direct BLAS root addressing, leaf types, sibling coalescing and decoder as CoPaCT. Both packed designs give demand priority at the RT port, with no 50-cycle override. Each admits one hint per cycle. A merge updates the packet mask immediately and delays the next admission by one cycle. Robot Bath Park WKND Spon Chest Party Forest Car Spring Fox Lands Bunny Carn Ship Refl 
+
+> +10%
+> 0%
+> −10% −20%
+
+(a) L1D hit-rate change vs. TTP-Group 
+
+> Downward
+> +4.7 pp
+> Leaf
+> +5.0 pp
+> Instance
+> −1.1 pp
+> Upward
+> −10.7 pp
+
+(b) Change vs. TTP-Group ↓ Lower is better  
+
+> Demand L1D misses Mean RTU cycles per warp
+
+Figure 11: Main comparison of CoPaCT with TTP-Group. (a) Mean hit-rate change in percentage points. (b) Percent change in misses and mean RTU cycles per warp by scene. 
+
+Controlled comparisons. We vary one aspect of CoPaCT at a time. D1 and D2 limit lookahead to one and two levels. D3 is the full design. To measure sharing, we disable packet merging or restrict it to the same ray. To measure progress-based scheduling, we disable both priority selection and row reclamation. All of these tests retain the main admission and port rules. The single-stage studies and the resolution sweep use a separate timing model. Merges take no extra slot. In the single-stage model, stack hints from one pop become eligible together the next cycle. When used as the reference, the stack prefetcher retains its 50-cycle override. We match selector timing within each comparison. 
+
+## 6 Evaluation 6.1 Overall Performance 
+
+CoPaCT speeds up all 16 scenes, with GM kernel speedups of 2.26× 
+
+over B0 and 1.51× over TTP (Figure 10). Both comparisons include changes to geometry layout. TTP reaches 1 .496 × over B0. With the packed layout and matched selector, TTP-Group reaches 1 .960 ×
+
+over B0. Packing lets several triangle selections share a read, cutting Leaf demand sectors from 19.11 to 9.75 million across the suite. With layout, admission bandwidth and port priority matched, CoPaCT delivers 1 .152 × over TTP-Group, ranging from 1 .024 × on       
+
+> 7Robot Bath Park WKND Spon Chest Party Forest Car Spring Fox Lands Bunny Carn Ship Refl
+> GM
+> 1.00× 1.05× 1.10× 1.15× 1.20× 1.25×
+> 0.992×
+> D2 vs. D1 GM 1.110× D3 vs. D2 GM 1.030× Robot Bath Park WKND Spon Chest Party Forest Car Spring Fox Lands Bunny Carn Ship Refl
+> GM
+> 0% 10% 20% 30% 40%
+> D2 vs. D1 GM 25.18% D3 vs. D2 GM 11.35%
+
+(a) Kernel speedup (b) One-ray wait reduction for Downward and Leaf Figure 12: Each additional level of lookahead in CoPaCT. (a) Kernel speedup. (b) Reduction in one-ray wait for Downward and Leaf reads combined. GM bars use ratios computed within each scene. Table 4: Pooled memory wait by unfinished rays. Saved is TTP-Group (Stack) minus CoPaCT, computed before round-ing.                           
+
+> Million lane-cycles Million warp-cycles Rays left Stack CoPaCT Stack CoPaCT Saved 5–32 2,553.76 2,838.24 77.09 89.58 −12 .50
+> 2–4 399.86 334.20 122.29 94.91 27.38 1202.30 132.02 198.34 128.11 70.24
+> All 3,155.93 3,304.46 397.72 312.60 85.12
+
+WKND1 to 1 .373 × on Park8. To separate prefetching from packing, we also disable prefetching in the packed RTU. Relative to that control, CoPaCT achieves 1 .416 ×.
+
+## 6.2 From Demand Misses to Warp Completion 
+
+CoPaCT incurs more demand L1D misses than TTP-Group in 11 of 16 scenes. Yet it reduces mean RTU cycles per warp in every scene, by 11.4% in the GM (Figure 11(b)). On Park8, demand misses rise by 2.1% while mean RTU time per warp falls by 18.6%, from 55,385 to 45,101 cycles. Misses on direct descents and leaf reads fall by 7.7%. The first lane of a warp finishes about 1,400 cycles earlier on average. The last lane finishes about 10,300 cycles earlier. The larger gain at the tail narrows the gap between them from 43,833 to 34,954 cycles. 
+
+Coverage by access class. TTP-Group can fetch deferred nodes directly from the stack. CoPaCT gives up some of this coverage, adding 1.29 million Upward misses. Its advantage lies one step beyond those nodes. Downward and Leaf account for 59 .8% of TTP-Group’s demand sectors and 85 .7% of its misses. Their mean hit rates rise by 4.7 and 5.0 percentage points (Figure 11(a)). Combined misses for these reads fall in every scene, saving 1.25 million in total. Pooling all scenes and classes gives 0.97% more misses. 
+
+Warp progress. A lane miss stalls a warp only when no other ray can advance. Table 4 separates the time that individual lanes spend waiting from the cycles in which the entire warp waits for data. We group both measures by the number of unfinished rays, as in Section 3. Across scenes, lane memory wait rises by 3.2% in the GM while warp memory wait falls by 18.9%. Two forms of overlap account for the difference. With five or more rays left, 101.66 million of the 284.48 million extra waiting lane-cycles coincide with other warp activity. The remaining 182.82 million occur during warp stalls, when 15 to 16 lanes wait together on average in both designs. In this group, warp wait increases by 12.50 million cycles. With one to four rays left, far fewer lanes share each stall. Here CoPaCT saves 97.62 million waiting warp-cycles, nearly eight times the increase earlier in traversal. Every scene shows this shift toward more wait with five or more rays left and less with one to four. The one-ray state alone accounts for 70.24 million saved warp-cycles. Warps spend less time in that state (155.68 versus 226.40 million cycles) and a smaller share of it waiting (82.3% versus 87.6%). We classify each cycle by the current state, so the identity of the last ray can differ across designs. The two access classes in Obser-vation 2 account for 94.3% of the one-ray savings. Their combined wait falls from 174.12 to 107.89 million cycles. 
+
+## 6.3 The First Expansion of a Prefetched Node 
+
+To isolate how early box tests affect one-ray wait, we vary only the lookahead depth of CoPaCT. All three depths use the same demand tests to generate initial hints. Packet sharing, scheduling and retirement remain fixed (Table 5). 
+
+One level. D1 can request any child selected by a demand box test, including a packet that never enters the stack. In Figure 6(a), it can therefore prefetch C1 while demand visits C0. Once C1 arrives, however, D1 must wait for traversal to reach C1 before it can request Q1. Even a perfectly timed fetch of C1 leaves the latency of Q1 exposed. Across the suite, D1 issues 21.86 million helper sectors and de-livers 745,259 packet sectors before their first demand. All of these timely packet requests originate from demand tests. To reach Q1 any earlier, the RTU needs a second source of requests. 
+
+Depth 1 to Depth 2. At D2 the RTU can test C1 in a spare box slot on return. The highlighted row of Figure 6(b) shows a Leaf read of Q1 on the left and a Downward read of X on the right. Either can now overlap traversal of C0. 
+
+> 8
+
+Table 5: Speedup and warp wait reductions (%). The 1–4 col-umn covers all reads. D and L denote Downward and Leaf. Wins count scenes with lower combined wait. Reductions use one minus the GM of scene ratios.                                            
+
+> Rays One ray left Pair Speedup 1–4 DLD+L Wins
+> D2 / D1 1.110× 19.77 20.97 30.48 25.18 16/16
+> D3 / D2 1.030 ×7.10 11.49 11.60 11.35 16/16 D3 / D1 1.144 ×25.47 30.05 38.55 33.67 16/16 D3 / No sharing 1.032 ×6.47 2.15 6.06 3.79 15/16 D3 / Same ray 1.003 ×0.18 0.16 0.08 0.12 8/16 D3 / No progress 1.031 ×13.89 4.72 15.30 9.24 16/16
+
+This first expansion speeds up all 16 scenes over D1, from 1 .019 ×
+
+on WKND1 to 1 .254 × on Park8, with a GM of 1.110× (Figure 12(a)). This comparison isolates the first expansion within CoPaCT. Adding an early test to TTP would start from different candidates. 
+
+Earlier packet discovery. Across the suite, accepted helper sectors increase by only 6.49% while timely packet sectors rise by 89.2%, from 745,259 to 1,410,242. Figure 13 groups timely sectors by the level that initiated the fetch. Second-level requests deliver 969,089 timely sectors. First-level requests deliver 304,106 fewer than at D1, leaving a net gain of 664,983. Every scene with packets contributes to the increase. Bunny18 separates this effect from an increase in request volume. D2 issues 0.26% fewer helper sectors than D1, yet timely packet sectors more than double, from 15,041 to 32,362. The kernel speeds up by 1 .083 ×.
+
+Effect on the traversal tail. Cumulative lane wait falls by just 0.57% in the GM and rises in seven scenes. Warp wait with one to four rays left falls by 19.77% in the GM. Pooling cycles across scenes, D2 saves 68.63 million waiting warp-cycles in this group while adding 3.94 million with five or more rays left. The savings near completion outweigh the extra stalls earlier in traversal. With one ray left, Downward wait falls in all 16 scenes and Leaf wait falls in all 15 scenes with packets. Across all 16, the respective GM reductions are 20.97% and 30.48%. Their combined wait falls in every scene, by 25.18% in the GM (Figure 12(b)). Of the 49.00 million one-ray waiting warp-cycles saved by D2, 48.28 million (98.5%) come from these two classes. The counters locate the savings but do not distinguish reads issued before a sibling branch finishes from those issued later. The mix of savings differs across scenes. On Park8, timely packet sectors rise from 52,555 to 128,864. One-ray Leaf wait falls by 50.4% and combined wait by 38.9%, even though total lane wait falls by only 0.1%. WKND1 has no triangle packets. Its one-ray Leaf wait rises by 1.4%, yet Downward wait falls by 17.4%. The first expansion can thus help even when it exposes no triangle packets. 
+
+Depth 2 to Depth 3. In the right tree of Figure 6(b), X must return early enough for another box test and a fetch of Q1. D3 adds 118,953 timely packet sectors, compared with 664,983 at the first expansion. One-ray Downward and Leaf wait falls by a further 11.35%. Fifteen scenes speed up. On WKND1, the combined wait falls by 3.49% but performance slips to 0 .992 ×. Overall, D3 adds 1 .030 × over D2 and Variant Depth 1 Depth 2 Depth 3 Total          
+
+> 00.5 11.5
+> Timely packet sectors (millions)
+> Depth 1 0.745
+> Depth 2 1.410
+> No sharing 1.252
+> Same ray only 1.524
+> No progress 1.492
+> Full (D3) 1.529
+
+Figure 13: Timely packet sectors by the level that initiated the read, pooled over 16 scenes. The last four designs allow three levels. 
+
+reaches 1 .144 × over D1. The first expansion accounts for most of the gain from deeper lookahead. 
+
+## 6.4 Packet Sharing and Prefetch Scheduling 
+
+An early test can reveal several children while older requests still occupy the frontier. At D3, we vary how the RTU shares rows and allocates idle port cycles (Table 5). 
+
+Sharing at admission. Without merging, ray 0’s hints for T0 and T2 in Figure 7(b) occupy separate rows. We keep the packet layout, frontier capacity and downstream cache merging fixed. Combining selections from the same ray cuts packet row allocations from 5.03 to 2.57 million. The frontier is full in 29.7% of sampled cycles, down from 35.7%. Timely packet sectors rise from 1.25 to 1.52 million and performance improves by 2.80%. Allowing a second ray to join a live row adds 0.35% over same-ray sharing. Nine scenes improve, six slow down and WKND1 is unchanged. Most of the 3.15% gain over separate rows comes from combining selections that one ray makes at the same parent. 
+
+Warp progress. The No progress control selects by row index and disables progress-based row reclamation. Restoring both policies raises the fraction of accepted helpers issued for warps with one to four rays left from 50.6% to 61.8%. We group sectors by their owner’s unfinished-lane count at issue. The selector compares exact counts without a four-ray threshold. Warp wait in this group falls in all scenes, by 13.9% in the GM. Performance improves by 3.1% overall and in 15 scenes, with a 36-cycle regression on Ship20. 
+
+Sources of packet requests. D2 can request both internal nodes and packets from early tests. To isolate packet discovery, we compare two single-stage versions of CoPaCT with packet sharing enabled and retirement set to Wait. Both allow early tests to fetch internal nodes. In the first, only demand tests can request packets. In the second, early tests can also request packets. Allowing early tests to request packets raises timely packet sec-tors from 0.543 to 1.497 million and improves performance by 5.99%. This comparison measures the benefit of exposing a packet such as Q1 before demand reaches its parent. 
+
+## 6.5 Prefetch Timeliness and Memory Traffic 
+
+The two prefetchers deliver nearly the same number of useful sec-tors across all scenes, 5.49 million for CoPaCT and 5.50 million for                 
+
+> 9Robot Bath Park WKND Spon Chest Party Forest Car Spring Fox Lands Bunny Carn Ship Refl GM
+> +5%
+> 0%
+> −10% −20%
+
+(a) Accepted helper sectors Counts in millions           
+
+> Timely Late Redundant Evicted
+> Outcome shares Total Useful Timely packet sectors
+> TTP-Group
+> 55.0% useful
+> 10.00 5.50 0.912
+> CoPaCT
+> 23.0% useful
+> 23.91 5.49 1.529
+
+(b) Mean packet arrival slack   
+
+> Cycles from fill to first demand for timely packet sectors
+> TTP-Group 337 cycles
+> CoPaCT 708 cycles
+> Slack rose by 87–530 cycles in all 15 scenes with packets.
+
+(c) Change in DRAM bytes read ↓ Fewer bytes vs. B0 GM −6.78% vs. TTP-Group GM +2.40% Figure 14: Prefetch outcomes and traffic in the main comparison. (a) Useful sectors include timely hits and late merges. (b) Mean time from fill to first demand across timely packet sectors. WKND1 has no packets. (c) Percentage change in DRAM bytes read by CoPaCT relative to each baseline. Table 6: Per-SM estimates before layout at 1.365 GHz. Setup and hold slack are in ps. Power covers logic only.                          
+
+> Block Setup Hold Area (mm 2)Power (mW) TTP-Group frontier 29.94 31.35 0.004262 8.57 CoPaCT frontier 13.97 31.37 0.007562 16.17 Shared decoder 187.41 4.19 0.002976 5.31 Ray snapshots ——0.001929 —
+> Δvs. TTP-Group ——+0.005229 +7.60
+
+TTP-Group. Yet CoPaCT delivers 67.6% more timely packet sectors, 1.529 million versus 0.912 million (Figure 14(a)). Across timely packet sectors, mean arrival slack increases from 337 to 708 cycles (Figure 14(b)). The increase ranges from 87 to 530 cycles across the 15 scenes with packets. Once a sector arrives before demand, extra slack need not reduce waiting. This head start costs port bandwidth. Accepted helper sectors rise from 10.00 to 23.91 million and the useful share falls from 55.0% to 23.0%. Of CoPaCT’s probes, 73.0% find data already present or in flight. A further 4.0% fetch data evicted before use. The frontier and the cache absorb duplicates at different times. CoPaCT allocates 2.44 million packet rows and merges 5.21 million hints into live rows. Once the Q0 row in Figure 7(b) retires, another selection of T2 can probe Q0 again even if the packet remains in L1D. Each such probe consumes a port cycle and a credit. Sharing therefore frees rows for new candidates without eliminating repeat probes to cached packets. An L1D hit generates no DRAM read. Compared with B0, Co-PaCT reads fewer DRAM bytes in 13 scenes, down 6.78% in the GM. Compared with TTP-Group, it reads more in 14 scenes, up 2 .40% in the GM (Figure 14(c)). Finishing sooner concentrates traffic. On Park8, reading 3.97% more bytes in 27.2% less time than TTP-Group raises the average rate from 96.4 to 137.6 GB/s. 
+
+## 6.6 Hardware Cost and Energy 
+
+We allocate 64 B per frontier row for ray snapshots (2 KiB per SM across 32 rows). Separate return tags track 32 outstanding sectors. Including snapshots, CoPaCT adds an estimated 0 .005229 mm 2 of area and 7.60 mW of logic power per SM over TTP-Group (Table 6). For comparison, the same area could expand L1D from 64 to roughly 80 KiB. We evaluate a 78 KiB L1D with the single-stage stack prefetcher on packed geometry. The extra data array occupies 0.004351 mm 2 and improves performance by 1.74% at the same 20-cycle hit latency. Single-stage CoPaCT with a 64 KiB L1D is 1 .137 ×
+
+faster than this configuration. 
+
+Timing and storage. We synthesize logic with Yosys [16] and check timing with OpenSTA [17] using ASAP7 RVT at 0.7 V and 25 ◦C [18, 19]. With ideal clocks and zero I/O delay, both frontiers and the shared decoder meet 1.365 GHz before layout. Reserving 10% of a cycle for setup uncertainty makes both frontiers miss tim-ing. Logic estimates exclude the surrounding RTU, box arithmetic and victim selection. For the snapshot SRAM, we scale the area of a 2 KiB ASAP7 6T macro by the CACTI [20] area ratio of separate read and write ports to a single read/write port. At a modeled port width of 384 bits, this ratio is 2 .58 ×. Widening the ports to 512 bits to transfer a full snapshot in one access raises the area estimate from 0.001929 to 0 .002008 mm 2. Simulation assumes complete nodes re-main accessible until a box slot opens. Buffering them would cost storage and rereading them would consume bandwidth. 
+
+Modeled energy. We model logic activity, leakage, snapshot ac-cesses, caches, DRAM and background energy. Fixed-work energy uses B0 runtime in each scene. We vary DRAM energy (7, 11 or 15 pJ per bit), background power (10, 40 or 80 W), fixed-work power (20, 40 or 60 W) and the controller power multiplier (0, 1 or 2). At the nominal setting (11 pJ per bit, 40 W for each power term and a unit multiplier), average power exceeds a 160 W budget in 13 of 80 design–scene pairs. Of the 81 settings, 18 meet this budget across all five designs and 16 scenes. Each uses 20 W of fixed-work power and at most 40 W of background power. Under these set-tings, CoPaCT reduces GM energy by 1.22–5.60% and energy–delay product by 14.26–18.06% relative to TTP-Group.                                 
+
+> 10 (a) Bounce limit (b) Workload and system (GM) (c) Relative to default CoPaCT Single stage Single stage
+> Party12 Bathroom31 Chestnut32 Sponza21 GM
+> 1.0× 1.1× 1.2× 1.3×
+> 124816
+> Maximum bounces 1.0× 1.1× 1.2×
+> 128² 1.170
+> 256² 1.117
+> 128² 1.164
+> BookSim 1.163
+> AO 1.048
+> Shadow 0.992
+> Two stages Single stage
+> Rows Credits Depth
+> 0.90× 0.95× 1.00×
+> 816 32 64
+> Rows 0.872 0.964 1.000 1.005
+> Credits 0.889 0.967 1.000 1.019
+> D1
+> 0.878
+> D3
+> 1.000
+> 32 rows 32 credits
+
+Figure 15: Four-scene sensitivity. (a, b) Speedup over stack prefetching with the same selector timing and packet layout. (c) Speed relative to single-stage CoPaCT with 32 rows, 32 credits and three levels. The default is 1×.
+
+## 6.7 Workload and Resource Sensitivity 
+
+Figure 15 covers Party12, Bathroom31, Chestnut32 and Sponza21. Panels (a) and (b) compare CoPaCT with stack prefetching on the same packet layout. Both use one selector stage except in the resolution sweep, where both use two. 
+
+Ray type and path length. A shadow ray can terminate at the first occluder, discarding the very branch that lookahead explored. Only 4.94% of accepted CoPaCT helper sectors yield timely hits. Two scenes slow down and the GM is 0 .992 ×. For ambient occlu-sion the timely share reaches 8.14% and speedup reaches 1 .048 ×
+
+(Figure 15(b)). With lookahead depth fixed, raising the bounce limit increases path-tracing speedup from 1 .023 × at one bounce to 1 .130 × at four and 1 .164 × at 16 (Figure 15(a)). At 256 2 all four scenes benefit, though the two-stage GM drops from 1 .170 × at 128 2 to 1 .117 ×. In the single-stage study, replacing the crossbar with a 54-endpoint BookSim network [15] changes the GM from 1 .164 × to 1 .163 ×.
+
+Capacity and depth. We vary one resource at a time relative to the default single-stage CoPaCT design (Figure 15(c)). Q0 needs one row but up to four sector credits. Cutting rows or credits from 32 to eight lowers performance by 12.8% or 11.1%, respectively. Doubling either improves performance by at most 1.9%. Even with 32 of each, D1 loses 12.2% relative to D3. Extra rows cannot expose Q1 until the RTU tests C1. 
+
+## 7 Related Work 
+
+Traversal prefetching. TTP [8] fetches deferred siblings from the stack. Looking deeper into the stack cannot reveal a child that never enters it. CoPaCT finds such children by testing the returning par-ent against the ray. Treelet Prefetching [7] uses popularity among buffered rays to fetch descendants before their parents arrive. Co-PaCT waits for each parent and pays for a box test specific to one ray. Unlike intersection prediction based on prior rays [21], these tests guide reads alone. Demand traversal determines the hit. 
+
+Layout and sharing. Prior work compresses bounds [22, 23] and geometry [24, 25]. Coherent rays can reuse geometry [27]. Packet traversal tests multiple rays against one node [28]. Streaming and sorting group work dynamically [29–31], and treelet scheduling repacks warps by subtree [32]. CoPaCT groups sibling triangles. Their parent exposes a common address, so even one ray can com-bine hints before cache miss merging [26]. 
+
+Scheduling. CoopRT [33] uses idle threads to help other rays traverse branches. GRTX [34] retains traversal progress across rounds of Gaussian rendering. APRES [35] and cache-conscious wavefront scheduling [36] use memory behavior to schedule warps. CoPaCT ranks speculative reads inside the RTU while leaving warp scheduling and traversal order unchanged. 
+
+Dependent reads. Prior work generates future addresses by fol-lowing pointers [37], reading indirect indices [38], running address calculations ahead of demand [39, 40] or exploiting graph struc-ture [41, 42]. Choosing a BVH successor also requires the specific ray. Only at the leaf does the destination suffice for merging, much as GraphPulse [43] combines events targeting one vertex. 
+
+## 8 Conclusion 
+
+By testing a prefetched node while the ray traverses another branch, CoPaCT exposes dependent reads early. The first expansion speeds up all 16 scenes over one-level lookahead (1 .110 × GM) and cuts one-ray Downward and Leaf wait by 25.18%. The full design achieves GM kernel speedups of 2.26× over B0, 1.51× over TTP and 1 .152 ×
+
+over TTP-Group. Short shadow rays offer little overlap (0 .992 × over single-stage stack prefetching across four scenes). 
+
+> 11
+
+## References 
+
+[1] T. Whitted, “An improved illumination model for shaded display,” Commun. ACM ,vol. 23, no. 6, pp. 343–349, 1980. [2] J. Nah, H. Kwon, D. Kim, C. Jeong, J. Park, T. Han, D. Manocha, and W. Park, “RayCore: A ray-tracing hardware architecture for mobile devices,” ACM Trans. Graph. , 2014. [3] M. Saed, Y. H. Chou, L. Liu, T. Nowicki, and T. M. Aamodt, “Vulkan-Sim: A GPU architecture simulator for ray tracing,” in Proc. MICRO , 2022. [4] J. Burgess, “RTX on—The NVIDIA Turing GPU,” IEEE Micro , vol. 40, no. 2, pp. 36– 44, 2020. [5] T. Aila and S. Laine, “Understanding the efficiency of ray traversal on GPUs,” in 
+
+Proc. HPG , 2009. [6] T. Aila and T. Karras, “Architecture considerations for tracing incoherent rays,” in Proc. HPG , 2010. [7] Y. H. Chou, T. Nowicki, and T. M. Aamodt, “Treelet prefetching for ray tracing,” in Proc. MICRO , 2023. [8] Y. S. Tozlu, A. Naithani, and H. Zhou, “TTP: A hardware-efficient design for precise prefetching in ray tracing,” in Proc. ISCA , 2026. [9] A. Williams, S. Barrus, R. K. Morley, and P. Shirley, “An efficient and robust ray-box intersection algorithm,” J. Graph. Tools , vol. 10, no. 1, pp. 49–54, 2005. [10] T. Möller and B. Trumbore, “Fast, minimum storage ray-triangle intersection,” J. Graph. Tools , vol. 2, no. 1, pp. 21–28, 1997. [11] D. Meister, S. Ogaki, C. Benthin, M. J. Doyle, M. Guthe, and J. Bittner, “A survey on bounding volume hierarchies for ray tracing,” Comput. Graph. Forum , vol. 40, no. 2, pp. 683–712, 2021. [12] Khronos Group, “Acceleration structures (BLAS/TLAS),” Vulkan Tutorial , Ray Tracing, ch. 2. [13] J. T. Kajiya, “The rendering equation,” in Proc. SIGGRAPH , 1986. [14] L. Liu, M. Saed, Y. H. Chou, D. Grigoryan, T. Nowicki, and T. M. Aamodt, “Lu-miBench: A benchmark suite for hardware ray tracing,” in Proc. IISWC , 2023. [15] N. Jiang et al. , “A detailed and flexible cycle-accurate network-on-chip simulator,” in Proc. ISPASS , 2013. [16] C. Wolf and J. Glaser, “Yosys—A free Verilog synthesis suite,” in Proc. Austrochip Workshop on Microelectronics , 2013. [17] Parallax Software, “OpenSTA: Static timing analyzer,” The OpenROAD Project, software repository. [18] L. T. Clark et al. , “ASAP7: A 7-nm FinFET predictive process design kit,” Micro-electronics Journal , vol. 53, pp. 105–115, 2016. [19] V. Vashishtha, M. Vangala, and L. T. Clark, “ASAP7 predictive design kit devel-opment and cell design technology co-optimization,” in Proc. ICCAD , 2017. [20] N. Muralimanohar, R. Balasubramonian, and N. P. Jouppi, “CACTI 6.0: A tool to model large caches,” HP Laboratories, Tech. Rep. HPL-2009-85, 2009. [21] L. Liu et al. , “Intersection prediction for accelerated GPU ray tracing,” in Proc. MICRO , 2021. [22] H. Ylitie, T. Karras, and S. Laine, “Efficient incoherent ray traversal on GPUs through compressed wide BVHs,” in Proc. HPG , 2017. [23] Y.-C. Huang, C.-P. Yang, and T. T. Yeh, “AQB8: Energy-efficient ray tracing accelerator through multi-level quantization,” in Proc. ISCA , 2025. [24] C. Benthin, I. Wald, S. Woop, and A. T. Áfra, “Compressed-leaf bounding volume hierarchies,” in Proc. HPG , 2018. [25] J. Barczak, C. Benthin, and D. McAllister, “DGF: A dense, hardware-friendly geometry format for lossily compressing meshlets with arbitrary topologies,” 
+
+Proc. ACM Comput. Graph. Interact. Tech. , vol. 7, no. 3, 2024. [26] D. Kroft, “Lockup-free instruction fetch/prefetch cache organization,” in Proc. ISCA , 1981. [27] D. Kopta, K. Shkurko, J. Spjut, E. Brunvand, and A. Davis, “Memory considera-tions for low energy ray tracing,” Comput. Graph. Forum , 2015. [28] J. Günther, S. Popov, H.-P. Seidel, and P. Slusallek, “Realtime ray tracing on GPU with BVH-based packet traversal,” in Proc. IEEE/Eurographics Symp. Interactive Ray Tracing , 2007. [29] R. Barringer and T. Akenine-Möller, “Dynamic ray stream traversal,” ACM Trans. Graph. , vol. 33, no. 4, 2014. [30] D. Meister, J. Bokšanský, M. Guthe, and J. Bittner, “On ray reordering techniques for faster GPU ray tracing,” in Proc. I3D , 2020. [31] K. Shkurko, T. Grant, D. Kopta, I. Mallett, C. Yuksel, and E. Brunvand, “Dual streaming for hardware-accelerated ray tracing,” in Proc. HPG , 2017. [32] Y. H. Chou and T. M. Aamodt, “Treelet accelerated ray tracing on GPUs,” in Proc. ASPLOS , 2025. [33] Y. S. Tozlu and H. Zhou, “CoopRT: Accelerating BVH traversal for ray tracing via cooperative threads,” in Proc. ISCA , 2025. [34] Junseo Lee, Sangyun Jeon, Jungi Lee, Junyong Park, and Jaewoong Sim, “GRTX: Efficient Ray Tracing for 3D Gaussian-Based Rendering,” in Proc. HPCA , 2026. [35] Y. Oh et al. , “APRES: Improving cache efficiency by exploiting load characteristics on GPUs,” in Proc. ISCA , 2016. [36] T. G. Rogers, M. O’Connor, and T. M. Aamodt, “Cache-conscious wavefront scheduling,” in Proc. MICRO , 2012. [37] A. Roth, A. Moshovos, and G. S. Sohi, “Dependence based prefetching for linked data structures,” in Proc. ASPLOS , 1998. [38] X. Yu, C. J. Hughes, N. Satish, and S. Devadas, “IMP: Indirect memory prefetcher,” in Proc. MICRO , 2015. [39] J. D. Collins et al. , “Speculative precomputation: Long-range prefetching of delinquent loads,” in Proc. ISCA , 2001. [40] O. Mutlu, J. Stark, C. Wilkerson, and Y. N. Patt, “Runahead execution: An alter-native to very large instruction windows for out-of-order processors,” in Proc. HPCA , 2003. [41] S. Ainsworth and T. M. Jones, “Graph prefetching using data structure knowledge,” in Proc. ICS , 2016. [42] N. Talati et al. , “Prodigy: Improving the memory latency of data-indirect irregular workloads using hardware-software co-design,” in Proc. HPCA , 2021. [43] S. Rahman, N. B. Abu-Ghazaleh, and R. Gupta, “GraphPulse: An event-driven hardware accelerator for asynchronous graph processing,” in Proc. MICRO , 2020.

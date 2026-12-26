@@ -6,61 +6,55 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-25
-- 运行时间：2026-12-26 07:30:45 UTC+8
+- 最新运行日期：2026-12-26
+- 运行时间：2026-12-27 06:30:09 UTC+8
 - 运行状态：成功
-- 本次总论文数：13
-- 精读区：2
+- 本次总论文数：11
+- 精读区：0
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 13 篇推荐（精读 2 篇，速读 11 篇）
-- 精读：《Prototype-Grounded World Model for Tooth Alignment with Joint-Embedding Predictive Architecture》（8.5/10）, 《Symbols of the four-loop MHV and three-loop NMHV octagons》（8.2/10）
-- 速读：《Sampling and Counting Equilibria of Nonlinear Dynamical Systems with a Jacobian-Corrected Residual Ensemble》（7.8/10）, 《Beyond the Protocol: Understanding and Addressing Issues in Model Context Protocol Application Development》（7.7/10）, 《Principal and plenary train algebras: roots and idempotents》（7.6/10）
+- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
+- 速读：《Spatial curvature, charge, and thermodynamics in McVittie spacetimes》（6.8/10）, 《Growth and Record Statistics of $1324$-Avoiding Permutations》（6.8/10）, 《The Pythagoras Number of Real $5\times 5$ Biquadratic Forms》（6.7/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/25/README](/202612/25/README)
+- 详情：[/202612/26/README](/202612/26/README)
 
 ### 精读区论文标签
-1. [Prototype-Grounded World Model for Tooth Alignment with Joint-Embedding Predictive Architecture](/202612/25/2612.40207v1-prototype-grounded-world-model-for-tooth-alignment-with-joint-embedding-predictive-architecture)  
-   标签：评分：8.5/10
-   evidence：检索回退候选
-2. [Symbols of the four-loop MHV and three-loop NMHV octagons](/202612/25/2612.40321v1-symbols-of-the-four-loop-mhv-and-three-loop-nmhv-octagons)  
-   标签：评分：8.2/10
-   evidence：检索回退候选
+- 本次无精读推荐。
 
 ### 速读区论文标签
-1. [Sampling and Counting Equilibria of Nonlinear Dynamical Systems with a Jacobian-Corrected Residual Ensemble](/202612/25/2612.35382v2-sampling-and-counting-equilibria-of-nonlinear-dynamical-systems-with-a-jacobian-corrected-residual-ensemble)  
-   标签：评分：7.8/10
-   evidence：检索回退候选
-2. [Beyond the Protocol: Understanding and Addressing Issues in Model Context Protocol Application Development](/202612/25/2612.38522v1-beyond-the-protocol-understanding-and-addressing-issues-in-model-context-protocol-application-development)  
-   标签：评分：7.7/10
-   evidence：检索回退候选
-3. [Principal and plenary train algebras: roots and idempotents](/202612/25/2612.40168v1-principal-and-plenary-train-algebras-roots-and-idempotents)  
-   标签：评分：7.6/10
-   evidence：检索回退候选
-4. [Infinite-Delay SFDE Limit of Many-Server Queues with Positively Dependent Service and Patience Times](/202612/25/2612.35326v2-infinite-delay-sfde-limit-of-many-server-queues-with-positively-dependent-service-and-patience-times)  
-   标签：评分：7.1/10
-   evidence：检索回退候选
-5. [Chunk Granularity and Load Tradeoffs for AllReduce on Even Square Tori](/202612/25/2612.38332v1-chunk-granularity-and-load-tradeoffs-for-allreduce-on-even-square-tori)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-6. [Boundary Laws and Phase Transitions for an All-Sibling-Pair Ising Model on Rooted Cayley Trees: Exact Low-Order Coexistence, Periodic States, and Field Folds](/202612/25/2612.38826v1-boundary-laws-and-phase-transitions-for-an-all-sibling-pair-ising-model-on-rooted-cayley-trees-exact-low-order-coexistence-periodic-states-and-field-folds)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-7. [The Hilbert--Schmidt Theorem for a Class of Infinite-Dimensional Hamiltonian Operators](/202612/25/2612.39239v1-the-hilbert--schmidt-theorem-for-a-class-of-infinite-dimensional-hamiltonian-operators)  
+1. [Spatial curvature, charge, and thermodynamics in McVittie spacetimes](/202612/26/2612.31650v1-spatial-curvature-charge-and-thermodynamics-in-mcvittie-spacetimes)  
    标签：评分：6.8/10
    evidence：检索回退候选
-8. [Geometrical particle models on null curves in $(2+1)$ dimensions: Hamiltonian formulation and integrability](/202612/25/2612.39563v1-geometrical-particle-models-on-null-curves-in-21-dimensions-hamiltonian-formulation-and-integrability)  
+2. [Growth and Record Statistics of $1324$-Avoiding Permutations](/202612/26/2612.32004v1-growth-and-record-statistics-of-1324-avoiding-permutations)  
    标签：评分：6.8/10
    evidence：检索回退候选
-9. [The integrality gap of the bidirected cut relaxation for Steiner forest is less than two](/202612/25/2612.40262v1-the-integrality-gap-of-the-bidirected-cut-relaxation-for-steiner-forest-is-less-than-two)  
-   标签：评分：6.8/10
+3. [The Pythagoras Number of Real $5\times 5$ Biquadratic Forms](/202612/26/2612.33151v1-the-pythagoras-number-of-real-5times-5-biquadratic-forms)  
+   标签：评分：6.7/10
    evidence：检索回退候选
-10. [Galois representations of superelliptic curves II](/202612/25/2612.30474v1-galois-representations-of-superelliptic-curves-ii)  
-   标签：评分：6.2/10
+4. [Before reaching infinity: the Tsallis logarithm as a finite stage of the Briggs-Halley construction](/202612/26/2612.33184v1-before-reaching-infinity-the-tsallis-logarithm-as-a-finite-stage-of-the-briggs-halley-construction)  
+   标签：评分：6.6/10
    evidence：检索回退候选
-11. [Null Spaces of Boundary Problems in Tempered Distributions](/202612/25/2612.30870v1-null-spaces-of-boundary-problems-in-tempered-distributions)  
-   标签：评分：6.2/10
+5. [Bifurcations of the resonant equilibria in the periodically forced Stark problem](/202612/26/2612.33479v1-bifurcations-of-the-resonant-equilibria-in-the-periodically-forced-stark-problem)  
+   标签：评分：6.6/10
+   evidence：检索回退候选
+6. [Gromov--Hausdorff limits of substitution graphs defined by infinite words](/202612/26/2612.33977v1-gromov--hausdorff-limits-of-substitution-graphs-defined-by-infinite-words)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+7. [Weak Tiling and Spectrality of Self-Similar Measures](/202612/26/2612.34334v1-weak-tiling-and-spectrality-of-self-similar-measures)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+8. [Sharp boundary null controllability of a degenerate parabolic-hyperbolic coupled system](/202612/26/2612.34457v1-sharp-boundary-null-controllability-of-a-degenerate-parabolic-hyperbolic-coupled-system)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+9. [CoPaCT: Recursive BVH Prefetching for Hardware Ray Tracing](/202612/26/2612.34975v1-copact-recursive-bvh-prefetching-for-hardware-ray-tracing)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+10. [What Passing Tests Fail to Reveal About Automated C-to-Rust Translation](/202612/26/2612.35176v1-what-passing-tests-fail-to-reveal-about-automated-c-to-rust-translation)  
+   标签：评分：6.3/10
+   evidence：检索回退候选
+11. [Soficity of Minor-Excluded Unimodular Random Graphs](/202612/26/2612.35228v1-soficity-of-minor-excluded-unimodular-random-graphs)  
+   标签：评分：6.3/10
    evidence：检索回退候选
 
 
