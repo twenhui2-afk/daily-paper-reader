@@ -6,8 +6,8 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-26
-- 运行时间：2026-12-27 06:30:09 UTC+8
+- 最新运行日期：2026-12-27
+- 运行时间：2026-12-28 06:44:55 UTC+8
 - 运行状态：成功
 - 本次总论文数：11
 - 精读区：0
@@ -15,46 +15,46 @@
 
 ### 今日简报（AI）
 - 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《Spatial curvature, charge, and thermodynamics in McVittie spacetimes》（6.8/10）, 《Growth and Record Statistics of $1324$-Avoiding Permutations》（6.8/10）, 《The Pythagoras Number of Real $5\times 5$ Biquadratic Forms》（6.7/10）
+- 速读：《Oscillation Theory for Block Jacobi Matrices on Trees》（6.5/10）, 《Plancherel formula for repulsive Robin Laplacians on Weyl alcoves and discrete Fourier transform for Macdonald spherical functions》（6.5/10）, 《On-shell Bethe Ansatz scalar products in open quantum particle models and hyperoctahedral Hall--Littlewood polynomials》（6.4/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/26/README](/202612/26/README)
+- 详情：[/202612/27/README](/202612/27/README)
 
 ### 精读区论文标签
 - 本次无精读推荐。
 
 ### 速读区论文标签
-1. [Spatial curvature, charge, and thermodynamics in McVittie spacetimes](/202612/26/2612.31650v1-spatial-curvature-charge-and-thermodynamics-in-mcvittie-spacetimes)  
-   标签：评分：6.8/10
-   evidence：检索回退候选
-2. [Growth and Record Statistics of $1324$-Avoiding Permutations](/202612/26/2612.32004v1-growth-and-record-statistics-of-1324-avoiding-permutations)  
-   标签：评分：6.8/10
-   evidence：检索回退候选
-3. [The Pythagoras Number of Real $5\times 5$ Biquadratic Forms](/202612/26/2612.33151v1-the-pythagoras-number-of-real-5times-5-biquadratic-forms)  
-   标签：评分：6.7/10
-   evidence：检索回退候选
-4. [Before reaching infinity: the Tsallis logarithm as a finite stage of the Briggs-Halley construction](/202612/26/2612.33184v1-before-reaching-infinity-the-tsallis-logarithm-as-a-finite-stage-of-the-briggs-halley-construction)  
-   标签：评分：6.6/10
-   evidence：检索回退候选
-5. [Bifurcations of the resonant equilibria in the periodically forced Stark problem](/202612/26/2612.33479v1-bifurcations-of-the-resonant-equilibria-in-the-periodically-forced-stark-problem)  
-   标签：评分：6.6/10
-   evidence：检索回退候选
-6. [Gromov--Hausdorff limits of substitution graphs defined by infinite words](/202612/26/2612.33977v1-gromov--hausdorff-limits-of-substitution-graphs-defined-by-infinite-words)  
+1. [Oscillation Theory for Block Jacobi Matrices on Trees](/202612/27/2612.35681v1-oscillation-theory-for-block-jacobi-matrices-on-trees)  
    标签：评分：6.5/10
    evidence：检索回退候选
-7. [Weak Tiling and Spectrality of Self-Similar Measures](/202612/26/2612.34334v1-weak-tiling-and-spectrality-of-self-similar-measures)  
+2. [Plancherel formula for repulsive Robin Laplacians on Weyl alcoves and discrete Fourier transform for Macdonald spherical functions](/202612/27/2612.35784v1-plancherel-formula-for-repulsive-robin-laplacians-on-weyl-alcoves-and-discrete-fourier-transform-for-macdonald-spherical-functions)  
    标签：评分：6.5/10
    evidence：检索回退候选
-8. [Sharp boundary null controllability of a degenerate parabolic-hyperbolic coupled system](/202612/26/2612.34457v1-sharp-boundary-null-controllability-of-a-degenerate-parabolic-hyperbolic-coupled-system)  
+3. [On-shell Bethe Ansatz scalar products in open quantum particle models and hyperoctahedral Hall--Littlewood polynomials](/202612/27/2612.35938v1-on-shell-bethe-ansatz-scalar-products-in-open-quantum-particle-models-and-hyperoctahedral-hall--littlewood-polynomials)  
    标签：评分：6.4/10
    evidence：检索回退候选
-9. [CoPaCT: Recursive BVH Prefetching for Hardware Ray Tracing](/202612/26/2612.34975v1-copact-recursive-bvh-prefetching-for-hardware-ray-tracing)  
+4. [Constrained Cyclic Roots of Prime-Power Length and Uniform Mixing](/202612/27/2612.36095v1-constrained-cyclic-roots-of-prime-power-length-and-uniform-mixing)  
    标签：评分：6.4/10
    evidence：检索回退候选
-10. [What Passing Tests Fail to Reveal About Automated C-to-Rust Translation](/202612/26/2612.35176v1-what-passing-tests-fail-to-reveal-about-automated-c-to-rust-translation)  
+5. [Constrained Cyclic Roots of Prime-Power Length and Uniform Mixing](/202612/27/2612.36095v2-constrained-cyclic-roots-of-prime-power-length-and-uniform-mixing)  
    标签：评分：6.3/10
    evidence：检索回退候选
-11. [Soficity of Minor-Excluded Unimodular Random Graphs](/202612/26/2612.35228v1-soficity-of-minor-excluded-unimodular-random-graphs)  
+6. [Recovering documented subsystem boundaries from flattened Simulink models: A benchmark of architectural granularity and resolution transfer](/202612/27/2612.36296v1-recovering-documented-subsystem-boundaries-from-flattened-simulink-models-a-benchmark-of-architectural-granularity-and-resolution-transfer)  
    标签：评分：6.3/10
+   evidence：检索回退候选
+7. [Recovering documented subsystem boundaries from flattened Simulink models: A benchmark of architectural granularity and resolution transfer](/202612/27/2612.36296v2-recovering-documented-subsystem-boundaries-from-flattened-simulink-models-a-benchmark-of-architectural-granularity-and-resolution-transfer)  
+   标签：评分：6.2/10
+   evidence：检索回退候选
+8. [Frobenii on shuffle algebras in positive characteristic](/202612/27/2612.36308v1-frobenii-on-shuffle-algebras-in-positive-characteristic)  
+   标签：评分：6.2/10
+   evidence：检索回退候选
+9. [Length Bounds and Constructions of Repeated-Root Constacyclic MDS Symbol-Pair Codes](/202612/27/2612.36445v1-length-bounds-and-constructions-of-repeated-root-constacyclic-mds-symbol-pair-codes)  
+   标签：评分：6.1/10
+   evidence：检索回退候选
+10. [Effect of one additional coefficient on closed-form series approximations for lattice spin models](/202612/27/2612.37139v1-effect-of-one-additional-coefficient-on-closed-form-series-approximations-for-lattice-spin-models)  
+   标签：评分：6.1/10
+   evidence：检索回退候选
+11. [Brownian Information and Numerical Complexity of Markovian Approximations of the Volterra Square-Root Process](/202612/27/2612.37253v1-brownian-information-and-numerical-complexity-of-markovian-approximations-of-the-volterra-square-root-process)  
+   标签：评分：6.0/10
    evidence：检索回退候选
 
 
