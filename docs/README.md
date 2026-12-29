@@ -6,8 +6,8 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-27
-- 运行时间：2026-12-28 06:44:55 UTC+8
+- 最新运行日期：2026-12-29
+- 运行时间：2026-12-29 10:38:16 UTC+8
 - 运行状态：成功
 - 本次总论文数：11
 - 精读区：0
@@ -15,45 +15,45 @@
 
 ### 今日简报（AI）
 - 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《Oscillation Theory for Block Jacobi Matrices on Trees》（6.5/10）, 《Plancherel formula for repulsive Robin Laplacians on Weyl alcoves and discrete Fourier transform for Macdonald spherical functions》（6.5/10）, 《On-shell Bethe Ansatz scalar products in open quantum particle models and hyperoctahedral Hall--Littlewood polynomials》（6.4/10）
+- 速读：《Division algebras for quantized character varieties and higher-rank skein unicity on closed surfaces》（6.3/10）, 《Strong Hyperbolicity of a First-Order Reduction of BDNK Hydrodynamics》（6.2/10）, 《Distribution-Free Regularity Bounds for Diffusion Models》（6.2/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/27/README](/202612/27/README)
+- 详情：[/202612/29/README](/202612/29/README)
 
 ### 精读区论文标签
 - 本次无精读推荐。
 
 ### 速读区论文标签
-1. [Oscillation Theory for Block Jacobi Matrices on Trees](/202612/27/2612.35681v1-oscillation-theory-for-block-jacobi-matrices-on-trees)  
-   标签：评分：6.5/10
-   evidence：检索回退候选
-2. [Plancherel formula for repulsive Robin Laplacians on Weyl alcoves and discrete Fourier transform for Macdonald spherical functions](/202612/27/2612.35784v1-plancherel-formula-for-repulsive-robin-laplacians-on-weyl-alcoves-and-discrete-fourier-transform-for-macdonald-spherical-functions)  
-   标签：评分：6.5/10
-   evidence：检索回退候选
-3. [On-shell Bethe Ansatz scalar products in open quantum particle models and hyperoctahedral Hall--Littlewood polynomials](/202612/27/2612.35938v1-on-shell-bethe-ansatz-scalar-products-in-open-quantum-particle-models-and-hyperoctahedral-hall--littlewood-polynomials)  
-   标签：评分：6.4/10
-   evidence：检索回退候选
-4. [Constrained Cyclic Roots of Prime-Power Length and Uniform Mixing](/202612/27/2612.36095v1-constrained-cyclic-roots-of-prime-power-length-and-uniform-mixing)  
-   标签：评分：6.4/10
-   evidence：检索回退候选
-5. [Constrained Cyclic Roots of Prime-Power Length and Uniform Mixing](/202612/27/2612.36095v2-constrained-cyclic-roots-of-prime-power-length-and-uniform-mixing)  
+1. [Division algebras for quantized character varieties and higher-rank skein unicity on closed surfaces](/202612/29/2612.37464v1-division-algebras-for-quantized-character-varieties-and-higher-rank-skein-unicity-on-closed-surfaces)  
    标签：评分：6.3/10
    evidence：检索回退候选
-6. [Recovering documented subsystem boundaries from flattened Simulink models: A benchmark of architectural granularity and resolution transfer](/202612/27/2612.36296v1-recovering-documented-subsystem-boundaries-from-flattened-simulink-models-a-benchmark-of-architectural-granularity-and-resolution-transfer)  
-   标签：评分：6.3/10
-   evidence：检索回退候选
-7. [Recovering documented subsystem boundaries from flattened Simulink models: A benchmark of architectural granularity and resolution transfer](/202612/27/2612.36296v2-recovering-documented-subsystem-boundaries-from-flattened-simulink-models-a-benchmark-of-architectural-granularity-and-resolution-transfer)  
+2. [Strong Hyperbolicity of a First-Order Reduction of BDNK Hydrodynamics](/202612/29/2612.37622v1-strong-hyperbolicity-of-a-first-order-reduction-of-bdnk-hydrodynamics)  
    标签：评分：6.2/10
    evidence：检索回退候选
-8. [Frobenii on shuffle algebras in positive characteristic](/202612/27/2612.36308v1-frobenii-on-shuffle-algebras-in-positive-characteristic)  
+3. [Distribution-Free Regularity Bounds for Diffusion Models](/202612/29/2612.37978v1-distribution-free-regularity-bounds-for-diffusion-models)  
    标签：评分：6.2/10
    evidence：检索回退候选
-9. [Length Bounds and Constructions of Repeated-Root Constacyclic MDS Symbol-Pair Codes](/202612/27/2612.36445v1-length-bounds-and-constructions-of-repeated-root-constacyclic-mds-symbol-pair-codes)  
+4. [Beyond the Grid: FK-eABF across Dimensions and Coordinates](/202612/29/2612.38060v1-beyond-the-grid-fk-eabf-across-dimensions-and-coordinates)  
    标签：评分：6.1/10
    evidence：检索回退候选
-10. [Effect of one additional coefficient on closed-form series approximations for lattice spin models](/202612/27/2612.37139v1-effect-of-one-additional-coefficient-on-closed-form-series-approximations-for-lattice-spin-models)  
+5. [TriPre-GW for data simulation and preprocessing in space-based gravitational-wave detectors](/202612/29/2612.38213v1-tripre-gw-for-data-simulation-and-preprocessing-in-space-based-gravitational-wave-detectors)  
    标签：评分：6.1/10
    evidence：检索回退候选
-11. [Brownian Information and Numerical Complexity of Markovian Approximations of the Volterra Square-Root Process](/202612/27/2612.37253v1-brownian-information-and-numerical-complexity-of-markovian-approximations-of-the-volterra-square-root-process)  
+6. [Quantum Sparsification for Exact Single-Failure Strong Connectivity](/202612/29/2612.38431v1-quantum-sparsification-for-exact-single-failure-strong-connectivity)  
+   标签：评分：6.0/10
+   evidence：检索回退候选
+7. [A remark on roots of BMO functions](/202612/29/2612.32779v1-a-remark-on-roots-of-bmo-functions)  
+   标签：评分：6.0/10
+   evidence：检索回退候选
+8. [AutoNN-DIC: A Unified Neural Field for Temporal Tracking and Stereo Matching in Digital Image Correlation](/202612/29/2612.32831v1-autonn-dic-a-unified-neural-field-for-temporal-tracking-and-stereo-matching-in-digital-image-correlation)  
+   标签：评分：6.0/10
+   evidence：检索回退候选
+9. [Quantum monopole Love numbers of near-extremal black holes with massive moduli](/202612/29/2612.32850v1-quantum-monopole-love-numbers-of-near-extremal-black-holes-with-massive-moduli)  
+   标签：评分：6.0/10
+   evidence：检索回退候选
+10. [A low-rank fast spectral method for the Boltzmann equation with general collision kernels](/202612/29/2612.32936v1-a-low-rank-fast-spectral-method-for-the-boltzmann-equation-with-general-collision-kernels)  
+   标签：评分：6.0/10
+   evidence：检索回退候选
+11. [Tight Integrality Gaps for Malleable Scheduling beyond Identical Machines](/202612/29/2612.32992v2-tight-integrality-gaps-for-malleable-scheduling-beyond-identical-machines)  
    标签：评分：6.0/10
    evidence：检索回退候选
 
