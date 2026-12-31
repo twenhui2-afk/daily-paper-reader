@@ -6,61 +6,55 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-30
-- 运行时间：2026-12-30 08:06:21 UTC+8
+- 最新运行日期：2026-12-31
+- 运行时间：2026-12-31 08:15:58 UTC+8
 - 运行状态：成功
-- 本次总论文数：13
-- 精读区：2
+- 本次总论文数：11
+- 精读区：0
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 13 篇推荐（精读 2 篇，速读 11 篇）
-- 精读：《Will This Answer Survive More Search? Forecasting Evidence Fragility in Generative Search》（8.3/10）, 《Principal and plenary train algebras: roots and idempotents》（8.0/10）
-- 速读：《What Counts as a Match in Vulnerability Detection? A Dataset with Fine-Grained Annotations Linking Root-Cause Lines to Weakness Types》（7.9/10）, 《Ample classes of VC dimension $3$ have unlabeled sample compression schemes of size $3$》（7.9/10）, 《A higher-dimensional valuative criterion for proper tame stacks via log geometry》（7.8/10）
+- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
+- 速读：《BNQN always finds roots of generic square or underdetermined systems of complex polynomial equations》（7.6/10）, 《Structure and Enumeration of Graphs of Pathwidth at Most Two》（7.5/10）, 《Actuator Digital Twins for High-Speed Robot Trajectory Optimization》（7.5/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/30/README](/202612/30/README)
+- 详情：[/202612/31/README](/202612/31/README)
 
 ### 精读区论文标签
-1. [Will This Answer Survive More Search? Forecasting Evidence Fragility in Generative Search](/202612/30/2612.44877v1-will-this-answer-survive-more-search-forecasting-evidence-fragility-in-generative-search)  
-   标签：评分：8.3/10
-   evidence：检索回退候选
-2. [Principal and plenary train algebras: roots and idempotents](/202612/30/2612.40168v2-principal-and-plenary-train-algebras-roots-and-idempotents)  
-   标签：评分：8.0/10
-   evidence：检索回退候选
+- 本次无精读推荐。
 
 ### 速读区论文标签
-1. [What Counts as a Match in Vulnerability Detection? A Dataset with Fine-Grained Annotations Linking Root-Cause Lines to Weakness Types](/202612/30/2612.41467v1-what-counts-as-a-match-in-vulnerability-detection-a-dataset-with-fine-grained-annotations-linking-root-cause-lines-to-weakness-types)  
-   标签：评分：7.9/10
+1. [BNQN always finds roots of generic square or underdetermined systems of complex polynomial equations](/202612/31/2612.39606v2-bnqn-always-finds-roots-of-generic-square-or-underdetermined-systems-of-complex-polynomial-equations)  
+   标签：评分：7.6/10
    evidence：检索回退候选
-2. [Ample classes of VC dimension $3$ have unlabeled sample compression schemes of size $3$](/202612/30/2612.41877v1-ample-classes-of-vc-dimension-3-have-unlabeled-sample-compression-schemes-of-size-3)  
-   标签：评分：7.9/10
+2. [Structure and Enumeration of Graphs of Pathwidth at Most Two](/202612/31/2612.42437v1-structure-and-enumeration-of-graphs-of-pathwidth-at-most-two)  
+   标签：评分：7.5/10
    evidence：检索回退候选
-3. [A higher-dimensional valuative criterion for proper tame stacks via log geometry](/202612/30/2612.43076v1-a-higher-dimensional-valuative-criterion-for-proper-tame-stacks-via-log-geometry)  
-   标签：评分：7.8/10
+3. [Actuator Digital Twins for High-Speed Robot Trajectory Optimization](/202612/31/2612.42644v1-actuator-digital-twins-for-high-speed-robot-trajectory-optimization)  
+   标签：评分：7.5/10
    evidence：检索回退候选
-4. [Matchings, restriction exponents and flag-accuracy of Weyl arrangements](/202612/30/2612.43821v1-matchings-restriction-exponents-and-flag-accuracy-of-weyl-arrangements)  
-   标签：评分：7.8/10
+4. [Weyl-type character and dimension formulas for orthosymplectic Lie superalgebras](/202612/31/2612.43302v1-weyl-type-character-and-dimension-formulas-for-orthosymplectic-lie-superalgebras)  
+   标签：评分：7.4/10
    evidence：检索回退候选
-5. [Toggling in $w_0(c)$ root order is conjugate to rowmotion: resolution of AIM Conjecture 3.2 and Thomas's conjecture](/202612/30/2612.44400v1-toggling-in-w0c-root-order-is-conjugate-to-rowmotion-resolution-of-aim-conjecture-32-and-thomass-conjecture)  
-   标签：评分：7.8/10
+5. [Local inverse design by adaptive root-finding for simulation-based study planning](/202612/31/2612.38527v1-local-inverse-design-by-adaptive-root-finding-for-simulation-based-study-planning)  
+   标签：评分：6.4/10
    evidence：检索回退候选
-6. [Gromov--Hausdorff limits of substitution graphs defined by infinite words](/202612/30/2612.33977v2-gromov--hausdorff-limits-of-substitution-graphs-defined-by-infinite-words)  
-   标签：评分：7.7/10
+6. [Cross-Scenario Power System Trajectory Prediction With Hierarchical Neural Structured Differential Equations](/202612/31/2612.38551v1-cross-scenario-power-system-trajectory-prediction-with-hierarchical-neural-structured-differential-equations)  
+   标签：评分：6.4/10
    evidence：检索回退候选
-7. [Binomial Rays Modulo 3 and 5, and Shifted Vanishing under a Primitive-Root Hypothesis](/202612/30/2612.43690v1-binomial-rays-modulo-3-and-5-and-shifted-vanishing-under-a-primitive-root-hypothesis)  
-   标签：评分：6.9/10
+7. [Unimodality of the hypersimplex](/202612/31/2612.39016v1-unimodality-of-the-hypersimplex)  
+   标签：评分：6.3/10
    evidence：检索回退候选
-8. [Growth of Cyclic Invariant Groups Acting on Binary Rooted Tree](/202612/30/2612.43930v1-growth-of-cyclic-invariant-groups-acting-on-binary-rooted-tree)  
-   标签：评分：6.9/10
+8. [Coordinated Cross-Condition Dynamic Modeling of Power Systems via Hierarchical Neural Structured Differential Equations](/202612/31/2612.39238v1-coordinated-cross-condition-dynamic-modeling-of-power-systems-via-hierarchical-neural-structured-differential-equations)  
+   标签：评分：6.3/10
    evidence：检索回退候选
-9. [Do We Need All the Logs? Trace-Guided Pruning for Scalable Microservice Root Cause Analysis](/202612/30/2612.45127v1-do-we-need-all-the-logs-trace-guided-pruning-for-scalable-microservice-root-cause-analysis)  
-   标签：评分：6.8/10
+9. [Generalization of an Inequality for Finite Free Additive Convolution](/202612/31/2612.39513v1-generalization-of-an-inequality-for-finite-free-additive-convolution)  
+   标签：评分：6.2/10
    evidence：检索回退候选
-10. [Recovering documented subsystem boundaries from flattened Simulink models: A benchmark of architectural granularity and resolution transfer](/202612/30/2612.36296v3-recovering-documented-subsystem-boundaries-from-flattened-simulink-models-a-benchmark-of-architectural-granularity-and-resolution-transfer)  
+10. [BNQN method always finds roots of generic square systems of complex polynomial equations](/202612/31/2612.39606v1-bnqn-method-always-finds-roots-of-generic-square-systems-of-complex-polynomial-equations)  
+   标签：评分：6.2/10
+   evidence：检索回退候选
+11. [Heat flow on polynomials: A proof of the heat flow conjecture and universality](/202612/31/2612.39626v1-heat-flow-on-polynomials-a-proof-of-the-heat-flow-conjecture-and-universality)  
    标签：评分：6.1/10
-   evidence：检索回退候选
-11. [BayesianRAG: Community-Grounded Belief Propagation for Adaptive Multi-Hop Retrieval-Augmented Generation](/202612/30/2612.38516v1-bayesianrag-community-grounded-belief-propagation-for-adaptive-multi-hop-retrieval-augmented-generation)  
-   标签：评分：6.0/10
    evidence：检索回退候选
 
 
