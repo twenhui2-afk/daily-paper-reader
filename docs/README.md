@@ -6,55 +6,70 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2026-12-31
-- 运行时间：2026-12-31 08:15:58 UTC+8
+- 最新运行日期：2027-01-01
+- 运行时间：2027-01-01 08:20:10 UTC+8
 - 运行状态：成功
-- 本次总论文数：11
-- 精读区：0
+- 本次总论文数：16
+- 精读区：5
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 11 篇推荐（精读 0 篇，速读 11 篇）
-- 速读：《BNQN always finds roots of generic square or underdetermined systems of complex polynomial equations》（7.6/10）, 《Structure and Enumeration of Graphs of Pathwidth at Most Two》（7.5/10）, 《Actuator Digital Twins for High-Speed Robot Trajectory Optimization》（7.5/10）
+- 今日共生成 16 篇推荐（精读 5 篇，速读 11 篇）
+- 精读：《TCGSB: Tooth Contour-Guided Schrödinger Bridge for Anatomy-Preserving Motion Artifact Correction in Oral CBCT》（8.6/10）, 《Thermal topology of square-root and $2^n$-root topological insulators》（8.5/10）
+- 速读：《Rounding the Bidirected Cut Relaxation for Steiner Forest Below Two》（7.8/10）, 《Arc-disjoint in- and out-branchings with prescribed roots》（7.8/10）, 《Categorical Reineke Inversion and Projective Resolutions over KLR Algebras》（7.1/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202612/31/README](/202612/31/README)
+- 详情：[/202701/01/README](/202701/01/README)
 
 ### 精读区论文标签
-- 本次无精读推荐。
+1. [TCGSB: Tooth Contour-Guided Schrödinger Bridge for Anatomy-Preserving Motion Artifact Correction in Oral CBCT](/202701/01/2612.48302v1-tcgsb-tooth-contour-guided-schrdinger-bridge-for-anatomy-preserving-motion-artifact-correction-in-oral-cbct)  
+   标签：评分：8.6/10
+   evidence：检索回退候选
+2. [Thermal topology of square-root and $2^n$-root topological insulators](/202701/01/2612.47393v1-thermal-topology-of-square-root-and-2n-root-topological-insulators)  
+   标签：评分：8.5/10
+   evidence：检索回退候选
+3. [Geometric Root System and Vanishing Cycles of the $\tilde{E}_7$ Singularity $x^4+y^4$](/202701/01/2612.47862v1-geometric-root-system-and-vanishing-cycles-of-the-tildee7-singularity-x4y4)  
+   标签：评分：8.4/10
+   evidence：检索回退候选
+4. [Parallel Jellyfish Merkle Tree Construction and Storage for Blockchain State Commitment](/202701/01/2612.47003v1-parallel-jellyfish-merkle-tree-construction-and-storage-for-blockchain-state-commitment)  
+   标签：评分：8.4/10
+   evidence：检索回退候选
+5. [Integral root systems and the Gorelik-Kac character conjecture](/202701/01/2612.47571v1-integral-root-systems-and-the-gorelik-kac-character-conjecture)  
+   标签：评分：8.3/10
+   evidence：检索回退候选
 
 ### 速读区论文标签
-1. [BNQN always finds roots of generic square or underdetermined systems of complex polynomial equations](/202612/31/2612.39606v2-bnqn-always-finds-roots-of-generic-square-or-underdetermined-systems-of-complex-polynomial-equations)  
-   标签：评分：7.6/10
+1. [Rounding the Bidirected Cut Relaxation for Steiner Forest Below Two](/202701/01/2612.47077v1-rounding-the-bidirected-cut-relaxation-for-steiner-forest-below-two)  
+   标签：评分：7.8/10
    evidence：检索回退候选
-2. [Structure and Enumeration of Graphs of Pathwidth at Most Two](/202612/31/2612.42437v1-structure-and-enumeration-of-graphs-of-pathwidth-at-most-two)  
-   标签：评分：7.5/10
+2. [Arc-disjoint in- and out-branchings with prescribed roots](/202701/01/2612.48751v1-arc-disjoint-in--and-out-branchings-with-prescribed-roots)  
+   标签：评分：7.8/10
    evidence：检索回退候选
-3. [Actuator Digital Twins for High-Speed Robot Trajectory Optimization](/202612/31/2612.42644v1-actuator-digital-twins-for-high-speed-robot-trajectory-optimization)  
-   标签：评分：7.5/10
+3. [Categorical Reineke Inversion and Projective Resolutions over KLR Algebras](/202701/01/2612.45981v1-categorical-reineke-inversion-and-projective-resolutions-over-klr-algebras)  
+   标签：评分：7.1/10
    evidence：检索回退候选
-4. [Weyl-type character and dimension formulas for orthosymplectic Lie superalgebras](/202612/31/2612.43302v1-weyl-type-character-and-dimension-formulas-for-orthosymplectic-lie-superalgebras)  
-   标签：评分：7.4/10
+4. [Minimax-Optimal Root Finding for Monotone Concave Functions](/202701/01/2612.46638v1-minimax-optimal-root-finding-for-monotone-concave-functions)  
+   标签：评分：7.0/10
    evidence：检索回退候选
-5. [Local inverse design by adaptive root-finding for simulation-based study planning](/202612/31/2612.38527v1-local-inverse-design-by-adaptive-root-finding-for-simulation-based-study-planning)  
-   标签：评分：6.4/10
+5. [On Pauli square root conjecture of the gravitational constant](/202701/01/2612.46875v1-on-pauli-square-root-conjecture-of-the-gravitational-constant)  
+   标签：评分：7.0/10
    evidence：检索回退候选
-6. [Cross-Scenario Power System Trajectory Prediction With Hierarchical Neural Structured Differential Equations](/202612/31/2612.38551v1-cross-scenario-power-system-trajectory-prediction-with-hierarchical-neural-structured-differential-equations)  
-   标签：评分：6.4/10
+6. [On the generalised triangle function, convolution roots, and Turán's problem](/202701/01/2612.47422v1-on-the-generalised-triangle-function-convolution-roots-and-turns-problem)  
+   标签：评分：6.9/10
    evidence：检索回退候选
-7. [Unimodality of the hypersimplex](/202612/31/2612.39016v1-unimodality-of-the-hypersimplex)  
-   标签：评分：6.3/10
+7. [On least primitive roots and narrow ideal classes](/202701/01/2612.48012v1-on-least-primitive-roots-and-narrow-ideal-classes)  
+   标签：评分：6.9/10
    evidence：检索回退候选
-8. [Coordinated Cross-Condition Dynamic Modeling of Power Systems via Hierarchical Neural Structured Differential Equations](/202612/31/2612.39238v1-coordinated-cross-condition-dynamic-modeling-of-power-systems-via-hierarchical-neural-structured-differential-equations)  
-   标签：评分：6.3/10
+8. [A Square-Root Law for Covert Control of Markov Decision Processes](/202701/01/2612.48345v1-a-square-root-law-for-covert-control-of-markov-decision-processes)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-9. [Generalization of an Inequality for Finite Free Additive Convolution](/202612/31/2612.39513v1-generalization-of-an-inequality-for-finite-free-additive-convolution)  
-   标签：评分：6.2/10
+9. [A Unified Semismooth Newton Approach to Multitask and Multivariate Square-Root Lasso Problems](/202701/01/2612.48495v1-a-unified-semismooth-newton-approach-to-multitask-and-multivariate-square-root-lasso-problems)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-10. [BNQN method always finds roots of generic square systems of complex polynomial equations](/202612/31/2612.39606v1-bnqn-method-always-finds-roots-of-generic-square-systems-of-complex-polynomial-equations)  
-   标签：评分：6.2/10
+10. [Higher-Form Fermionic Symmetry-Protected Topological Phases: Lattice Models, Complete Classification, and Stacking Rules](/202701/01/2612.48683v1-higher-form-fermionic-symmetry-protected-topological-phases-lattice-models-complete-classification-and-stacking-rules)  
+   标签：评分：6.8/10
    evidence：检索回退候选
-11. [Heat flow on polynomials: A proof of the heat flow conjecture and universality](/202612/31/2612.39626v1-heat-flow-on-polynomials-a-proof-of-the-heat-flow-conjecture-and-universality)  
-   标签：评分：6.1/10
+11. [SACT: Selective Authorization for Cooperative agenTs](/202701/01/2612.48687v1-sact-selective-authorization-for-cooperative-agents)  
+   标签：评分：6.7/10
    evidence：检索回退候选
 
 

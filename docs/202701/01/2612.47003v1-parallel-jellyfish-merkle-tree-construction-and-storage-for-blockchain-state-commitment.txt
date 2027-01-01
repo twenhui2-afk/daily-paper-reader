@@ -1,0 +1,737 @@
+Title: Parallel Jellyfish Merkle Tree Construction and Storage for Blockchain State Commitment
+
+URL Source: https://arxiv.org/pdf/2612.47003v1
+
+Published Time: Wed, 30 Dec 2026 03:51:48 GMT
+
+Number of Pages: 28
+
+Markdown Content:
+# Parallel Jellyfish Merkle Tree Construction and Storage for Blockchain State Commitment 
+
+## Parwat Singh Anjana #
+
+Supra Research 
+
+## Rohit Kapoor #
+
+Supra Research 
+
+Abstract 
+
+Work on blockchain throughput has mostly targeted execution and consensus, with parallel trans-action execution, DAG-based ordering, and faster virtual machines. However, every block’s state changes must also be Merkleized : its write set is applied to an authenticated tree whose root must be included in the block, a step that lies on the critical path of block production. We show that, when mainnet blocks are replayed, this step can cost more than execution. We replay 25k consecutive Ethereum mainnet blocks on REVM and measure the processing time of each block, from executing its transactions to persisting its tree. With the Merkle Patricia trie (MPT) of Reth, computed by its sequential StateRoot , root construction takes 65% of this time on average and transaction execution only 19%. With a sequential Jellyfish Merkle tree (JMT), construction takes 36% and execution 32%. In our replay, even a much faster executor would therefore shorten a block by at most 19% with the MPT. In this paper, we present a parallel JMT (pJMT) , a root-construction engine that parallelizes the standard batched update of the JMT up to a configurable cutoff depth d, yields up to 16 d independent subtrees, and produces exactly the same output as the sequential algorithm for every d. It records the nodes replaced by each version in a single stale list and stores the tree on 16 shard databases. On the same 25k blocks, pJMT builds the root, on average, 41 .1× faster than Reth’s sequential MPT, 13 .8× faster than the sequential JMT, and 6 .6× faster than a parallel MPT (pMPT) built from Reth’s components. Root construction falls to 5% of the block time, and the end-to-end (e2e) block time is 3 .18 × shorter than with Reth’s MPT. Against the production sharded JMT of Aptos v1.34, pJMT builds the root 1 .39 × faster and persists it 1 .47 × faster. 
+
+2012 ACM Subject Classification Information systems → Data structures; Computing methodologies 
+
+→ Parallel algorithms 
+
+Keywords and phrases State commitment, Jellyfish Merkle tree, Merkle Patricia trie, Parallel construction 
+
+## 1 Introduction 
+
+Recent work on blockchain throughput has focused on execution and consensus. Execution has moved from sequential to read-write aware (Solana [47] and Sui [42]) and read-write oblivious or optimistic parallel execution (Aptos’s Block-STM [23]), and consensus protocols have moved from leader-based protocols to DAG-based protocols that separate data dissemination from ordering, such as Narwhal and Tusk [14]. A third step receives relatively less attention: 
+
+Merkleization and commit . After a block executes, its write set must be applied to an authenticated data structure resulting in a new state root (Merkleization), and the new and replaced tree nodes must then be persisted to storage (commit). This structure is a Merkle Patricia trie (MPT) in Ethereum and other EVM-based chains [46], and a Jellyfish Merkle tree (JMT) [20] in Diem, Aptos, and other MoveVM chains [41]. The storage beneath this structure has been optimized, with authenticated stores and engines such as LETUS [44], QMDB [53], NOMT [43] and MonadDb [30] that reduce the I/O operations per update. Yet the root of every block is still built and committed on the critical path of block production, so schemes that reduce the latency of both Merkleization and commit are still needed. arXiv:2612.47003v1 [cs.DC] 29 Dec 2026 2 Parallel JMT Construction and Storage for State Commitment                      
+
+> 020 40 60 80 100 120 140 160 180 200 220 240
+> Generic JMT Reth MPT 173.5 ms (root 65%) 103.9 ms (root 36%)
+> Mean time per block (ms)
+> Execution Flat-state write Root construction Tree persist + prune Other
+> Figure 1 Where a block’s time goes: mean per-block time (x-axis) over 25k Ethereum mainnet blocks for the two sequential baselines. The percentage is the share of root construction, while the execution is the same REVM work for both. Other is the rest of the block time: turning the execution results into a write set and the bookkeeping between phases.
+
+Figure 1 shows the per-block processing time of replaying 25k consecutive Ethereum mainnet blocks (26260000–26285000) on REVM v29 [8]. Per-block time is the wall-clock time from the start of the block’s execution to the end of its tree persistence: execution, the flat-state write, root construction, the tree write, and the bookkeeping between them. It excludes everything else a validator node does per block (networking, consensus, transaction and receipt roots, event roots, etc.). The numbers below are ratios of means over the 25k blocks. With Reth’s MPT, computed by Reth’s sequential StateRoot over our RocksDB-backed store, root construction takes 111.94 ms per block on average, 65% of that time, against 33.16 ms (19%) for executing block transactions. In this setting, even an optimized (parallelized) executor would further shorten this per-block time by at most 19%, while Merkleization would still take the same time. A sequential JMT is faster than the MPT, but construction still takes 36% of the per-block time, more than execution itself (32%). These shares describe a sequential root construction in our replay pipeline and not a production deployed client. The executor (REVM v29) reads the flat state from RocksDB and takes the same time with every commitment scheme, so the differences between the systems come from state Merkleization. A Reth node can also compute the state root in parallel, so we also measure a parallel variant of Reth’s root construction. We discuss the Reth configurations that we do not measure in Section 6. We propose a parallel JMT (pJMT) , a root-construction engine for EVM chains based on the generic JMT, which is fast enough to optimize Merkleization latency. Our design choices follow from three observations. First, the batched JMT update is a recursion over disjoint key ranges, so it can be parallelized at any depth without changing its output, which makes the degree of parallelism a node-level optimization rather than a consensus parameter. Second, the bookkeeping around the tree, recording and purging the nodes each version replaces, costs as much as building the tree when done one key at a time. Third, persistence scales with the number of independent databases, so a sharded physical layout (as developed by Aptos) helps regardless of how the tree is built. The JMT is the native commitment of MoveVM chains, so pJMT applies to the tree construction they already run, provided it uses the chain’s node hash (our implementation hashes with Keccak, Aptos with domain-separated SHA3-256). We compare it against the production engine of Aptos v1.34 [5], which we integrated in our harness, unmodified in its algorithm. For EVM chains, the JMT is an alternative to the MPT with the same role: it commits to the same key-value state, and the root and proof formats change. That is a protocol change for an existing chain, but a free design choice for a new or application-specific EVM chain. We evaluate both against Reth’s MPT [31] on real Ethereum workloads. We claim the following contributions in this paper: A detailed analysis showing that, when replaying real Ethereum blocks on REVM v29, P. S. Anjana and R. Kapoor 3
+
+sequential root construction takes more of the measured per-block time than execution, with both Reth’s MPT and a sequential generic JMT (Figure 1). A parallel JMT (pJMT) update with a configurable cutoff depth (Section 4.1), whose output is deterministic and independent of the cutoff (Lemma 1). A storage layer that records the nodes replaced by each version as one stale list, in a single database or in Aptos’s 17-database layout, which needs about a quarter of the RocksDB operations per replaced node (Section 4.2), with an optional pipelined commit. An evaluation on Ethereum mainnet blocks against Reth’s MPT, a parallel MPT (pMPT) built from Reth’s components, the sequential generic JMT and the JMT of Aptos (Section 5). On average, pJMT builds the root 41 .1× faster than Reth’s sequential MPT, 13 .8×
+
+faster than the sequential JMT and 6 .6× faster than the pMPT on the historical blocks (Section 5.2). Against the production engine of Aptos, it builds the root 1 .39 × faster on every block, and its end-to-end (e2e) block time is 1 .15 × shorter. 
+
+## 2 Related work 
+
+To improve the throughput and wider adoption of blockchain technology, a number of optimizations have been attempted at every layer (consensus, data dissemination, storage, execution). However, state Merkleization and commitment have not been treated as a major performance bottleneck in the block construction pipeline, and this cost is the focus of this paper. Consensus protocols, both leader-based [11, 16, 22, 50] and DAG-based [7, 14, 26, 37–39], have brought commit latency down to a few message delays and throughput up to hundreds of thousands of transactions per second. Advances in data dissemination [14, 49] have likewise removed the network as the bottleneck. Execution has followed, from studies of read-write aware execution to speculative concurrency and workload conflicts to optimistic and schedule-driven parallel executors [1–4, 12, 21, 23, 35, 42, 48]. Sharding systems [27, 51] scale across partitions, but each shard must still Merkleize its own blocks. The state commitment of the EVM is based on the MPT [46]: hexary, RLP-encoded nodes and nesting of one storage trie per contract. This design makes Merkleization expensive, and clients have responded mainly at the storage layer. Reth computes the root from hashed-state tables [31]. Deng et al. [15] parallelize MPT inserts and hash computation on GPUs, resolving the conflicts that concurrent inserts cause. RainBlock [33] removes I/O cost from the critical path of transaction execution by sharding the trie across storage nodes and prefetching witnesses. LETUS [44] replaces the trie’s key-value storage with a log-structured, version-aware engine, and QMDB [53] restructures Merkleized state around an append-only twig layout to cut I/O per update. Ethereum is also considering replacing the MPT altogether, first with a unified Verkle tree [10] and more recently with a unified binary tree [9], mainly to shrink witnesses for stateless clients. Sparse Merkle trees support compact membership and non-membership proofs over a fixed key space [13]. The JMT [20] introduced version-keyed nodes and leaf compaction for Diem, and Aptos shards it across 16 databases [5]. ForkBase [45] is a storage engine with built-in versioning and tamper evidence for blockchains. The mLSM [34] and LVMT [28] reduce the I/O amplification cost of Merkleized storage by restructuring how authenticated data is laid out, and COLE [52] replaces the Merkle index with a learned, column-based one. These works redesign the storage structure, and many change the commitment or its proofs. Several efforts have also been made to target the cost of Merkleization in production 4 Parallel JMT Construction and Storage for State Commitment 
+
+chains by changing the physical storage layer of the trie. MonadDb [30] stores Ethereum’s MPT natively on SSD and reads it with asynchronous I/O instead of through a generic key-value store. NOMT [43] lays out a binary Merkle trie in disk pages so that the path of a key is read with few SSD reads. Firewood [6] stores the trie directly on disk, addressed by node position, to avoid the compaction of a log-structured key-value store, and SeiDB [36] keeps the commitment tree in a memory-mapped structure separate from the state store. These engines reduce the I/O per update. To take root computation off the critical path of block production, EIP-7862 [19] proposes publishing a block’s state root in a later block. It hides the latency of construction but not its cost: a deferred root that is slower to compute than the block interval still falls behind. In contrast, pJMT targets the cost that remains once consensus, dissemination and execution are fast: building the state root of every block (Figure 1). Unlike RainBlock, LETUS, QMDB, ForkBase, mLSM, LVMT, and COLE, which redesign how authenticated state is stored and in many cases change the commitment or its proofs, pJMT keeps the JMT’s tree structure, root computation and proof format unchanged, and changes only how the root is built and how replaced nodes are recorded. Similar to Aptos, we shard the storage of a single tree within one node, and we compare the two designs in Section 4.3. The production engines MonadDb, NOMT, Firewood, and SeiDB reduce the I/O per update by changing how the trie is laid out on disk. Instead, pJMT keeps a standard key-value store for both the flat state and the tree, and parallelizes the construction itself, so the two approaches are complementary. A deferred root such as EIP-7862 must still keep pace with the chain, so faster construction is a precondition for deferral, and the two compose. 
+
+## 3 Background 
+
+This section presents the background and the design on which the proposed pJMT builds. We first discuss how EVM and MoveVM chains commit to their state and why the commitment’s cost on the block’s commit path matters. Then, we present the JMT, its batched update and versioned storage. Finally, we briefly discuss how Aptos v1.34 builds and stores the JMT. Ethereum commits its state in a hexary MPT whose account keys are keccak256( address ). A leaf stores the root of the corresponding account’s storage trie, which is keyed by keccak256( slot ) [46]. Modern Ethereum clients typically keep a flat key-value representation of accounts and slots for execution, and store trie nodes separately for the commitment [31, 40]. For each block, the client updates the trie along the paths from the modified leaves to the root, re-encoding each affected node in RLP and hashing it with Keccak-256 (nodes whose encoding is shorter than 32 bytes are embedded in their parent instead). Reth reads leaves from hashed-state tables and computes the root with its reth-trie family of crates; recent versions update an in-memory sparse trie in parallel with execution [31]. Aptos commits its state with the JMT [20, 41]: a 16-ary sparse Merkle tree over 256-bit hashed keys that stores nodes under version-qualified keys and compacts single-leaf subtrees, where every block is a new version. Its update applies the whole write set at once and writes only new nodes, which keeps old versions readable until they are pruned. Aptos shards the tree by the first nibble into 16 subtrees stored in 16 RocksDB databases and builds them in parallel. A batched update touches every node on the path from each modified leaf to the root. With n modified keys in a tree of N leaves, that is O(n log 16 N ) node reads, re-encodings and hashes. The top levels are shared by many keys and the lower levels are not. Every node read below the cached levels is a random key-value lookup. Execution of the same block, by contrast, mostly reads the flat state, which is cheaper per access. Both P. S. Anjana and R. Kapoor 5
+
+commitment schemes therefore pay a logarithmic, I/O-bound cost per modified key that execution does not. In the JMT [20], keys are 32-byte hashes. For a key k, nibble ⟨k, i ⟩ is its i-th hexadecimal digit (0 ≤ i < 64) and a nibble path is a prefix of such digits, while the root has the empty path. A node is one of two types: an Internal ⟨c0, . . . , c 15 ⟩ node has children cj , each either 
+
+empty or a child reference ⟨version , hash , node type ⟩, and a Leaf (k, h v ) node holds key k and value hash hv . The root of an empty tree is null . A node is stored under NodeKey (v, p ), the version that created it and its nibble path. The nodes are immutable, so each version writes new nodes and never overwrites old ones. A child reference records the version under which the child is stored, which may be older than its parent’s. The tree compacts leaves: a subtree holding exactly one leaf is represented by that leaf, placed as high as possible. An internal node therefore never has a single leaf child, although it may have a lone internal child. As a result, the shape of the tree, and hence its root, depend only on the set of key-value pairs. When version v replaces a node, the node is stale since v: no version ≥ v references it. Pruning at vmin deletes every node stale since ≤ vmin and leaves every version ≥ vmin fully readable. We prune at v − 1 after committing v in our implementation. The new nodes 
+
+⟨nk , node ⟩ and stale entries ⟨v, nk ⟩ are collected by an update batch B. MarkStale (nk )appends a stale entry for the version being built. Aptos-core v1.34 [5] is the production JMT engine; it runs the same recursion as Al-gorithms 2 and 3 and produces the same nodes, but schedules and stores them differently. It splits the write set by the first nibble into 16 shards, builds the shards in parallel, and then assembles the root from the 16 shard roots. Each shard is stored in its own RocksDB database, and the root in a 17 th metadata database. Every replaced node gets its own row in a stale index, which the pruner iterates to delete the node. Appendix A gives both algorithms with a walkthrough, and Section 4.3 compares them with pJMT. 
+
+## 4 Design of the proposed parallel JMT (pJMT) 
+
+The proposed pJMT keeps the tree, the node encoding, and the root of the JMT unchanged. It changes how the batched update is scheduled (Section 4.1), and how the store records and retires replaced nodes (Section 4.2). By default, construction and persistence both run synchronously on the commit path of a block, after execution and before the next block. An optional pipelined mode overlaps part of this work with the next block (Section 4.2). 
+
+## 4.1 Parallel construction with a configurable cutoff 
+
+The construction follows the standard batched JMT update: sort and deduplicate the write set, then recurse from the root, splitting the sorted keys by nibble at each level. Three recursive cases arise: the first updates an existing internal node ( InsertAt , Algorithm 2), the second pushes an existing leaf down ( UpdateWithLeaf , Algorithm 3), and the third builds a fresh subtree ( CreateSubtree , Algorithm 3). All parallelism lives in one helper, 
+
+MapChildren (Algorithm 1), which every recursive case calls to process its children. 
+
+Entry point and fan-out. As shown in Algorithm 1, BatchPut first sorts the write set and keeps only the last write to each key (line 2). A deletion is a write of ⊥. Sorting is what makes the recursion parallelizable: every subtree’s keys then form one contiguous, disjoint range, so splitting a range by the next nibble is a linear scan and no two children ever share a key. If the base version exists (line 4), the update descends from its root (line 5). Otherwise the tree is built from scratch (line 7). The new root is always written under the new version, as Null if every key was deleted (line 8), so every version has a readable root. 6 Parallel JMT Construction and Storage for State Commitment 
+
+MapChildren is the procedure that forks work; it forks when the current depth is less than the cutoff and at least two child ranges are non-empty, to avoid creating tasks that are too small to pay off (line 11). A single range would gain nothing from a task. This bounds the number of tasks by 16 d. Each task gets a private sub-batch (line 13), so tasks share no mutable state and take no locks. After all tasks return, the sub-batches are appended in nibble order (line 15). That is the order in which a sequential traversal would have produced the same entries, and it is the basis of Lemma 1. Below the cutoff, f runs directly on the parent’s batch (line 19), so the lower levels pay no scheduling cost at all. 
+
+Updating an existing subtree. InsertAt reads the node it descends through and immediately marks it stale (Algorithm 2, line 21). Every node on the path to an updated key is replaced in the new version, so this is the only stale bookkeeping the recursion needs. For an internal node, the keys are split by the nibble at the current depth (line 23) and handed to 
+
+MapChildren (line 24), the parallel point. For each child range, an occupied slot recurses into the existing child (line 26). The child’s key is taken from its reference, under the version that last wrote it, which may be much older than b. An empty slot becomes a fresh subtree under the new version (line 27). Reaching a leaf hands over to UpdateWithLeaf (line 30). 
+
+Null can only be met at the root of an empty tree (line 32). 
+
+Assemble restores the canonical form after the children return. New children are merged with the untouched old ones (line 34). Untouched children keep their old references and are neither read nor rewritten, which is why an update costs O(n log N ) rather than O(N ). If every child was deleted, the subtree disappears (line 36). If exactly one leaf remains, it is returned instead of a node (lines 37–38), so the parent places it one level higher. This is how deletions shrink the tree. If that lone leaf is an old one, it is re-read and marked stale, because it moves to a new path (line 35). Otherwise the new children are written under the new version (line 39). 
+
+Splitting a leaf and building fresh subtrees. A compacted leaf can sit high in the tree. When new keys arrive below it, it must be pushed down until it and the new keys diverge. As shown in Algorithm 3, UpdateWithLeaf first handles the common case: the only write is to the leaf’s own key, so the leaf is replaced or deleted in place (line 42). Otherwise the keys are split at the current nibble (line 44). The range that shares the old leaf’s nibble carries the leaf one level deeper (line 47), and every other range becomes a fresh subtree (line 48). If                                                                                         
+
+> Algorithm 1 Entry point and the parallel fan-out, dis the cutoff depth.
+> 1: function BatchPut (vs , b, v, d )2: kvs ←sort vs by key; keep the last write per key 3: B← ∅
+> 4: if base version bexists then
+> 5: r←InsertAt (NodeKey (b, ε ), v, kvs ,0, B )6: else
+> 7: r←CreateSubtree (NodeKey (v, ε ), v, kvs ,0, B )8: write r(or Null if r=⊥) at NodeKey (v, ε ) into B
+> 9: return (Hash (r), B )10: function MapChildren (depth , R, B, f )▷ R : ranges of kvs sharing nibble depth
+> 11: if depth < d and |R|>1then
+> 12: parallel for each range ρ∈Rdo
+> 13: Bρ← ∅ ;oρ←f(ρ, B ρ)14: end parallel for
+> 15: for ρ∈Rin nibble order do
+> 16: append Bρto B▷deterministic merge 17: return (oρ)ρ∈R
+> 18: else
+> 19: return (f(ρ, B )) ρ∈R▷sequential below the cutoff
+
+P. S. Anjana and R. Kapoor 7
+
+Algorithm 2 Updating an existing subtree. 
+
+20: function InsertAt (nk , v, kvs , depth , B )21: n ← Read (nk ); MarkStale (nk )22: if n = Internal (c0, . . . , c 15 ) then 
+
+23: R ← split kvs by nibble( ·, depth )24: new ← MapChildren (depth , R, B, f ), where f (ρ, B ′) is: 25: j ← nibble(first key of ρ, depth )26: if cj̸ = empty then InsertAt (child key of cj , v, kvs [ρ], depth +1 , B ′)27: else CreateSubtree (NodeKey (v, path ·j), v, kvs [ρ], depth +1 , B ′)28: return Assemble (c, new , nk , v, B )29: else if n = Leaf (k, h ) then 
+
+30: return UpdateWithLeaf (nk , v, n, kvs , depth , B )31: else if n = Null and depth = 0 then 
+
+32: return CreateSubtree (nk , v, kvs , 0, B ) ▷ empty tree 33: function Assemble (c, new , nk , v, B )34: merge new into the old children c; remove children that became ⊥
+
+35: ▷ a lone old leaf that collapses upward is re-read and marked stale 
+
+36: if no children remain then return ⊥
+
+37: if exactly one child remains and it is a leaf then 
+
+38: return that leaf ▷ collapse upward 39: write each newly built child at NodeKey (v, its path) into B
+
+40: return Internal (children) 
+
+Algorithm 3 Splitting an existing leaf, and building a fresh subtree. 
+
+41: function UpdateWithLeaf (nk , v, ℓ, kvs , depth , B )42: if kvs is a single entry for ℓ’s key then 
+
+43: return a new leaf, or ⊥ for a deletion 44: R ← split kvs by nibble( ·, depth )45: C ← MapChildren (depth , R, B, f ), where f (ρ, B ′) is: 46: if nibble( ρ) = nibble( ℓ. key , depth ) then 
+
+47: UpdateWithLeaf (. . . , ℓ, kvs [ρ], depth +1 , B ′)48: else CreateSubtree (. . . , kvs [ρ], depth +1 , B ′)49: if no range shares ℓ’s nibble then add ℓ to C unchanged 50: return FinishNew (C, nk , v, B )51: function CreateSubtree (nk , v, kvs , depth , B )52: if |kvs | = 1 then return a new leaf, or ⊥ for a deletion 53: if kvs = ∅ then return ⊥
+
+54: R ← split kvs by nibble( ·, depth )55: C ← MapChildren (depth , R, B, f ), where f (ρ, B ′) is: 56: CreateSubtree (. . . , kvs [ρ], depth +1 , B ′)57: return FinishNew (C, nk , v, B )58: function FinishNew (C, nk , v, B ) ▷ ⊥ / lone leaf / new internal node 59: drop ⊥ entries from C
+
+60: if C = ∅ then return ⊥
+
+61: if C is a single leaf then return it 62: write each child at NodeKey (v, its path) into B; return Internal (C)
+
+Algorithm 4 Store with per-version stale lists. With 17 databases, each routine splits its work by the first nibble of each node’s path and runs on the 16 shard databases in parallel, with the metadata database after write or before purge. 
+
+63: procedure StoreWrite (B, v )64: W ← one RocksDB write batch 65: put every new node of B into W
+
+66: put one record list( v) = all stale node keys of B into W
+
+67: commit W ; pending [v] ← list( v) ▷ in memory 68: procedure StorePurge (vmin )69: W ← one RocksDB write batch 70: for each v′ ≤ vmin in pending do 
+
+71: delete every node in pending [v′], and the record list( v′), in W
+
+72: commit W ; remove those entries from pending 8 Parallel JMT Construction and Storage for State Commitment 
+
+no range shares the leaf’s nibble, the old leaf becomes a sibling of the new subtrees (line 49); its content is unchanged, but it is written again under the new version at its deeper path. 
+
+FinishNew then reduces the result to canonical form (line 50). 
+
+CreateSubtree builds a subtree that did not exist in the base version. A single key becomes a leaf directly, which is the compaction rule (line 52), and an empty range produces nothing (line 53). Larger ranges recurse through MapChildren (line 55), so bulk loading an empty tree is parallel as well. FinishNew drops deleted children (line 59), returns a lone leaf so that it rises (line 61), and otherwise writes the children under the new version and returns the new internal node (line 62). 
+
+Choosing d. With d = 0 the condition on line 11 of Algorithm 1 never holds and the algorithm is sequential. The adaptive policy increases d while 16 d is below four tasks per thread and the write set would still give at least 32 keys, on average, to each of the 16 d+1 
+
+prospective tasks. It is capped at d = 4 (65536 tasks). Section 5.2 measures the effect of d;the adaptive policy needs no tuning for a given machine, but on ours a fixed d = 2 is faster, because the policy chooses too shallow a depth for mainnet blocks. Depths are local tuning knobs and not consensus parameters, because of the following property. 
+
+▶ Lemma 1. For every d ≥ 0, BatchPut returns the same root and a batch with the same set of new nodes and the same set of stale entries as for d = 0 .
+
+Proof. MapChildren applies the same function f to the same disjoint ranges whether it runs them in parallel or not. The ranges touch disjoint subtrees, so no task reads a node another task writes in the same version, and each task’s writes go to its own sub-batch (Algorithm 1, line 13). Merging sub-batches in nibble order (line 15) yields the same multiset of entries as the sequential traversal, and every decision in Assemble and FinishNew 
+
+depends only on the returned children. Induction on depth gives the claim. ◀
+
+## 4.2 Storage with per-version stale lists 
+
+Each new version makes the nodes it replaces stale, and the store must track them for later pruning. With one stale-index key per stale node, as in the original store, this bookkeeping roughly doubles the number of writes per version. A version replacing S nodes costs S node puts and S index puts, and at purge time an iterator walk over S index keys, S node deletes and S index deletes. Our store records the stale nodes of a version as one list (Algorithm 4), also kept in memory, so a purge reads no node and no stale record. 
+
+StoreWrite places the new nodes (line 65) and a single record listing all of the version’s stale node keys (line 66) in one RocksDB write batch (line 64). Committing that batch (line 67) is atomic, so after a crash either both the version’s nodes and its stale list exist or neither does. The same list is kept in memory under pending . As a result, StorePurge 
+
+reads no node and no stale record from the store. It walks in-memory lists of the versions that have expired (line 70) and deletes their nodes and records (line 71), again in one atomic batch (line 72). After a restart, the in-memory lists are reloaded from their records with one prefix scan on first use, so nothing leaks between a write and its purge. Per replaced node this costs about one RocksDB operation (its delete, plus a small share of one list put and one list delete), against about four with a per-node index. The store optionally uses Aptos’s physical layout: 16 shard databases selected by the first nibble of a node’s path, plus a metadata database for the root. The shards are written and purged in parallel. A write commits the 16 shards first and the metadata database last, and a purge removes the retired roots from the metadata database first and the shard nodes after it, so a root never becomes visible P. S. Anjana and R. Kapoor 9
+
+before the nodes it references, and never refers to nodes that have already been deleted. The layout changes neither the roots nor the set of stored nodes. 
+
+Pipelined commit. In our harness, we also have an optional pipelined commit mode. In the default mode, a block writes the flat state, then builds the tree, then writes and purges it. In the pipelined mode, the flat state is written on a second thread while the tree is built, since construction reads only the tree store. The write and purge of the new version are then handed to a background thread, and the commit returns. The next block executes against the flat state, which is already up to date, while the previous version is being written. Before the next construction starts, it waits for that write to finish, so construction never reads a version that is not fully written, and writes and purges keep their order. The stored nodes, stale lists and purges are exactly the same as in the default mode; only their timing changes. 
+
+## 4.3 Comparison with Aptos’s JMT 
+
+The differences between pJMT and Aptos’s JMT construction are summarized in Table 1. For a block, the set of nodes read, written, and retired is determined by the write set and the base tree, and is the same for both. However, they differ in scheduling (where the fan-out happens and how wide it is), in bookkeeping (stale lists versus per-node rows), and in physical layout. Building the subtrees of a batched update in parallel is not new in itself: Aptos already builds its 16 shards in parallel. What pJMT changes is where the parallelism sits. Aptos fixes the split at the first nibble. A shard untouched by recent blocks still points at an older subtree, so before any shard can start, Aptos reads the base root to learn each shard’s last-written version. That read is sequential and on the critical path. The 16 shards are then built in parallel on one pool, and inside each shard, children at depths 1 and 2 are processed in parallel on a second pool. Only after all 16 shards return is the new root assembled from the shard roots, so the slowest shard sets the pace. In pJMT, a single fan-out rule sits inside the recursion, applied at every level above d on one pool, and the root is simply the top of the same recursion, so no base-root read and no separate step are needed. For storage, Aptos gives every replaced node its own stale-index row, and its pruner seeks each database’s index to its progress, iterates the rows and deletes each node with its row. That is about four RocksDB operations per replaced node, against about one for the stale                    
+
+> Table 1 The two constructions side by side.
+> pJMT Aptos v1.34 sharded JMT Fan-out every level above d(0–4, or adaptive per block) fixed: 16 shards at depth 0, then depths 1–2 in each shard
+> Thread pools one two (shard and in-shard I/O pool)
+> Root top of the same recursion separate step after all 16 shards
+> Per-shard base not needed read from the base root first
+> Stale bookkeeping one list per version ( ≈1 op per replaced node) one row per node ( ≈4 ops per replaced node)
+> Purge from in-memory lists; no node or record read seek to progress, iterate, delete
+> Physical layout 1 database, or 16 shards + metadata 16 shards + metadata
+> Off the critical path optional pipelined commit: flat write during construction, tree write in the background asynchronous committers
+> Determinism identical output for every d
+> (cf. Lemma 1) identical to Aptos’s sequential reference
+
+10 Parallel JMT Construction and Storage for State Commitment 
+
+lists of Algorithm 4. With thread pools of equal size, the two constructions take about the same time (Section 5.2). The benefits of pJMT are therefore a simpler schedule with one pool and one setting, and a store that needs fewer operations per replaced node, rather than a faster construction for the same resources. 
+
+## 5 Experimental evaluation 
+
+In this section, we first present the experimental setup and the commitment schemes under comparison (Section 5.1). We then analyze the performance of different commitment schemes and compare pJMT with Aptos’s production JMT on historical Ethereum mainnet blocks in Section 5.2. We also study the effects of the number of threads, cutoff depth, and storage layout, and evaluate the pipelined commit. Finally, in Section 5.3, we use synthetic workloads to examine a range of state and block sizes that the historical window does not include, and a microbenchmark of how the trees behave as they grow over many versions. 
+
+## 5.1 Experimental setup 
+
+All experiments ran on a server with an AMD EPYC 9124 processor: 16 cores, 32 hardware threads, one socket, NUMA node and 125 GB of memory. The harness is written in Rust (rustc 1.100) and built in release mode. It executes transactions with REVM v29 [8] and stores the flat state and every tree in RocksDB [29]. For every multi-threaded system, we set the performance frequency governor and disable the deep idle state of the processor (C2, wake-up latency 800 μs) 1.All systems run in the same binary and share the REVM and flat-store code; only the commitment scheme and its storage structure differ. Parallel work runs on thread pools : fixed sets of worker threads, created once with Rayon, to which the commit hands its parallel tasks while the block thread waits. We compare the following commitment schemes: 
+
+Reth MPT : Reth’s reth-trie (StateRoot , v2.5.0) [31] over RocksDB-backed trie and hashed-state cursors, which computes the root incrementally from the persisted trie on a single thread. 
+
+pMPT : Reth’s MPT with the root computed on one pool of 32 threads. The storage roots of changed accounts are computed in parallel as in Reth v1.11’s ParallelStateRoot [32], which we ported to the v2.5.0 API because v2.5 replaced it with a state-root task that runs alongside execution. We additionally split the account trie into its 16 first-nibble subtries, hash them in parallel with Reth’s walker and hash builder, and store the trie on 16 shard databases written in parallel. Our tests verify that the root and every stored node match those of StateRoot .
+
+Generic JMT : the sequential batched update of the JMT library on which pJMT is built, on one RocksDB database. 
+
+Aptos JMT (1 thread) : the construction and storage of Aptos v1.34 [5] on a single thread. 
+
+Aptos JMT (sharded) : Aptos v1.34 as deployed in production, with a shard pool and an I/O pool of 32 threads each (64 in total, twice as many as pJMT), and its production RocksDB options: LZ4 compression, an 8 MB block cache per column family, and synchronous writes. In the sweeps, the growth benchmark, and the synthetic workloads, it runs on a single pool of the given size, so that both systems use the same threads.  
+
+> 1Without this setting the measurements penalize systems that hand work to a thread pool (Section 6).
+
+P. S. Anjana and R. Kapoor 11 
+
+pJMT : our construction with per-version stale lists on the 17-database layout, on one pool of 32 threads with d = 2, the fastest depth on the machine used for the experiment. Aptos receives exactly the same 32-byte key hashes, value hashes and leaf payloads as our JMT. The leaf counts agree on every block, and the stored node counts are the same. The roots differ by design, because Aptos hashes internal nodes with domain-separated SHA3-256 and our JMT uses Keccak. Both systems prune synchronously at version v − 1, and this time is counted in the write phase. Production Aptos also implements three optimizations that are independent of the JMT. It passes in node hashes for the block computed at an earlier pipeline stage, so the JMT update does not rehash internal nodes. It serves node reads from an in-memory copy of recent versions and an LRU cache in front of RocksDB, and it prunes in the background, retaining a long window of versions. None of these depends on how the tree is built or laid out, so each would shorten the times of pJMT and Aptos in a similar way. Since pJMT implements none of them, we disable all three for Aptos, and the two systems do the same hashing, reading and pruning work. The two remaining differences listed above cut both ways: the larger thread budget favours Aptos, while synchronous writes and compression slow down its write phase. We keep both because this is how Aptos runs in production, and we point out below where they affect a result. The Aptos code is the aptos-release-v1.34 branch of aptos-core (commit 680c09b [5]). Its algorithm is identical to upstream once the parallel path is enabled. We record five phases for every block: execution (REVM over the RocksDB flat store), 
+
+flat-state write , construction (computing the new nodes and the root, including the reads of persisted nodes), write (persisting the new nodes and then pruning), and the e2e time, measured around the whole block. The e2e time also includes deriving and hashing the write set from the execution results. The commit path is the flat write plus construction plus write. Construction runs 5 times per block on the same base version. We discard the first run and report the mean of the others, while the e2e time includes only the first (cold) construction, as a real node would pay it. Because block sizes vary widely, we report the ratio of the means, the geometric mean of the per-block ratios, and the fraction of blocks on which pJMT is faster. Speedups in the text are ratios of means unless stated otherwise; Table 3 also gives the geometric means. The state root of pJMT is equal to that of the sequential JMT on all 25k blocks, as Lemma 1 requires. The EVM reproduces the mainnet outcome (success or revert) of 99.84% of the transactions. The few mismatches are the same for every system, so they come from the replay (pre-state seeding) and not from the commitment scheme. 
+
+## 5.2 Historical workload 
+
+We replay 25k consecutive Ethereum mainnet blocks, from 26260000 to 26285000, added between 24 and 27 October 2026, containing 5923063 transactions and 761 billion units of gas. Table 2 summarizes the workload: on average, a block has 237 transactions, 30.44 million gas and 1270 write-set entries. Each block is executed with its real header (number, timestamp, base fee, gas limit and hardfork) against a pre-state seeded from execution       
+
+> Table 2 Historical workload: Ethereum mainnet blocks
+> Blocks (measured) : 25k (26260000–26285000)
+> Transactions, total : 5923063
+> Transactions per block, mean : 237
+> Gas per block, mean : 30.44 M
+> Write-set entries per block, mean : 1270
+
+12 Parallel JMT Construction and Storage for State Commitment                                                               
+
+> Table 3 Per-block time (ms) in the historical replay of 25k blocks: mean of each phase, construction percentiles (p90, p99), the commit path (flat write, construction, and write) and the e2e time. The last two columns give the geometric mean of the per-block ratios of each system to pJMT.
+> System Exec. Construction Write Commit E2E pJMT Speedup mean p90 p99 constr. E2E Reth MPT 33.2 111.94 168.2 233.7 11.66 125.2 173.5 39.51 ×3.17 ×
+> pMPT 33.0 18.05 34.2 90.9 4.82 24.6 70.2 5.28 ×1.23 ×
+> Generic JMT 33.0 37.45 59.9 80.9 19.23 58.2 103.9 13.13 ×1.88 ×
+> Aptos JMT (1t) 32.6 35.21 54.9 72.1 43.30 80.0 123.0 12.47 ×2.26 ×
+> Aptos JMT (sh.) 33.0 3.79 5.2 6.5 14.35 19.7 63.0 1.41 ×1.12 ×
+> pJMT (ours) 32.7 2.72 4.0 5.1 9.74 14.1 54.6
+
+traces ( debug_traceBlockByNumber [25] with Geth’s prestateTracer [24]); the pre-state is committed as its own version just before the block, outside all timers. Every system starts from an empty store and replays the same blocks in the same order. The first block also warms up the caches, so we exclude it from all statistics. One block in the window has no transactions, which leaves 24999 measured blocks. 
+
+Where the per-block time goes 
+
+Table 3 shows the mean time of each phase per block for all six systems, together with the speedup of pJMT over each of them. Figure 1 shows how the block time splits into phases for the two sequential baselines 2. All shares below are of the e2e time defined in Section 5.1, computed as ratios of means. They are not shares of the full block processing of a deployed client, which also includes networking, consensus and the other roots. As shown in Table 3, Reth’s MPT commit path takes 125.24 ms per block, which is 72% of the e2e time, and almost all of it is construction. Two structural costs explain this. First, the storage trie of every touched account must be rebuilt before the account leaf can be re-encoded, and each level of each trie is RLP-encoded and hashed with Keccak-256. Second, Reth’s incremental root computation reads the persisted trie and the hashed state through ordered cursors, with one seek per changed path. The sequential JMT has one flat tree of hashed keys and halves the commit path to 58.16 ms, but construction still takes 36% of the e2e time, more than execution (32%). Computing the MPT root in parallel helps: pMPT builds it in 18.05 ms, 6.20 × faster. With pJMT, the commit path drops to 14.05 ms, which is 8.91 × shorter than with the MPT and 4.14 × shorter than with the sequential JMT. Construction now takes only 5% of the e2e time, about one twelfth of execution (32.72 ms). A block takes 54.60 ms e2e, against 173.47 ms with the MPT (3.18 ×, a saving of 118.9 ms per block), 103.88 ms with the sequential JMT (1.90 ×) and 70.23 ms with pMPT (1.29 ×). With pJMT, execution takes 60% of the block time. This is the component that parallel executors target, so the two optimizations complement each other. 
+
+Root construction 
+
+On average, pJMT builds the root in 2.72 ms (median 2.62 ms, p99 5.09 ms). As shown in Table 3, Aptos (sharded) needs 3.79 ms, pMPT 18.05 ms, the sequential JMT 37.45 ms and the MPT 111.94 ms. This makes pJMT 1.39 ×, 6.63 ×, 13.76 × and 41.14 × faster than Aptos,  
+
+> 2Section B.1 shows the same breakdown for all six systems.
+
+P. S. Anjana and R. Kapoor 13   
+
+> 500 1k 2k 2510 20 50 195
+> 1.6 2.4 4.3 2.4 3.4 5.5
+
+Write-set entries per block (a) Cost vs block size Median construction (ms)      
+
+> 1310 30 100 300 00.25 0.50.75 1
+
+Construction time per block (ms) (b) Distribution over all blocks Fraction of blocks     
+
+> Reth MPT pMPT Generic JMT Aptos JMT (1 thread) Aptos JMT (sharded) pJMT (ours)
+
+Figure 2 Historical workload: root construction (pJMT: 16 shards, d = 2, 32 threads; Aptos (sharded): two pools of 32 threads; pMPT: 32 threads; the other systems: one thread). (a) Median construction time per block (y-axis, log scale) against the number of write-set entries (x-axis, logarithmic bins with at least 30 blocks). (b) Cumulative distribution of the per-block construction time; the dots mark the medians: 2.6 ms for pJMT, 3.7 ms for Aptos (sharded), 12.8 ms for pMPT, 33.7 ms for Aptos (1 thread), 35.4 ms for the generic JMT and 109.7 ms for Reth MPT.        
+
+> 124816 32 64 00.25 0.50.75 140.6 ×4.9 ×13.5 ×12.9 ×1.4 ×
+
+Per-block construction speedup of pJMT Fraction of blocks    
+
+> vs Reth MPT vs pMPT vs Generic JMT vs Aptos JMT (1 thread) vs Aptos JMT (sharded)
+
+Figure 3 Historical workload: cumulative distribution of the per-block construction speedup of pJMT (16 shards, d = 2, 32 threads) over each other system on historical blocks (x-axis, log scale). The numbers give the median speedups. Left of the dashed line at 1 ×, the other system is faster. 
+
+Table 4 Root construction: per-block time and speedup (geometric mean) of pJMT (16 shards, 
+
+d = 2, 32 threads) over the sequential JMT, Aptos (sharded, 2 pools of 32 threads) and Reth MPT. 
+
+Block Size Blocks Mean Construction Time (ms) pJMT Speedup Over MPT Gen. Apt. 1t Apt. sh. pJMT MPT Gen. Apt. sh. 
+
+< 200 txs 8689 83.92 29.24 27.57 3.16 2.25 35.28 × 11.94 × 1.43 ×
+
+200–260 txs 7927 111.94 37.14 35.06 3.82 2.71 40.73 × 13.46 × 1.42 ×
+
+> 260 txs 8383 140.98 46.26 43.26 4.42 3.22 43.18 × 14.17 × 1.38 ×
+
+pMPT, the sequential JMT and the MPT, respectively. Figure 3 shows the distribution of the per-block speedup of pJMT over each system. All curves lie to the right of the dashed line, which means pJMT builds the root faster than every other system on every block. Figure 2(a) shows the median construction time on the y-axis against the size of the write set on the x-axis. All JMT engines grow roughly linearly with the number of entries, and pJMT has the lowest curve over the whole range. Parallel construction helps more on larger 14 Parallel JMT Construction and Storage for State Commitment    
+
+> Construction Write Commit E2E 020 40 60
+> 2.83  ± 0.06 5.38  ± 0.18 9.70  ± 0.33 44.76  ± 0.23 3.04  ± 0.15 6.07  ± 0.10 10.53  ± 0.15 46.34  ± 0.21 2.84  ± 0.09 7.51  ± 0.26 11.72  ± 0.22 48.11  ± 0.31
+
+(a) 16 threads Mean per block (ms)          
+
+> pJMT, d= 2 pJMT, d= 4 Aptos (Production JMT) Construction Write Commit E2E 020 40 60
+> 2.18  ± <0.01 4.99  ± 0.05 8.68  ± 0.08 43.77  ± 0.20 2.38  ± 0.03 5.62  ± 0.25 9.46  ± 0.27 45.47  ± 0.30 2.26  ± 0.02 7.69  ± 0.46 11.32  ± 0.46 47.82  ± 0.37
+
+(b) 32 threads 
+
+Figure 4 Historical workload: per-block time by phase (y-axis) of pJMT (16 shards, d = 2 and 
+
+d = 4) and Aptos (sharded, production RocksDB options), both on one pool of (a) 16 and (b) 32 threads, on the first 2000 blocks of the window (26260000–26261999). Mean of 3 runs; the number after ± is the 95% confidence interval. 
+
+blocks. Table 4 shows that the speedup of pJMT over the sequential JMT grows from 11.9 ×
+
+on small blocks to 14.2 × on large ones, because a larger write set gives the fan-out more independent subtrees to fill. Aptos with one thread is slightly faster than the sequential JMT at every block size. Figure 2(b) shows the cumulative distribution of the construction time. The tail of pJMT is narrow as well: its p99 construction time (5.09 ms) is below the p90 of Aptos (sharded). 
+
+Comparison with the production JMT 
+
+Aptos (sharded) and pJMT use the same physical layout, receive the same leaves, prune at the same point and store the same nodes. As summarized in Table 1, they differ in the construction algorithm, in how it is scheduled on threads, and in how the replaced nodes are recorded and pruned. We compare them in two settings. In the full historical replay, Aptos runs as in production, with two pools of 32 threads (64 in total), against one pool of 32 threads for pJMT. In a sweep on the first 2000 blocks of the window, both systems run on one pool of the same size (16 or 32 threads), which compares the two algorithms on equal resources. In the replay of 25k blocks, pJMT builds the root 1.39 × faster than Aptos on every block, although Aptos has twice as many threads. In the sweep (Figure 4), the two constructions are close: at 16 threads they take the same time, and at 32 threads pJMT is 1.03 × faster (2.18 against 2.26 ms). On equal resources, both approaches do about the same work per block. The larger gap in the replay most likely comes from Aptos’s two pools, which together run 64 threads on 32 hyperthreads and compete for cores. The write phase of pJMT is 1.47 × faster in the replay and 1.54 × faster in the sweep at 32 threads (Figure 4(b)). The two stores differ in two ways. Our store records the replaced nodes of a version as one list and purges them from memory (Section 4.2). Aptos, as in production, also syncs every write and compresses it with LZ4, which our store does not do. Over the commit path, pJMT is 1.40 × faster in the replay and 1.30 × faster in the sweep, and its e2e time is 1.15 × shorter in the replay. In the sweep, with execution taking about 31 ms per block in both systems, the e2e time of pJMT is 44.76 against 48.11 ms at 16 threads (1.07 × shorter) and 43.77 against 47.82 ms at 32 threads (1.09 × shorter). In the replay, pJMT has the shorter e2e time on 92% of the blocks. P. S. Anjana and R. Kapoor 15                           
+
+> 24816 32 64 2510 20 50 100 74.5 27.5 2.83 2.18
+> Threads (a) Construction Mean per block (ms)
+> 24816 32 64 10 20 50 100 84.5 44.0 9.70 8.68
+> Threads (b) Commit phase
+> 24816 32 64 30 50 100 150 124.8 82.3 44 .76 43 .77
+> Threads (c) E2E
+> Aptos JMT, 16 shards (production) pJMT, 16 shards, d= 4 pJMT, 16 shards, d= 2 Reth MPT (sequential) Generic JMT (sequential)
+
+Figure 5 Historical workload: mean per-block time (y-axis, log scale) against the number of threads (x-axis) on the first 2000 blocks of the window: (a) construction, (b) commit phase (flat write, construction and tree write) and (c) e2e time. pJMT on 16 shards with d = 4 (dash-dotted line) and d = 2 (diamonds, 16 and 32 threads, values below); Aptos (sharded) with production RocksDB options on one pool of the given size (dashed line). Mean of 3 runs; error bars show the 95% confidence interval. Dotted lines: Reth MPT and the generic JMT, which use one thread. 
+
+Threads, cutoff depth, storage layout and pipelining 
+
+In a second set of experiments, we vary one parameter at a time. Each run replays the first 2000 blocks of the window (the first block is excluded, as before) from an empty store, with three constructions per block. Unless a parameter is varied, a run uses 32 threads, cutoff depth 2 and 16 shard databases. Aptos uses its production RocksDB options on one pool of the given size. We report the mean of 3 runs per configuration with its 95% confidence interval, shown as error bars in Figure 5 and after ± on the bars of the other figures. Within each system, every configuration reaches the same state root at the last block. The mean execution time ranges only from 30.96 to 31.25 ms across these configurations (pipelined runs excepted), which shows that the machine was stable. 
+
+Thread scaling. Figure 5 shows the construction time, the commit phase and the e2e time on the y-axis against the number of threads, from 2 to 64, on the x-axis. With depth 4, pJMT builds the root in 14.81 ms with 2 threads and in 2.38 ms with 32, a 6.2 × reduction for 16 × the threads on 16 physical cores. With depth 2 it takes 2.18 ms, which is 12.6 ×
+
+faster than the generic (sequential) JMT and 34.1 × faster than StateRoot on these blocks. Aptos scales in a similar way (6.0 × from 2 to 32 threads), and its construction is close to that of pJMT at every thread count; it is slightly faster at 2 threads (13.57 against 14.81 ms). The commit phase of pJMT is shorter (Figure 5(b)) at every thread count, because of its faster write. Both systems are fastest at 32 threads, one per hardware thread. With 64 threads both slow down (pJMT with depth 4 takes 3.34 ms and Aptos 3.09 ms), because of increased contention for cores. 
+
+Cutoff depth. Figure 6 shows the effect of the cutoff depth on the x-axis. With d = 0, construction is sequential and takes 28.13 ms. With d = 1, it drops to 3.29 ms, but one level of fan-out gives only 16 tasks, which cannot keep 32 threads busy. Depth 2 is the fastest with 2.18 ms, 12.9 × faster than its own sequential construction at d = 0. Deeper cutoffs add tasks without adding useful parallelism: depth 3 takes 2.35 ms and depth 4 2.38 ms. The adaptive policy of Section 4.1 takes 3.81 ms, 1.74 × slower than depth 2. It requires at least 16 Parallel JMT Construction and Storage for State Commitment      
+
+> 01234Adaptive 020 40 60 80 100
+> 28.13  ± 0.28 3.29  ± 0.01 2.18  ± <0.01 2.35  ± 0.02 2.38  ± 0.03 3.81  ± 0.04 49.45  ± 0.42 9.36  ± 0.06 8.68  ± 0.08 9.23  ± 0.16 9.46  ± 0.27 10.03  ± 0.20 86.02  ± 0.46 44.32  ± 0.07 43.77  ± 0.20 45.10  ± 0.42 45.47  ± 0.30 45.07  ± 0.19
+
+Cutoff depth d  
+
+> Mean per block (ms)
+> Construction Commit phase E2E
+
+Figure 6 Mean per-block construction, commit-phase and e2e time (y-axis) of pJMT (16 shards, one pool of 32 threads) at cutoff depths 0–4 and with the adaptive policy on the x-axis, on the first 2000 blocks of the window. Depth 0 is sequential construction. Mean of 3 runs; the number after ±
+
+is the 95% confidence interval.    
+
+> Construction Write Commit phase E2E 020 40 60 80
+> 2.22  ± 0.01 15.33  ± 0.04 18.99  ± 0.05 54.44  ± 0.01 2.18  ± <0.01 4.99  ± 0.05 8.68  ± 0.08 43.77  ± 0.20
+> Mean per block (ms)  pJMT, 1 database pJMT, 16 shards
+
+Figure 7 Mean per-block time by phase (y-axis) of pJMT on one database and on 16 shard databases ( d = 2, one pool of 32 threads) on the first 2000 blocks of the window. Mean of 3 runs; the number after ± is the 95% confidence interval. 
+
+32 keys per task on average and therefore chooses too shallow a depth for mainnet blocks on this machine, so a fixed depth is the better choice here. 
+
+Storage layout. Figure 7 compares pJMT on one database and on 16 shard databases. The layout does not change construction (2.22 and 2.18 ms), but 16 shards make the write 3.1 × faster (15.33 against 4.99 ms), and the e2e time falls from 54.44 to 43.77 ms. This supports the third observation of Section 1: persistence scales with the number of databases, independently of how the tree is built. 
+
+Pipelining. In the pipelined mode, the flat write runs alongside construction and the tree write runs in the background (Section 4.2). The commit path on the critical path then falls from 8.68 to 5.20 ms (1.67 ×), and the e2e time from 43.77 to 39.19 ms (1.12 ×). Construction, however, becomes 28% slower than without pipelining (2.80 against 2.18 ms), because the flat write and the background write compete with the pool for cores. For this reason we report construction times from the non-pipelined runs everywhere else. 3
+
+## 5.3 Synthetic workload 
+
+The mainnet window has a fixed state size and mostly small blocks. To test performance on both smaller and larger states and on larger blocks, we run synthetic workloads with  
+
+> 3
+
+Appendix B.2 shows which parts of the commit path the pipelined mode removes from the critical path. P. S. Anjana and R. Kapoor 17            
+
+> 1k 100k 10M 510 20 50 100 200 500
+> (a) Transfers E2E time/block (ms)  Reth MPT Generic JMT Aptos JMT (sharded) pJMT (ours) 1k 100k 10M
+> (b) Contract calls
+> 1k 100k 10M
+> (c) Storage deletions
+> 1k 100k 10M
+> (d) Mixed Accounts
+
+Figure 8 Synthetic workload: e2e time per block (y-axis, log scale) against the state size (x-axis, log scale) for the four transaction types, with 1000 transactions per block. pJMT: 16 shards, d = 2, one pool of 32 threads; Aptos (sharded): production RocksDB options, one pool of 32 threads; generic JMT and Reth MPT: one thread. 
+
+Table 5 Synthetic workload: state sizes from 1000 to 20 million accounts, blocks of 50 to 10000 transactions and four transaction types. pJMT: 16 shards, d = 2, one pool of 32 threads; Aptos (sharded): production RocksDB options + one pool of 32 threads; generic JMT and Reth MPT: one thread. Construction time (ms) for the mixed workload with 1000 transactions per block, and the geometric-mean speedup of pJMT over all transaction types and block sizes of each state size: over Aptos for construction (c), write (w) and e2e time, and over the generic JMT and Reth MPT for construction. Mean of 3 runs; each run is the median of 5 blocks. 
+
+Accounts Construction (ms), mixed, 1k txs pJMT Speedup (geometric mean) pJMT Aptos Gen. MPT Apt.c Apt.w Apt.e2e Gen.c MPT.c 1k 1.52 1.57 13.71 16.06 1.05 × 1.73 × 1.28 × 7.5 × 4.6 ×
+
+10k 2.03 2.19 23.38 43.75 1.05 × 1.73 × 1.28 × 9.2 × 9.5 ×
+
+100k 2.70 2.92 47.95 72.72 1.03 × 1.67 × 1.26 × 11.2 × 14.9 ×
+
+1M 3.52 3.58 72.49 96.10 0.98 × 1.75 × 1.23 × 14.6 × 18.2 ×
+
+10M 6.66 6.75 115.71 229.38 0.96 × 1.82 × 1.08 × 15.3 × 24.1 ×
+
+20M 7.77 7.20 131.17 173.86 0.97 × 1.77 × 1.10 × 15.5 × 21.4 ×
+
+state sizes from 1000 to 20 million accounts, blocks of 50, 1000 and 10000 transactions, and four transaction types: transfers, contract calls that write storage, deletions of storage slots, and a mix of the three. This gives 72 combinations. Each combination is measured on 5 blocks after one warm-up block, and a run reports the median of the 5. We repeat the whole matrix 3 times and report the mean of the 3 runs. Both pJMT and Aptos use 32 threads, the generic JMT and Reth MPT use one, and pJMT uses d = 2. Table 5 summarizes the results by state size. The results confirm those of the replay. Over all 72 combinations, pJMT builds the root 11.8 × faster than the sequential JMT and 13.5 × faster than the MPT (geometric means), and it is faster in every combination. The lead grows with the state size (Table 5): against the MPT it rises from 4.6 × at 1000 accounts to 24.1 × at 10 million (21.4 × at 20 million), and against the sequential JMT from 7.5 × to 15.5 ×. The MPT is the one curve that is not monotonic: with 1000 mixed transactions per block its construction is lower at 20 million accounts than at 10 million in all three runs (about 174 against 229 ms), while with 10000 transactions it rises as expected. A larger tree has longer paths, so each key needs more work, and pJMT spreads this work over the threads. Figure 8 shows the e2e time per block on the y-axis against the number of accounts on the x-axis for each transaction type. The e2e time of the MPT and the sequential JMT rises steeply with the state size, while that of pJMT and Aptos rises slowly. Of the 24 points in the figure, pJMT has the shorter e2e time in 23; Aptos is faster for transfers on 20 million accounts (67.4 against 77.0 ms). For 18 Parallel JMT Construction and Storage for State Commitment                                                
+
+> Table 6 Synthetic workload: growth over 1000 versions: per-version construction and write time (ms) with 2500 updates per version. pJMT on 1 database and on 16 shards, d= 2, one pool of 32 threads; Aptos (sharded) with production RocksDB options on one pool of 32 threads. Each row is the mean of the 5 versions ending at that version, over 3 runs.
+> Version Leaves pJMT (1 database) pJMT (16 shards) Aptos (production) construction write construction write construction write 57548 1.43 6.20 1.40 2.00 1.44 2.94
+> 50 49093 2.34 15.30 2.29 3.35 2.61 6.38
+> 100 92290 2.97 16.31 2.69 4.31 3.03 8.01
+> 500 429758 4.77 20.48 4.10 5.62 4.18 11.65
+> 1000 848435 5.12 24.26 4.24 7.00 4.48 15.11
+
+the mixed workload on 10 million accounts, Aptos is faster in two of the three runs (38–39 against 48 ms), but its mean is raised by one run in which the write took 44.6 instead of about 11 ms. For the largest blocks on the largest state (20 million accounts, 10000 mixed transactions), pJMT builds the root in 55 ms, against 1058 ms for the sequential JMT and 1396 ms for the MPT. Against Aptos, construction is 1.01 × faster, the write is 1.74 × faster, and the e2e time is 1.20 × shorter for pJMT. The e2e lead over Aptos narrows as the state grows, from 1.28 × at 1000 accounts to 1.10 × at 20 million. Construction alone is close for the two systems at every state size, and from 1 million accounts on, Aptos is slightly faster (0.96–0.98 × in Table 5), so the lead of pJMT at large states comes from its write. Sharding matters here as well: on one database, the write of pJMT is 3.6 × slower than on 16 shards. 
+
+Growth over many versions 
+
+To isolate the tree from execution, we use a microbenchmark that feeds the same 1000 versions of 2500 updates each to three trees: pJMT on one database, pJMT on 16 shard databases, and Aptos with its production options. In each version, about two thirds of the updates rewrite existing keys and the rest are new, so the tree holds 848435 leaves after the last version. All trees use 32 threads and prune at every version. Table 6 shows the construction and write time per version at versions 5, 50, 100, 500 and 1000. Each row is the mean of the 5 versions that end at the given version, over 3 runs. The construction time grows slowly with the size of the tree and stays close for all three trees. At version 1000, pJMT on 16 shards takes 4.24 ms and Aptos 4.48 ms. The write phase shows the larger differences. On one database, the write of pJMT is the slowest of the three, 24.26 ms at version 1000, because a single database stalls the whole write behind any flush or compaction. Aptos’s 16 databases flush and compact independently, and this observation led us to the sharded layout. With 16 shards, the write of pJMT is 3.5 × faster than on one database and stays well below that of Aptos. The gap to Aptos widens as the store grows, from 1.47 × at version 5 to 2.16 × at version 1000 (7 against 15.11 ms). 
+
+## 6 Discussion 
+
+The MPT baseline in our harness is Reth’s own trie code, but it uses a RocksDB backend and computes the root after execution. A Reth node stores its trie in MDBX and computes the root with a sparse-trie task that overlaps execution, so the reported numbers measure the MPT algorithm after execution and not the fastest Reth configuration. pMPT narrows this gap by computing the root in parallel after execution, but it is our construction from Reth’s components and not code that Reth ships. The MPT also persists a hashed-state P. S. Anjana and R. Kapoor 19 
+
+table that the JMT does not need. This cost is structural and is included in its write phase. For Aptos, we disable the production features that do not depend on the tree, and keep its thread layout and RocksDB options, which affect the comparison in opposite directions. Under the default policy of the server (the schedutil governor with all idle states enabled), the results depend on how a system uses threads. While a thread pool builds or writes the tree, the main thread sleeps, and its core slows down or enters a deep idle state. The next phase then starts on a slow, cold core. For this reason we use the policy of Section 5.1 for these systems. All results come from one machine. The historical replay covers 25k consecutive blocks, enough for every per-block distribution to be smooth, but each system was replayed once. The sweeps, the growth benchmark and the synthetic workloads are repeated 3 times. Their confidence intervals are narrow, except at a few synthetic points where one run had a much slower write (Section 5.3). The replay covers about three and a half days of recent mainnet, and other periods differ in block size and contract mix. Because each system starts from an empty store seeded with the pre-state of each block, the tree reaches ≈ 9 million (9295729) leaves at the end of the window, far fewer than the full Ethereum state. On a full-state node, paths are longer and more node reads miss the cache, so absolute times would be higher for every system. The synthetic workloads up to 20 million accounts show that the advantage of pJMT over the sequential schemes grows with the state size (Section 5.3). Replacing the MPT with a JMT changes what a client verifies, and we measure neither proof generation nor verification. In the MPT, a storage slot is proven in two steps: an account proof against the state root yields the account’s storageRoot , and a second proof in that account’s storage trie yields the slot (EIP-1186 [17], eth_getProof ). Each level of either proof carries a whole node, which for a branch means up to 16 sibling hashes. In our JMT, accounts and slots are leaves of one tree under domain-separated key hashes. Every account or slot is then proven by a single proof against the state root: its leaf (key hash and value hash) and one sibling hash per binary level on the path, about log 2 n for n leaves. The 16-way nodes are only a storage format. Their binary hashes are recomputed from the children, so proofs and roots are those of a binary sparse Merkle tree. Exclusion is proven by an empty subtree (a fixed placeholder hash) or by the one other leaf that occupies the subtree where the key would sit, whose key must share at least as many leading bits with it as the proof has siblings. If zero-valued slots and empty accounts are deleted, as in our harness, an exclusion proof also proves that a slot is zero. The price is compatibility and granularity. There is no storageRoot , so EIP-1186 tooling cannot consume these proofs, and a contract’s storage can be neither proven nor enumerated as a unit. Removing the slots of a destroyed contract relies on EIP-6780 [18] (Cancun and later), which leaves the storage of existing contracts in place on SELFDESTRUCT . The leaf commits to the account’s value hash, so verifying a balance or code means rebuilding that hash from separately fetched fields. Finally, proofs against older roots need those versions to be kept. Our measurements keep only the latest two versions (the block’s and that of its pre-state seed), so a longer retention window would add storage that we do not measure. 
+
+## 7 Conclusion 
+
+In this paper, we presented pJMT, which turns the standard batched JMT update into a parallel algorithm with a configurable cutoff depth and no change to its output. Together with per-version stale lists and a sharded layout, pJMT builds the root, on average, 41 .1×
+
+faster than Reth’s sequential MPT, 13 .8× faster than the sequential JMT and 6 .6× faster 20 Parallel JMT Construction and Storage for State Commitment 
+
+than a parallel MPT built from Reth’s components. Construction falls from the largest phase of the block time to 5% of it, and the e2e block time is 3 .18 × shorter than with Reth’s MPT. The synthetic workloads show that the advantage over the sequential schemes grows with the state size. Because the engine is a JMT, it applies directly to MoveVM chains and, as a replacement for the MPT, to EVM chains. There are several directions for future work. The pipelined mode of pJMT already overlaps the flat write with construction and moves the tree write to the background, but construction itself still runs on the critical path. The next step is a dedicated root worker. After a block executes, its write set would be handed to this worker through a bounded queue, and the next block would start executing at once. The worker would build versions strictly in order, since version v is built on the persisted tree at v − 1, and it would publish a root only after that version’s nodes are durable. Combined with a deferred root as in EIP-7862 [19], block h would carry root( h − k) and would wait only if the worker fell more than k versions behind. The production engine of Aptos also uses hashes precomputed during execution and node caches in front of RocksDB. Adding equivalents to pJMT, and comparing against Reth’s sparse-trie task, which overlaps root computation with execution, would extend the comparison to fully optimized production configurations. Finally, our evaluation replays EVM workloads, and measuring pJMT on MoveVM transaction traces and on a full-size state would complete the picture. 
+
+## Acknowledgements 
+
+While preparing this paper, the authors used Claude to restructure, check grammar and improve readability. The authors reviewed and edited the content as needed and take full responsibility for the content of the paper. 
+
+References                         
+
+> 1Mohammad Javad Amiri, Divyakant Agrawal, and Amr El Abbadi. ParBlockchain: Leveraging transaction parallelism in permissioned blockchain systems. In 2019 IEEE 39th International Conference on Distributed Computing Systems (ICDCS) , pages 1337–1347, 2019. doi:10. 1109/ICDCS.2019.00134 .
+> 2Parwat Singh Anjana, Matin Amini, Rohit Kapoor, Rahul Parmar, Raghavendra Ramesh, Srivatsan Ravi, and Joshua Tobkin. Efficient parallel execution of blockchain transactions leveraging conflict specifications. In 7th Conference on Advances in Financial Technologies (AFT 2025) , volume 354 of LIPIcs , pages 29:1–29:26, 2025. doi:10.4230/LIPIcs.AFT.2025. 29 .
+> 3Parwat Singh Anjana, Sweta Kumari, Sathya Peri, Sachin Rathor, and Archit Somani. OptSmart: A space efficient optimistic concurrent execution of smart contracts. Distributed and Parallel Databases , 42(2):245–297, 2024. doi:10.1007/s10619-022-07412-y .
+> 4Parwat Singh Anjana, Srivatsan Ravi, and Maurice Herlihy. Blockchain transaction conflicts: A historical perspective, 2025. URL: https://arxiv.org/abs/2505.05358 .
+> 5Aptos Labs. aptos-core , branch aptos-release-v1.34 (commit 680c09b ). https://github. com/aptos-labs/aptos-core/tree/aptos-release-v1.34 , 2025. Accessed: 12 November 2026.
+> 6Ava Labs. Firewood: a compaction-less database optimized for Merkleized blockchain state. Accessed: 12 November 2026. URL: https://github.com/ava-labs/firewood .
+> 7Kushal Babel, Andrey Chursin, George Danezis, Anastasios Kichidis, Lefteris Kokoris-Kogias, Arun Koshy, Alberto Sonnino, and Mingwei Tian. Mysticeti: Reaching the limits of latency with uncertified DAGs, 2023. URL: https://arxiv.org/abs/2310.14821 .
+
+P. S. Anjana and R. Kapoor 21 
+
+8 Bluealloy. revm: Rust Ethereum virtual machine, version 29. Accessed: 12 November 2026. URL: https://github.com/bluealloy/revm .
+
+9 Vitalik Buterin, Guillaume Ballet, Dankrad Feist, Ignacio Hagopian, Kevaundray Wedderburn, Tanishq Jasoria, Gajinder Singh, Danno Ferrin, Piper Merriam, and Gottfried Herold. EIP-7864: Ethereum state using a unified binary tree. Ethereum Improvement Proposals, 2025. Accessed: 12 November 2026. URL: https://eips.ethereum.org/EIPS/eip-7864 .
+
+10 Vitalik Buterin, Dankrad Feist, Kevaundray Wedderburn, Guillaume Ballet, Piper Merriam, Gottfried Herold, Ignacio Hagopian, Tanishq Jasoria, Gajinder Singh, and Danno Ferrin. EIP-6800: Ethereum state using a unified Verkle tree. Ethereum Improvement Proposals, 2023. Accessed: 12 November 2026. URL: https://eips.ethereum.org/EIPS/eip-6800 .
+
+11 Miguel Castro and Barbara Liskov. Practical Byzantine fault tolerance and proactive recovery. 
+
+ACM Transactions on Computer Systems , 20(4):398–461, 2002. doi:10.1145/571637.571640 .
+
+12 Yang Chen, Zhongxin Guo, Runhuai Li, Shuo Chen, Lidong Zhou, Yajin Zhou, and Xian Zhang. Forerunner: Constraint-based speculative transaction execution for Ethereum. In 
+
+Proceedings of the ACM SIGOPS 28th Symposium on Operating Systems Principles (SOSP) ,pages 570–587, 2021. doi:10.1145/3477132.3483564 .
+
+13 Rasmus Dahlberg, Tobias Pulls, and Roel Peeters. Efficient sparse Merkle trees: Caching strategies and secure (non-)membership proofs. In Secure IT Systems: 21st Nordic Conference (NordSec) , Lecture Notes in Computer Science, pages 199–215. Springer, 2016. doi:10.1007/ 978-3-319-47560-8_13 .
+
+14 George Danezis, Lefteris Kokoris-Kogias, Alberto Sonnino, and Alexander Spiegelman. Narwhal and Tusk: A DAG-based mempool and efficient BFT consensus. In Proceedings of the Seventeenth European Conference on Computer Systems (EuroSys) , pages 34–50, 2022. doi: 10.1145/3492321.3519594 .
+
+15 Yangshen Deng, Muxi Yan, and Bo Tang. Accelerating Merkle Patricia trie with GPU. Pro-ceedings of the VLDB Endowment , 17(8):1856–1869, 2024. doi:10.14778/3659437.3659443 .
+
+16 Isaac Doidge, Raghavendra Ramesh, Nibesh Shrestha, and Joshua Tobkin. Moonshot: Optim-izing block period and commit latency in chain-based rotating leader BFT. In 54th Annual IEEE/IFIP International Conference on Dependable Systems and Networks (DSN) , pages 470–482, 2024. doi:10.1109/DSN58291.2024.00052 .
+
+17 EIP-1186: RPC-method to get Merkle proofs – eth_getProof . Ethereum Improvement Proposals, 2018. Accessed: 5 November 2026. URL: https://eips.ethereum.org/EIPS/ eip-1186 .
+
+18 EIP-6780: SELFDESTRUCT only in same transaction. Ethereum Improvement Proposals, 2023. Accessed: 5 November 2026. URL: https://eips.ethereum.org/EIPS/eip-6780 .
+
+19 EIP-7862: Delayed state root. Ethereum Improvement Proposals, 2024. Accessed: 12 November 2026. URL: https://eips.ethereum.org/EIPS/eip-7862 .
+
+20 Zhenhuan Gao, Yuxuan Hu, and Qinfan Wu. Jellyfish Merkle tree. Technical report, Diem Association, 2021. URL: https://developers.diem.com/papers/jellyfish-merkle-tree/ 2021-01-14.pdf .
+
+21 Péter Garamvölgyi, Yuxi Liu, Dong Zhou, Fan Long, and Ming Wu. Utilizing parallelism in smart contracts on decentralized blockchains by taming application-inherent conflicts. In 
+
+Proceedings of the 44th International Conference on Software Engineering (ICSE) , pages 2315–2326, 2022. doi:10.1145/3510003.3510086 .
+
+22 Rati Gelashvili, Lefteris Kokoris-Kogias, Alberto Sonnino, Alexander Spiegelman, and Zhuolun Xiang. Jolteon and Ditto: Network-adaptive efficient consensus with asynchronous fallback. In Financial Cryptography and Data Security (FC) , volume 13411 of LNCS , pages 296–315, 2022. doi:10.1007/978-3-031-18283-9_14 .
+
+23 Rati Gelashvili, Alexander Spiegelman, Zhuolun Xiang, George Danezis, Zekun Li, Dahlia Malkhi, Yu Xia, and Runtian Zhou. Block-STM: Scaling blockchain execution by turning ordering curse to a performance blessing. In Proceedings of the 28th ACM SIGPLAN Annual 22 Parallel JMT Construction and Storage for State Commitment 
+
+Symposium on Principles and Practice of Parallel Programming (PPoPP) , pages 232–244, 2023. doi:10.1145/3572848.3577524 .
+
+24 Go Ethereum. Built-in tracers: prestateTracer . Accessed: 5 November 2026. URL: https: //geth.ethereum.org/docs/developers/evm-tracing/built-in-tracers .
+
+25 Go Ethereum. debug namespace: debug_traceBlockByNumber . Accessed: 20 November 2026. URL: https://geth.ethereum.org/docs/interacting-with-geth/rpc/ns-debug .
+
+26 Idit Keidar, Eleftherios Kokoris-Kogias, Oded Naor, and Alexander Spiegelman. All you need is DAG. In Proceedings of the 2021 ACM Symposium on Principles of Distributed Computing (PODC) , pages 165–175, 2021. doi:10.1145/3465084.3467905 .
+
+27 Eleftherios Kokoris-Kogias, Philipp Jovanovic, Linus Gasser, Nicolas Gailly, Ewa Syta, and Bryan Ford. OmniLedger: A secure, scale-out, decentralized ledger via sharding. In 2018 IEEE Symposium on Security and Privacy (S&P) , pages 583–598, 2018. doi:10.1109/SP. 2018.000-5 .
+
+28 Chenxing Li, Sidi Mohamed Beillahi, Guang Yang, Ming Wu, Wei Xu, and Fan Long. LVMT: An efficient authenticated storage for blockchain. In 17th USENIX Symposium on Operating Systems Design and Implementation (OSDI) , pages 135–153, 2023. 
+
+29 Meta Platforms. RocksDB: A persistent key-value store for fast storage environments. Accessed: 12 November 2026. URL: https://rocksdb.org .
+
+30 Monad Foundation. MonadDb. Accessed: 5 November 2026. URL: https://docs.monad.xyz/ monad-arch/execution/monaddb .
+
+31 Paradigm. Reth: Modular, contributor-friendly and blazing-fast implementation of the Ethereum protocol, version 2.5.0. Accessed: 12 November 2026. URL: https://github.com/ paradigmxyz/reth .
+
+32 Paradigm. Reth v1.11.0, reth-trie-parallel : ParallelStateRoot . Source code, 
+
+crates/trie/parallel/src/root.rs . Accessed: 5 November 2026. URL: https://github. com/paradigmxyz/reth/blob/v1.11.0/crates/trie/parallel/src/root.rs .
+
+33 Soujanya Ponnapalli, Aashaka Shah, Souvik Banerjee, Dahlia Malkhi, Amy Tai, Vijay Chidam-baram, and Michael Wei. RainBlock: Faster transaction processing in public blockchains. In 
+
+2021 USENIX Annual Technical Conference (USENIX ATC) , pages 333–347, 2021. 
+
+34 Pandian Raju, Soujanya Ponnapalli, Evan Kaminsky, Gilad Oved, Zachary Keener, Vijay Chidambaram, and Ittai Abraham. mLSM: Making authenticated storage faster in Ethereum. In 10th USENIX Workshop on Hot Topics in Storage and File Systems (HotStorage) , 2018. 
+
+35 Vikram Saraph and Maurice Herlihy. An empirical study of speculative concurrency in Ethereum smart contracts. In International Conference on Blockchain Economics, Security and Protocols (Tokenomics) , volume 71 of OASIcs , pages 4:1–4:15, 2019. doi:10.4230/OASIcs. Tokenomics.2019.4 .
+
+36 Sei Labs. SeiDB: state commitment and state storage for the Sei chain. Accessed: 12 November 2026. URL: https://github.com/sei-protocol/sei-db .
+
+37 Nibesh Shrestha, Rohan Shrothrium, Aniket Kate, and Kartik Nayak. Sailfish: Towards improving the latency of DAG-based BFT. In 2025 IEEE Symposium on Security and Privacy (SP) , pages 1928–1946, 2025. doi:10.1109/SP61157.2025.00021 .
+
+38 Alexander Spiegelman, Balaji Arun, Rati Gelashvili, and Zekun Li. Shoal: Improving DAG-BFT latency and robustness, 2023. URL: https://arxiv.org/abs/2306.03058 .
+
+39 Alexander Spiegelman, Neil Giridharan, Alberto Sonnino, and Lefteris Kokoris-Kogias. Bull-shark: DAG BFT protocols made practical. In Proceedings of the 2022 ACM SIGSAC Conference on Computer and Communications Security (CCS) , pages 2705–2718, 2022. 
+
+doi:10.1145/3548606.3559361 .
+
+40 Péter Szilágyi. Ask about Geth: Snapshot acceleration. Ethereum Foundation Blog, July 2020. https://blog.ethereum.org/2020/07/17/ask-about-geth-snapshot-acceleration .Accessed: 5 November 2026. 
+
+41 The Aptos Team. The Aptos blockchain: Safe, scalable, and upgradeable Web3 infrastructure. Technical report, Aptos Labs, 2022. URL: https://aptosfoundation.org/whitepaper .P. S. Anjana and R. Kapoor 23 
+
+42 The MystenLabs Team. The Sui smart contracts platform, 2022. Accessed: 28 November 2026. URL: https://docs.sui.io/paper/sui.pdf .
+
+43 Thrum. NOMT: Nearly optimal Merkle trie. Accessed: 12 November 2026. URL: https: //github.com/thrumdev/nomt .
+
+44 Shikun Tian, Zhonghao Lu, Haizhen Zhuo, Xiaojing Tang, Peiyi Hong, Shenglong Chen, Dayi Yang, Ying Yan, Zhiyong Jiang, Hui Zhang, and Guofei Jiang. LETUS: A log-structured efficient trusted universal blockchain storage. In Companion of the 2024 International Conference on Management of Data (SIGMOD-Companion) , pages 161–174, 2024. doi:10.1145/3626246. 3653390 .
+
+45 Sheng Wang, Tien Tuan Anh Dinh, Qian Lin, Zhongle Xie, Meihui Zhang, Qingchao Cai, Gang Chen, Beng Chin Ooi, and Pingcheng Ruan. ForkBase: An efficient storage engine for blockchain and forkable applications. Proceedings of the VLDB Endowment , 11(10):1137–1150, 2018. doi:10.14778/3231751.3231762 .
+
+46 Gavin Wood. Ethereum: A secure decentralised generalised transaction ledger. Ethereum Yel-low Paper. Accessed: 12 November 2026. URL: https://ethereum.github.io/yellowpaper/ paper.pdf .
+
+47 Anatoly Yakovenko. Solana: A new architecture for a high performance blockchain v0.8.13, 2018. Accessed: 20 November 2026. URL: https://solana.com/solana-whitepaper.pdf .
+
+48 Anatoly Yakovenko. Sealevel - parallel processing thousands of smart contracts, Septem-ber 2019. Accessed: 20 December 2026. URL: https://medium.com/solana-labs/ sealevel-parallel-processing-thousands-of-smart-contracts-d814b378192 .
+
+49 Lei Yang, Seo Jin Park, Mohammad Alizadeh, Sreeram Kannan, and David Tse. Dis-persedLedger: High-throughput Byzantine consensus on variable bandwidth networks. In 
+
+19th USENIX Symposium on Networked Systems Design and Implementation (NSDI) , pages 493–512, 2022. 
+
+50 Maofan Yin, Dahlia Malkhi, Michael K. Reiter, Guy Golan Gueta, and Ittai Abraham. HotStuff: BFT consensus with linearity and responsiveness. In Proceedings of the 2019 ACM Symposium on Principles of Distributed Computing (PODC) , pages 347–356, 2019. 
+
+doi:10.1145/3293611.3331591 .
+
+51 Mahdi Zamani, Mahnush Movahedi, and Mariana Raykova. RapidChain: Scaling blockchain via full sharding. In Proceedings of the 2018 ACM SIGSAC Conference on Computer and Communications Security (CCS) , pages 931–948, 2018. doi:10.1145/3243734.3243853 .
+
+52 Ce Zhang, Cheng Xu, Haibo Hu, and Jianliang Xu. COLE: A column-based learned storage for blockchain systems. In 22nd USENIX Conference on File and Storage Technologies (FAST) ,pages 329–345, 2024. 
+
+53 Isaac Zhang, Ryan Zarick, Daniel Wong, Thomas Kim, Bryan Pellegrino, Mignon Li, and Kelvin Wong. QMDB: Quick Merkle database, 2025. URL: https://arxiv.org/abs/2501.05262 .24 Parallel JMT Construction and Storage for State Commitment 
+
+## Appendix A Algorithms of Aptos v1.34 
+
+This appendix gives the construction and storage of Aptos v1.34’s sharded JMT [5] as production runs them, with a walkthrough of each algorithm. Section 3 summarizes them and Section 4.3 contrasts them with pJMT. Neither algorithm is part of pJMT; both run unmodified in our harness as the Aptos baseline of Section 5. 
+
+## A.1 Sharded construction 
+
+Merklize (Algorithm 5) first splits the write set into 16 groups by the first nibble (line 2). Each shard has its own latest version: a shard untouched by recent blocks still points at an older subtree. Before any shard can start, ShardPersistedVersions reads the base root (line 10) and takes each shard’s version from its child references (line 3). This read is sequential and on the critical path. The 16 shards are then built in parallel on a CPU pool (line 4). Each starts the same JMT recursion as Algorithms 2 and 3 at depth 1 under its shard root (line 15), with a fixed fan-out rule: children are processed in parallel on a second, I/O pool while depth ≤ 2 ( MAX_PARALLELIZABLE_DEPTH , line 18). Only when all 16 shards have returned does PutTopLevels build the root (line 7). The slowest shard therefore sets the pace. A block whose writes concentrate in a few shards keeps only that many tasks busy at the top level. The old root is marked stale (line 21), and the new root is assembled from the shard roots and reduced to canonical form (line 22), the same reduction that Assemble performs in Algorithm 2. 
+
+Algorithm 5 Aptos v1.34: sharded construction.  
+
+> 1:
+
+function Merklize (vs , b, v ) ▷ state snapshot committer  
+
+> 2:
+
+vs 0, . . . , vs 15 ← split vs by nibble( ·, 0)  
+
+> 3:
+
+(b0, . . . , b 15 ) ← ShardPersistedVersions (b) 
+
+> 4:
+
+parallel for i = 0 , . . . , 15 do ▷ CPU pool  
+
+> 5:
+
+(ri, B i) ← PutForShard (i, vs i, b i, v ) 
+
+> 6:
+
+end parallel for  
+
+> 7:
+
+(ρ, B top ) ← PutTopLevels (r0, . . . , r 15 , b, v ) 
+
+> 8:
+
+return (ρ, B top , B 0, . . . , B 15 ) 
+
+> 9:
+
+function ShardPersistedVersions (b) 
+
+> 10:
+
+root ← Read (NodeKey (b, ε ))  
+
+> 11:
+
+return (version of root .c i)i ▷ a shard root moves only when touched  
+
+> 12:
+
+function PutForShard (i, kvs , b i, v ) 
+
+> 13:
+
+B ← ∅  
+
+> 14:
+
+if bi exists then  
+
+> 15:
+
+r ← InsertAt (NodeKey (bi, [i]) , v, kvs , 1, B ) 
+
+> 16:
+
+else  
+
+> 17:
+
+r ← CreateSubtree (NodeKey (v, [i]) , v, kvs , 1, B ) 
+
+> 18:
+
+▷ same recursion; fan-out rule: parallel on the I/O pool iff depth ≤ 2 
+
+> 19:
+
+return (r, B ) 
+
+> 20:
+
+function PutTopLevels (r0, . . . , r 15 , b, v ) 
+
+> 21:
+
+B ← ∅ ; if b exists then MarkStale (NodeKey (b, ε ))  
+
+> 22:
+
+root ← Internal (refs to the non-empty ri), reduced to canonical form  
+
+> 23:
+
+write root at NodeKey (v, ε ) into B 
+
+> 24:
+
+return (Hash (root ), B )P. S. Anjana and R. Kapoor 25                                        
+
+> Algorithm 6 Aptos v1.34: commit and prune over 16 shard databases and a metadata database.
+> 1: procedure CommitShards (Btop , B 0, . . . , B 15 )
+> 2: parallel for i= 0 , . . . , 15 do
+> 3: write the nodes of Bi, and one stale-index row per stale node , to database i
+> 4: end parallel for
+> 5: write Btop (root and its stale rows) to the metadata database
+> 6: procedure Prune (vmin )▷state Merkle pruner
+> 7: parallel for each of the 17 databases do
+> 8: seek the stale index to ( progress , ε )
+> 9: for each row ( v′,nk ) with v′≤vmin do
+> 10: delete node nk and the row
+> 11: end parallel for
+> 12: progress ←vmin + 1
+
+## A.2 Commit and pruning 
+
+CommitShards (Algorithm 6) writes the 16 shard batches to their own databases in parallel (line 2). Each stale node gets its own index row (line 3). The metadata database, which holds the root, is written last (line 5), so a root never becomes visible before the shard nodes it references. Prune works per database in parallel. It seeks the stale index to the pruning progress (line 8), iterates the rows of every expired version (line 9), and deletes each node together with its row (line 10), before advancing the progress marker (line 12). Per stale node, that is one row put at commit plus one iterator step and two deletes at prune time. Seeking to the pruning progress on line 8 matters. The rows deleted by earlier purges remain as tombstones at the start of the index until compaction, and a purge that iterated from the beginning would pay for all of them on every block. 
+
+## B Additional analysis 
+
+This appendix presents additional material that complements Section 5. We first show how the block time splits into phases for all six systems of the historical replay, and then show which part of the commit path the pipelined mode of pJMT removes from the critical path. Finally, we describe the growth benchmark of Section 5.3 in detail, with a small worked example. 
+
+## B.1 Breakdown of the block time for all systems 
+
+Figure 1 in Section 1 shows the phases of the two sequential baselines only. Figure 9 extends it to all six systems of Table 3. Execution is the same EVM work in every system and takes about 33 ms per block, so the differences between the bars come from the commitment scheme alone. In Figure 9, root construction dominates the block time of every sequential system. With Reth’s MPT it takes 65% of the block time, with the generic JMT 36%, and with Aptos on a single thread 29%. For Aptos with one thread, the write phase is even larger than construction (43.30 ms per block), because the 16 shard databases are then written one after the other. Computing the MPT root in parallel reduces its construction share to 26%, and pMPT has the shortest write phase of all systems (4.82 ms). However, its construction is still 6.63 × slower than that of pJMT. With the two parallel JMT engines, construction becomes a small part of the block. It takes 6% of the block time with Aptos (sharded) and 5% with pJMT. Execution then becomes 26 Parallel JMT Construction and Storage for State Commitment            
+
+> 020 40 60 80 100 120 140 160 180 200 220
+
+pJMT (ours) Aptos JMT (sh.) Aptos JMT (1 th.) Generic JMT pMPT Reth MPT 173.5 ms (root 65%) 70.2 ms (root 26%) 103.9 ms (root 36%) 123.0 ms (root 29%) 63.0 ms (root 6%) 54.6 ms (root 5%) 
+
+Mean time per block (ms)     
+
+> Execution Flat-state write Root construction Tree persist + prune Other
+
+Figure 9 Mean per-block time (x-axis) by phase over 25k Ethereum mainnet blocks (26260000– 26285000) for all six systems; the percentage is the share of root construction. pJMT: 16 shards, 
+
+d = 2, one pool of 32 threads. Aptos (sharded): two pools of 32 threads, production RocksDB options. pMPT: 32 threads, 16 shards. Reth MPT, the generic JMT and Aptos (1 thread) use one thread. “Other” is the rest of the measured block time: turning the execution results into a write set and the bookkeeping between phases.         
+
+> 0246810 12 14 16
+
+Pipelined Inline critical path 8.68 ms critical path 5.20 ms 
+
+Time per block on the commit path (ms)   
+
+> Flat-state write Tree persist + prune Root construction Persist + prune in the background (overlaps the next block)
+
+Figure 10 Time on the commit path per block (x-axis) of pJMT (16 shards, d = 2, one pool of 32 threads) without (Inline) and with pipelining, on the first 2000 blocks of the window, mean of 3 runs. In the pipelined mode, the flat write (top) runs alongside construction (bottom), and the tree write and purge (hatched) start when the commit path ends (vertical line) and run in the background while the next block executes. 
+
+the largest phase, 52% of the block time with Aptos and 60% with pJMT. Hence, once the root is built in parallel, further gains in block time must come mainly from faster execution and from a faster write. This is also why the largest part of the remaining difference between Aptos and pJMT in e2e time (63 against 54.60 ms) comes from the write phase (14.35 against 9.74 ms). 
+
+## B.2 Pipelined commit 
+
+Section 5.2 reports the overall effect of the pipelined commit. Figure 10 shows where this effect comes from. Without pipelining, a block pays for the flat write (1.51 ms), construction (2.18 ms) and the tree write and purge (4.99 ms) one after the other, which gives a commit path of 8.68 ms. The tree write is the largest of the three parts. In the pipelined mode, the tree write and purge (5.69 ms) leave the critical path: they run in the background while the next block executes, and the next construction waits only if the previous write is not yet P. S. Anjana and R. Kapoor 27                                                                              
+
+> Table 7 Worked example of the growth benchmark, scaled down: 10 versions with 3 updates each, and rewrites start once the tree holds more than 5 keys (instead of 2500 updates and 1000 keys). The first update of a version always creates a new key; the other two rewrite a random existing key. The key choices are illustrative; in the benchmark they are random.
+> Version Update 1 Updates 2 and 3 Keys after update 2 update 3 1new k1new k2new k33
+> 2new k4new k5new k66
+> 3new k7rewrite k2rewrite k57
+> 4new k8rewrite k1k1drawn again: new k99
+> 5new k10 rewrite k3rewrite k710
+> 6new k11 rewrite k4rewrite k911
+> 7new k12 rewrite k2rewrite k10 12
+> 8new k13 rewrite k6rewrite k11 13
+> 9new k14 rewrite k8rewrite k12 14
+> 10 new k15 rewrite k5rewrite k13 15
+
+finished. The commit path on the critical path then falls to 5.20 ms, which is 1.67 × shorter. The figure also shows the price of pipelining. Since the flat write, construction and the background write now share the cores, each of them becomes slower: the flat write takes 2.40 ms instead of 1.51 ms, and construction 2.80 ms instead of 2.18 ms (28% slower). Execution of the next block is also slightly slower (32.11 against 31.05 ms). Overall, the gain clearly outweighs this cost: the e2e block time falls from 43.77 to 39.19 ms. A dedicated root worker, as discussed in Section 7, would remove construction from the critical path as well. 
+
+## B.3 The growth benchmark in detail 
+
+The growth benchmark of Section 5.3 asks a simple question: how do construction and write behave as the tree gets larger? To answer it without any noise from execution, the benchmark does not run the EVM and has no notion of accounts. It feeds batches of keys directly into the trees, one batch per version, and times each tree on each version. The code is a small stand-alone program in our harness. 
+
+The updates. A key is a random 32-byte hash, which stands in for the hashed key of an account or a storage slot, and a value is a random 24-byte string. Every version writes 2500 keys. While the tree holds at most 1000 keys, every update creates a new key. After that, every third update creates a new key, and the other two rewrite an existing key, chosen at random from all keys written so far. A batch may contain a key only once, so when the random choice falls on a key that this version has already updated, a new key is created instead. With these rules, the tree grows by about 847 keys per version and holds 848435 leaves after the last version, and about two thirds of all updates rewrite an existing key. 
+
+The trees and what is timed. Every version applies exactly the same batch to three trees, one after the other: pJMT on one database, pJMT on 16 shard databases plus the metadata database, and Aptos with its production RocksDB options. All three use one pool of 32 threads, and pJMT uses d = 2. For each tree we time two steps. Construction builds version v from version v − 1, and it runs only once, so it is always a cold construction. Write 
+
+stores the new nodes and then prunes every node that became stale before version v − 1, so that only the last two versions are kept. After every version, the benchmark also checks that the two layouts of pJMT reach the same root. 
+
+A worked example. Table 7 shows the same rules on a much smaller scale: 10 versions with 3 updates each, where rewrites start once the tree holds more than 5 keys. In versions 1 28 Parallel JMT Construction and Storage for State Commitment 
+
+and 2 the tree is still small, so all six updates create new keys k1, . . . , k 6. From version 3 on, the first update of each version creates a new key and the other two rewrite existing ones. Version 4 shows the special case: its second update rewrites k1, and its third update draws 
+
+k1 again, so it creates the new key k9 instead. Let us follow version 4 through one of the trees. Construction builds version 4 from version 3. It writes new leaves for k8 and k9 and a new leaf for k1, and since the old leaf of k1 from version 1 is replaced, that leaf and every internal node on its path become stale. The write step then stores the new nodes and prunes everything that became stale before version 3, so that only versions 3 and 4 remain on disk. The same batch then goes to the other two trees. In this example, the tree grows by about one key per version while two thirds of the updates touch keys that already exist, so every version updates a slightly larger tree than the one before. The real benchmark does the same with 2500 updates per version, over 1000 versions. 
+
+How the rows of Table 6 are formed. A single version is too noisy to report on its own, so each row of Table 6 is the mean of the 5 versions that end at the given version: the row for version 5 averages versions 1–5, the row for version 50 averages versions 46–50, and so on up to versions 996–1000. The column Leaves gives the size of the tree after that version. In the worked example, a row for version 10 would average versions 6–10 and report 15 leaves. We run the whole sequence of 1000 versions 3 times, each time from empty stores. The random seed is fixed, so all three runs apply the same keys in the same order, and only the measured times differ; each row averages them over the 3 runs.
