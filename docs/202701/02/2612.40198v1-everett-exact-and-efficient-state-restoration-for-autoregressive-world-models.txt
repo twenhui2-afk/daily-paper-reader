@@ -1,0 +1,581 @@
+Title: Everett: Exact and Efficient State Restoration for Autoregressive World Models
+
+URL Source: https://arxiv.org/pdf/2612.40198v1
+
+Published Time: Fri, 25 Dec 2026 01:48:22 GMT
+
+Number of Pages: 17
+
+Markdown Content:
+# Everett: Exact and Efficient State Restoration for Branching Exploration in Video World Models 
+
+## Jinyuan Zhang 1,∗ Shan Yu 1,∗ Xiukun Huang 2 Wei Liu 3 Yang Wang 4 Kai Chen 3
+
+## Jiangang Kong 3 Wei Zhou 3 Yifeng Qian 3 Harry Xu 1 Junyi Shu 11UCLA 2DiDi Research America 3DiDi Global 4Intel Corporation 
+
+> ∗
+
+Equal contribution 
+
+## Abstract 
+
+Generative video models are rapidly evolving towards world models that serve as learned simulators for self-driving, robotics, and gameplay. Unlike linear video streaming, these workloads execute non-linearly: they repeatedly roll back to arbitrary past states to evaluate alternative actions from the exact same world state. Existing video serving systems assume forward-only rolling key-value (KV) windows and force a three-way trade-off: retaining historical KV caches exhausts memory within seconds of video, replaying from the root or periodic checkpoints incurs latency that scales with history depth, and approximate compaction or re-encoding introduces compounding drift. We present Everett, an inference system that provides bitwise-exact rollback to any historical chunk boundary with restoration latency and per-chunk storage independent of his-tory length. Our key insight is that while KV dependencies chain back to the root at chunk granularity, inspecting them at model-layer granularity exposes a dependency triangle whose span is fixed by model depth and window size and whose base is a single compact input tensor per chunk. Everett logs this minimal input for every committed chunk and adaptively materializes intermediate hidden states across memory tiers to accelerate common rewinds without weakening the worst-case bound. It further exposes a point-and-branch API with explicit liveness control and dynamically schedules malleable, deduplicated replay plans alongside forward generation on shared GPUs. Across game exploration, driving safety testing, and robot manipulation on three model families, Everett pre-serves bitwise-exact restoration while lowering the mean time to first frame (TTFF) by up to 11 × and keeping 24–1,441 ×
+
+more video history restorable than the baselines. 
+
+## 1 Introduction 
+
+Generative video models are increasingly used as world mod-els : learned simulators that take an action at each step and generate the next video chunk as the environment’s visual re-sponse [16,19,50,53]. Recent models run fast enough for real-time simulation [22, 66], making them a practical substrate where real-world interaction is costly, slow, or unsafe. Both academic studies and industry deployments now use world models for autonomous-driving safety validation [49, 56], em-Game exploration        
+
+> player arrow keys
+> generated: the player walks right
+> Robot manipulation
+> planner + hand joint targets generated: the cube turns 30°
+> Self-driving safety testing
+> stress tester
+> disturbances
+> generated: the pedestrian steps out
+> collision
+> World model
+> World model World model
+> index middle ring thumb pedestrian acceleration
+> 0.4 m/s²
+> 0.9 m/s²
+> rewind rewind rewind
+
+Figure 1: Use cases of rollbacks with autoregressive world models. 
+
+bodied robotic policy learning [1, 62], and interactive game-play [3, 15]. Exploring alternative futures turns simulation into a non-linear execution workload. Driving safety validators per-turb a shared traffic scenario to uncover failures [33], robotic planners compare competing manipulation strategies from the same initial state [4, 8], and game-playing agents revisit archived states to discover new actions [10]. Rather than extending a single linear stream, these applications repeat-edly restore past states ( rollback ) and branch along alternative trajectories, using the outcomes observed from each state to decide where to roll back and which action to try next. This process organizes simulation into a tree of shared histories and divergent futures. Exploration algorithms use rollback freely because they were built atop conventional simulators [11, 17] or compact latent models [18], where saving and restoring state is a cheap memory copy whose cost is independent of history length. Transformer-based world models break this cost model. Instead of a compact state vector, a world model’s state is a rolling key-value (KV) window spanning every transformer layer. This state is massive: a 480p world model ( e.g. , Wan-14B) writes 5.1 GB of KV tensors per second of video, ex-hausting an 80 GB GPU in roughly 15 seconds even without model weights. To sustain long streams within GPU memory, existing serving systems retain only a bounded KV window and evict older entries as generation advances [12, 22]. Un-der non-linear execution, however, any evicted KV window may be needed again to start a new branch. Rolling back to it exposes a dual bottleneck: retaining past KV windows is prohibitive in memory, while rebuilding an evicted window 1arXiv:2612.40198v1 [cs.DC] 24 Dec 2026 naively forces replay over preceding chunks because each window attends to the one before it. Rollback, once an inex-pensive simulator primitive, thus becomes a central memory and computation bottleneck. 
+
+State of the art. Existing approaches to historical state man-agement trade off storage cost, restoration latency, and state exactness. (i) Full KV retention preserves historical KV tensors in GPU memory or offloads them to host memory and SSDs, enabling exact state restoration through direct re-trieval [26, 34, 59, 64]. However, its storage grows with the retained history at the native KV footprint: in our Wan-1.3B configuration, each chunk writes 823 MiB of KV entries (§2.4). Even for a single trajectory, full KV retention on Wan-14B exhausts an 80 GB A100 GPU in roughly 15 seconds of generated video [34]. (ii) Recomputation reduces storage con-sumption by reconstructing evicted KV tensors on demand. However, causal dependencies across autoregressive video chunks require sequential replay from an available checkpoint, incurring O(L) restoration latency for a replay distance of L
+
+chunks. This redundant computation lies on the critical path of exploration: with the Montezuma trace, restoring the me-dian target takes about 210 seconds before a continuation of at most nine chunks (Figure 4). Periodic checkpointing trades these costs against each other, with denser checkpoints con-suming more storage and sparser checkpoints requiring longer replay. (iii) Approximate reconstruction reduces storage and restoration costs by reconstructing approximate KV windows from compacted tensors [55] or recent latents [50, 63], sac-rificing state exactness. This loss may be tolerable for per-ceptual video generation, but exploration algorithms rely on observing the exact state at the time of the restoration. An approximate restoration instead lands in a slightly different state, from which every subsequent chunk is generated. Even when the original actions and noise are repeated, the resulting video deviates from the original by 87–164% of the deviation that a different action would cause (§5.3). Because the algo-rithm is unaware that the state has changed, it attributes this deviation to the action it chose, and the rollback error can turn into a decision error. In driving safety testing, for example, a collision caused by the restoration can be mistaken for a failure triggered by the tested perturbation, and the search then builds on a false conclusion. Rollback for exploration must therefore be deterministic: returning to the same point must always yield the same state. 
+
+Key insight. Existing systems treat each chunk’s multi-layer KV state as an opaque unit, which makes autoregressive gen-eration appear as an unbounded chain of dependencies: re-building chunk t’s KV window requires chunk t − 1, which requires t − 2, all the way back to the root. Our key insight is that opening this black box and tracing KV dependencies at layer granularity breaks the temporal chain and bounds it by model depth. Inside the model, a chunk’s KV entries at layer j are derived from layer j − 1 across its rolling win-dow, so every step backward in time simultaneously steps down one layer. The recursion therefore hits the first layer and stops, where KV entries depend solely on each chunk’s own input tensor. As a result, any historical KV window, no matter how deep in the history, rests on a fixed triangle of layer evaluations whose span is determined by model depth and window size rather than history length (§3). This hid-den structure reveals that bulky multi-layer KV windows are merely materialized views of a far more compact underly-ing state. Preserving only this per-chunk input tensor, which we call a lineage anchor , takes 0.57 MiB per chunk on Wan-1.3B, a 1,440 × reduction from 823 MiB of materialized KV tensors. Replaying the bounded triangle from these anchors transforms rollback from a history-dependent replay problem into an architecture-bounded reconstruction problem, simul-taneously achieving compact storage, bounded latency, and bitwise-exact restoration. 
+
+Everett. Building on this insight, we design Everett, an in-ference system that makes non-linear execution a first-class capability of autoregressive world models (§3). Everett ex-poses a minimal interface of three primitives ( step , rewind ,and release ) that decouples the logical lineage of simula-tion trajectories from the physical materialization of their KV states (§3.2). Under the hood, Everett logs a compact lineage anchor for every generated chunk, manages a tiered cache of intermediate states across GPU memory, host memory, and SSD, and dynamically co-schedules replay with forward generation on a shared pool of GPUs. Realizing this design requires overcoming two major chal-lenges. The first challenge is how to accelerate common-case rollbacks across diverse reuse patterns without overflowing memory or weakening the worst-case bound . Although replay-ing a full dependency triangle from lineage anchors bounds worst-case latency, doing so on every rollback remains costly when exploration algorithms roll back every few chunks, av-eraging only four new chunks per rollback in Go-Explore on Montezuma’s Revenge [10] and Jacta [4] (§2.3). Retaining full KV windows is infeasible when applications keep tens of thousands of historical states live, yet reuse patterns pull in opposite directions across workloads: 95% of rollbacks revisit previously requested states in Montezuma, compared to virtually 0% in AST [33]. A caching policy tailored to hot states fails on one-shot exploration, while evicting state naively risks losing restorable history. To address this challenge, Everett organizes historical state into a tiered hierarchy tracked by a version tree (§3.3). Lin-eage anchors serve as a non-evictable floor guaranteeing that every live point remains restorable, while two intermediate caches built atop them accelerate common rollbacks: strided 
+
+hidden states saved every r layers slice the dependency tri-angle into independent, parallelizable sub-triangles to speed up any point uniformly, and lazily retained window snapshots 
+
+preserve the per-layer inputs of previously restored windows at half of a KV window’s footprint to accelerate hot targets. As history outgrows memory, Everett prioritizes coverage 2over per-point speed, demoting caches from host memory to SSD and widening r under pressure while reclaiming obso-lete anchors once release signals that no live descendant depends on them. The second challenge is how to co-schedule bursty roll-backs with ongoing forward generation on a shared GPU pool without breaking determinism . Exploration workloads issue concurrent rollback bursts (up to 100 targets at once in Montezuma) that abruptly shift cluster demand between restoration and generation. Moreover, the two phases form a tight feedback loop in which every completed rollback im-mediately spawns new generation work competing for the same GPUs. Statically partitioning GPUs leaves devices idle as load swings, while naively serving rollbacks first-come first-served stalls short restorations behind long ones and du-plicates work when concurrent requests target the same point. To address this challenge, Everett co-designs replay execu-tion with a shared-pool scheduler that turns elastic restoration into a shock absorber for generation (§3.4). Crucially, the tiered state from Challenge 1 directly unlocks parallelism: Everett partitions each replay plan along its dependency structure, dispatching independent hidden-state sub-triangles across GPUs with zero inter-GPU communication and falling back to direct GPU-to-GPU boundary exchange only when replaying from raw lineage anchors. Because these partitions reproduce identical outputs across GPU counts, the sched-uler can fluidly redivide the pool at rewind boundaries: it reserves GPUs for active and imminent generation so run-ning branches never stall, lends all remaining GPUs to absorb rollback bursts, deduplicates shared targets within a batch (collapsing 100 Montezuma requests into 73 unique restora-tions), and returns GPUs to the pool the instant compute completes by offloading state-installation bookkeeping. 
+
+Results. We evaluate Everett on eight A100 GPUs using traces from three representative exploration workloads (game exploration, driving safety testing, and robot manipulation) and three models (Wan-1.3B, LongLive-1.3B, and Cosmos3-Nano). On Wan-1.3B, Everett achieves a 1 .2–11 × speedup in mean time to first frame (TTFF) after rollback over the fastest baseline for each workload, while restoring every state bit for bit, with gains extending to the other two models. Across rollback depths, Everett maintains a mean TTFF below 3 s, whereas that of recomputation increases by 26 ×. Even with a 16 × smaller storage budget, Everett remains 6 .5× faster than the fastest baseline on game exploration and 14 × faster than the fastest exact baseline on driving safety testing. Under the same storage budget as the baselines, Everett retains 681 hours of restorable video, 24–1 ,441 × more than the base-lines. 
+
+## 2 Background & Motivation 
+
+This section first describes how autoregressive video world models generate video and why their state is large (§2.1), then chunk 1 chunk i−3 chunk i−2 chunk i−1 chunk i  
+
+> ···
+> time
+> (a)
+> noise xT
+> action
+> DiT
+> latent
+> xT−1
+> action
+> latent
+> x1
+> action
+> clean latent x0
+> T denoising steps
+
+··· 
+
+···     
+
+> VAE decoder
+> video chunk i
+> cache-writing pass
+> KV of chunk i
+> (b)
+> chunk 1 chunk i−3 ···
+> Evicted Sliding KV Window (ω = 2)
+
+···              
+
+> layer L
+> ⋮h1
+> layer 1
+> h0
+> embed
+> action noisy latent xt
+> DiT
+> chunk i−2
+> (c)
+> KLVLKLVL
+> K1V1K1V1
+> ⋮⋮
+> chunk i−1
+> DiT DiT
+
+Figure 2: Multi-level overview of autoregressive world models. (a) Video-level generation, one chunk at a time. (b) Chunk-level denois-ing and cache-writing pass. (c) Layer-level attention over a rolling KV window. 
+
+how exploration applications use these models through non-linear execution (§2.2). It then characterizes this execution with traces of three published algorithms (§2.3) and explains why existing approaches to state management fall short (§2.4). 
+
+## 2.1 Autoregressive Video World Models 
+
+Autoregressive video world models generate continuous video one short segment, or chunk , at a time [22, 66]. Figure 2 illustrates their execution across three levels. 
+
+Video level: autoregressive generation. At each step, the model takes an action and generates the next chunk condi-tioned on previously generated chunks (Figure 2(a)). Because earlier chunks remain fixed once generated, the model caches their key-value (KV) tensors and reuses them in later steps rather than recomputing them. 
+
+Chunk level: iterative denoising. Each chunk is gener-ated in a compressed latent space by a diffusion transformer (DiT) [45] (Figure 2(b)). Starting from noise, the DiT runs 
+
+T denoising steps to produce a clean latent x0, reusing the cached KV tensors and incoming action at every step. AVAE decoder converts x0 into video frames, while one final DiT forward pass on x0 computes the chunk’s KV tensors for subsequent chunks. 
+
+Layer level: layer-wise attention. Each DiT forward pass executes L transformer layers in sequence (Figure 2(c)). At layer ℓ, the model takes the chunk’s hidden states hℓ−1 from the previous layer, computes the chunk’s KV tensors at layer 
+
+ℓ, and attends over them alongside the cached KV tensors of preceding chunks at the same layer to produce hℓ. Computing a chunk at layer ℓ therefore depends on both layer ℓ − 1 of the current chunk and layer ℓ of earlier chunks. Because video chunks pack far more tokens than text, their KV state is massive. At 480p (832 × 480), Wan-14B encodes 3Montezuma Jacta AST                      
+
+> Total video generated (h) 2,370 1.5 1.8 Total rollbacks 3,176,700 1,859 85 New chunks per rollback (mean/max) 3.6 / 9 3.9 / 9 99.7 / 100 Rollback target depth (mean/max) 973 / 2,228 18.7 / 25 185 / 445 Concurrent rollbacks 100 15Repeated rollback targets 95% 97% 0% Restorable historical chunks 57,292 4,910 7,396
+
+Table 1: Characteristics of exploration workloads. 
+
+a three-latent-frame chunk (0.75 s at 16 FPS) as 4,680 tokens across 40 layers, writing 3.57 GiB of KV entries per chunk (5.1 GB/s, or 285 GiB per minute). To bound memory and attention costs, world models retain only a rolling KV win-dow of the most recent ω chunks and evict older entries as generation advances. 
+
+## 2.2 Non-linear Execution in World Models 
+
+Unlike linear streaming, counterfactual applications repeat-edly roll back to earlier states and branch along alternative trajectories. Figure 1 illustrates three representative work-loads whose branching patterns stress state management in distinct ways. 
+
+Game exploration. Archive-based agents such as Go-Explore [10] return to previously reached states and fan out multiple short probes to discover new regions (Figure 1, left). This creates wide, bursty branching around hot states, de-manding concurrent rollback and reuse of shared targets. 
+
+Robot manipulation. Sampling-based planners such as Jacta [4] incrementally expand promising intermediate nodes across varying depths of a growing search tree (Figure 1, mid-dle). Because any node can be revisited as value estimates update, the system must keep a large frontier of historical states restorable at low latency. 
+
+Driving safety testing. Adaptive stress testing (AST) [30,33] repeatedly rewinds a traffic scenario and perturbs disturbances such as pedestrian acceleration to uncover collisions (Figure 1, right). Rollbacks have virtually no target reuse, requiring low latency without cached targets and exact restoration so failures stem from the perturbations rather than state drift. 
+
+## 2.3 Characterizing Non-linear Execution 
+
+To characterize non-linear execution in practice, we collect traces from representative exploration algorithms across the three domains. We instrument their execution on conventional simulators to record state saving, restoration, and deletion op-erations, and map these operations to the chunk granularity of video world models. Table 1 summarizes the resulting work-loads and highlights three common execution characteristics. 
+
+Frequent rollback to deep historical states. Exploration algorithms progressively extend previously discovered tra-jectories through many short attempts. In Go-Explore on Montezuma’s Revenge, each rollback is followed by an av-erage of only 3.6 new chunks, while the target states lie 973 chunks into their trajectories on average. Replaying from the 0.01 0.1 1 10 100 
+
+> Playback video length (min)
+> 0.1 110 100
+> KV size (TiB)
+> GPU Host SSD
+> Go-Explore AST Jacta
+> 0.7 s 4.5 s 17 s 14 s 1.5 min 5.8 min 1.2 min 7.5 min 29 min
+
+Figure 3: Historical KV storage requirements across exploration workloads. 0 500 1,000 1,500 2,000 
+
+> Rollback target depth (chunks)
+> 0200 400 600
+> Restoration latency (s)
+> median target
+> Recompute Ckpt-Latency Ckpt-Coverage
+
+Figure 4: Restoration latency ver-sus rollback target depth. 
+
+beginning would therefore process roughly 270 × as many historical chunks as newly generated ones. To prevent state restoration from dominating exploration time, the system must provide low restoration latency independent of trajec-tory length. 
+
+Large and irregularly accessed histories. Since the value of a historical state may only become apparent later in ex-ploration, applications retain thousands of states for future rollback, reaching 57,292 in Montezuma. Retaining even one KV chunk per state would require 44.9 TiB in Wan-1.3B and 200 TiB in Wan-14B. Moreover, while 94.9% of rollback re-quests in Montezuma’s Revenge revisit previously requested states, 99.6% of AST’s targets are requested only once. The system must therefore support memory-efficient management of large historical state collections across diverse reuse pat-terns. 
+
+Concurrent rollbacks and forks. Exploration algorithms often evaluate multiple alternative trajectories in parallel. Go-Explore issues 100 rollback requests per iteration, while AST issues 5. These requests may also share restoration targets: in one Montezuma’s Revenge iteration, 100 requests target only 73 distinct states. Efficient non-linear execution therefore requires coordinating restoration and generation to exploit parallelism across trajectories and reuse common restoration work while accounting for their dependencies. Beyond these performance requirements, non-linear ex-ploration requires exact state restoration for algorithmic cor-rectness. Approximate restoration can alter the simulated environment and introduce errors that propagate through sub-sequent exploration. State restoration must therefore ensure that differences between alternative trajectories arise from application actions rather than restoration-induced errors. 
+
+## 2.4 Limitations of Existing Approaches and Design Implications 
+
+The workload characteristics in §2.3 impose four require-ments on a non-linear serving system: (1) bounded latency 
+
+independent of target depth, (2) scalable storage that keeps tens of thousands of historical points restorable within a fixed budget, (3) exact restoration without compounding drift, and (4) concurrent execution that absorbs rollback bursts 4Approach Bounded Scalable Exact Burst latency storage state sched.                         
+
+> KV offloading △✗✓✗
+> Recompute from root ✗✓✓✗
+> Periodic checkpointing △△✓✗
+> KV compaction △△✗✗
+> Frame re-encoding ✓△✗✗
+> Everett ✓✓✓✓
+
+Table 2: Comparison of existing approaches against the requirements of non-linear execution (§2.3). ✓: met; △: met only while state fits in memory or at the expense of another requirement; ✗: not met. 
+
+alongside forward generation. Existing state-management approaches fall into three paradigms, each failing at least one requirement (Table 2). 
+
+Full KV retention. Existing KV offloading systems retain historical KV tensors across GPU memory, host memory, and SSDs [26, 34, 59, 64], enabling exact state restoration through direct retrieval. However, this approach faces two limitations under non-linear execution. First, storage consumption grows with the cumulative history across branches at the native KV footprint (823 MiB per chunk on Wan-1.3B). As shown in Figure 3, even terabytes of storage are quickly exhausted, while retaining the historical states required by Go-Explore and AST alone demands 44.9 and 5.8 TiB, respectively, far exceeding practical storage budgets. Second, even when sufficient storage is available, the large KV footprint incurs substantial data movement on the critical path of restoration. For example, restoring the 100 branches of one Go-Explore iteration may require retrieving 161 GiB of KV windows, which takes tens of seconds even from a fast SSD. 
+
+Recomputation and checkpointing. Existing video gen-eration systems are optimized for forward-only execution, retaining only the active KV window and evicting earlier tensors [12, 22]. Supporting restoration atop these systems requires recomputation from the root : replaying the cache-writing pass from the beginning of the trajectory [35]. It is exact and stores negligible state, but because each chunk at-tends to preceding chunks, restoration latency grows linearly with target depth. For example, restoring a state at the median depth in Go-Explore requires about 210 s of replay, only to generate four new chunks. Periodic checkpointing stores full KV windows at a fixed interval and replays from the near-est checkpoint [27, 44]. However, as shown in Figure 4, no static interval resolves the tension: dense checkpoints ( Ckpt-Latency ) exhaust storage quickly, whereas sparse checkpoints (Ckpt-Coverage ) incur long replay latency and still fall back to full replay once checkpoints are evicted. 
+
+Approximate reconstruction. Methods such as KV com-paction (ReelCache [55]) and frame re-encoding [50, 63] avoid storing full KV windows by reconstructing approx-imate windows from compressed KV entries or decoded frames. While they reduce per-chunk storage (to 44.5 MB and 14.4 MB on Wan-1.3B, respectively), both still exhaust tight memory budgets on long runs and, more critically, sacrifice Applications           
+
+> Game exploration Robot manipulation Driving testing
+> Programming Interface (§3.2)
+> State Manager (§3.3)
+> Logical lineage Physical materialization Lineage anchors (§3.3.1) Tiered state caching (§3.3.3)
+> Rewind Scheduler (§3.4)
+> GPU allocation Restoration ordering
+> Execution Engine (§3. )
+> Parallel restoration Async data movement
+> GPU
+> GPU memory Host memory SSD step / rewind / release video chunks assign GPUs place load / save
+> 5
+> Everett
+
+Figure 5: Overview of Everett. 
+
+exactness. We observe that the application’s decision gets af-fected when the restored state of the application is non-exact. For example in Game Exploration, the agent originally leaves a corridor and reaches a staircase within four chunks. After the approximate restoration, the staircase does not appear, and the agent then concludes that this state leads nowhere and stops returning to it, although it had already found the way forward. Similarly, in Jacta, the gripper originally stays above a cube without touching it. After the approximate restoration, the same actions bring the gripper into contact with the cube. The planner then credits this contact to the actions it chose and expands the branch, although these actions do not pro-duce the contact from the original state. In both scenes, the rollback error immediately changes the application’s decision, and the wrong decision carries over to all later exploration. 
+
+Design implications. Analyzing why these approaches fail yields two core implications that guide Everett’s design: • Break the opaque KV-window abstraction (§3.3). All three paradigms fail because they treat a chunk’s multi-layer KV window as an indivisible unit, leaving only three choices: store it whole, replay it from a prior check-point, or approximate it. Meeting bounded latency, scal-able storage, and exactness together requires separating a compact, non-evictable base representation that bounds exact recomputation from adaptive intermediate caches that accelerate common rollbacks across diverse reuse patterns. • Co-design rollback execution with GPU scheduling (§3.4). Even when individual restorations are bounded, treating rollbacks as isolated, first-come first-served re-quests breaks down under bursty exploration workloads (e.g. , 100 concurrent targets in Montezuma), causing severe queueing, redundant replay of shared targets, and GPU contention with active branches. A non-linear serv-ing runtime must therefore coordinate restoration and forward generation over a shared GPU pool. 5Function Behavior  
+
+> Generation
+> step (branch, action) -> Point
+> Generates one chunk on a branch and returns the new point.
+> rewind (points) -> list[Branch]
+> Returns to each given point and creates a new branch there.
+> Liveness
+> release (point | branch) Declares that the program will not return to a point or a branch.
+> Table 3: Overview of the Everett API.
+
+## 3 System Design 3.1 Overview 
+
+Figure 5 illustrates the architecture of Everett. Everett sup-ports efficient non-linear execution by decoupling the logical lineage of simulation trajectories from the physical material-ization of their execution states. At the frontend, Everett exposes a minimal programming interface for advancing, rewinding, and releasing simulation states, while abstract-ing away the underlying state management and execution (§3.2). The State Manager maintains the logical lineage of simulation trajectories in a version tree. It preserves historical states in the form of compact Lineage Anchors and adaptively materializes richer state representations at different granu-larities across GPU memory, host memory, and SSD, bal-ancing storage consumption against restoration costs (§3.3). To accommodate the distinct execution characteristics and fluctuating resource demands of state restoration and forward generation, the Rewind Scheduler estimates restoration costs based on available state representations, determines request execution order, and dynamically allocates resources from a shared GPU pool (§3.4). The Execution Engine realizes these scheduling decisions through dependency-aware paral-lel restoration and asynchronous data movement, allowing restoration to scale across GPUs while minimizing communi-cation and I/O overheads (§3.5). Together, these components enable exact, low-latency state restoration from arbitrary his-torical points under a fixed storage budget. 
+
+## 3.2 Programming Interface 
+
+Existing video serving systems offer no general way for a program to express rewind. Everett therefore provides an interface of three operations, step , rewind , and release 
+
+(Table 3). The program never refers to how or where a point is stored; §3.3–§3.5 describe how the underlying Everett system manages this state. We illustrate the API with the program in Figure 6, which plays Montezuma’s Revenge [10]. The program generates three chunks on branch b, each with the action right (lines 1– 3), which creates the points p1 , p2 , and p3 . It then rewinds to 
+
+p1 , which creates a new branch c there (line 4), and generates one chunk on c with the action left (line 5). Novelty search on this game (§2.2) repeats these steps in a loop: each iteration rewinds to 100 archived points at once, generates up to 9   
+
+> 1 p1 = step(b, "right") 2 p2 = step(b, "right") 3 p3 = step(b, "right") 4 [c] = rewind([p1]) 5 q1 = step(c, "left") rewind
+> bc
+> p1p2p3
+> q1
+> Figure 6: A program on the Everett API (left) and the version tree that it builds (right). Each edge is one chunk, labeled with the arrow key pressed in it.
+
+chunks on each new branch, archives the points that reach new game states, and releases the other points and the branch. 
+
+## 3.3 State Representation and Management 
+
+3.3.1 Lineage Anchor as the Unit of Storage 
+
+Everett observes KV dependencies at the granularity of a layer (Figure 7a). Layer ℓ of a chunk attends only to layer ℓ of the chunks in its KV window (Figure 2c), and the KV of a chunk at layer ℓ is computed only from the latent that layer ℓ−1 of the same chunk passes up. Every layer further down therefore adds only ω earlier chunks, and the dependency ends at layer 1. The cells that a KV window needs thus form a triangle whose base spans ωL chunks, a size set by ω and L rather than by how deep the target lies in the history, and KV outside the triangle is never needed. The base of the triangle is the input of the pass that writes the KV of each chunk, namely the clean latent x0 and the action of the chunk (Figure 2b). Everett stores this input for every generated chunk and calls it the chunk’s lineage anchor . On Wan 1.3B at 480 ×832, a lineage anchor takes 0.57 MiB per chunk, whereas the KV of the chunk takes 823 MiB, 1 ,440 × more. Because a restoration reruns the same computation on the same lineage anchors, the restored window is bitwise identical to the original one (§5.3). Everett never evicts lineage anchors, so they are the last resort from which any live point can be restored; within the default budget of §5.1, they keep about 681 hours of video, or about 3.3 million points, restorable (§5.4). Restoring from lineage anchors alone, however, recom-putes the whole triangle, which takes 6.6 s for one rewind on one GPU (§5.6), and applications rewind often. Everett therefore keeps richer forms of state on top of lineage an-chors. Because each of them can be recomputed from lineage anchors, it acts as a cache: keeping it shortens restorations, and dropping it never makes a point unrestorable. The rest of this section introduces these forms (§3.3.2), describes how Everett places them as the history outgrows memory (§3.3.3), and illustrates both with an example (§3.3.4). 
+
+3.3.2 State Representation 
+
+Figure 7b shows which cells of the triangle each of the four stored forms keeps; each form fills a gap that the others leave. The sizes and restoration times below are for Wan 1.3B at 6(a) layer 1 layer 2 layer L     
+
+> ⋮
+> chunk
+> i−4 chunk
+> i−3 chunk
+> i−2 chunk
+> i−1
+> KV window
+> (b)
+> Lineage anchor Hidden-state row Window snapshot KV window
+
+DiT  
+
+> layer L
+> layer 1 embed
+
+h1
+
+h0             
+
+> action aaaaaaaaaaaaaaaaFigure 7: The dependency triangle (a) and the stored forms (b).
+
+480 ×832 on one GPU (§5.6). The lineage anchor , 0.57 MiB per chunk, is the only form small enough to keep for every chunk, so every live point remains restorable. The hidden-state row bounds the cost of restoring any point. Many targets are requested only once, as in AST, so Everett cannot prepare state for each point in advance. A row stores one layer every 
+
+r layers for each chunk, 13.7 MiB per chunk and row, and the triangles of all points that pass through the chunk share it, so Everett can keep rows for every chunk. A restoration then recomputes only the small triangles between two rows, at a cost set by r rather than by the depth of the target, about 1.0 s, and these small triangles are independent, so a restoration spreads across GPUs (§3.5). The interval r trades space for speed: a wider r saves space, and a narrower r restores faster. The window snapshot speeds up the points that applications return to. With rows, every restoration still takes about 1 s, whereas rewinds concentrate on points requested before, such as 95% of the rewinds in Montezuma. A window snapshot belongs to a single point and takes 836 MiB, too much to keep for every point, but a restoration has already computed its contents, so retaining them costs no extra computation, and the next rewind to that point takes only 0.13 s. It thus serves as a cache for frequently requested points. The KV window serves the branches that are generating, which read the KV directly; it takes 1.61 GiB per point and restores in 0.013 s without any recomputation. Together, the four forms range from small and slow to large and fast, from 0.57 MiB to 1.61 GiB and from 6.6 to 0.013 s. Only the lineage anchor must be kept, and every other form is a cache over it that Everett can drop; the scheduler prices every restoration by the form that its target holds (§3.4). 
+
+3.3.3 State Management 
+
+The forms of §3.3.2 determine what Everett can store for a point, but not what it should store as the session runs. Because the history only grows while the budgets of GPU memory, host memory, and SSD stay fixed, Everett must continually decide which form each point holds and in which tier. These decisions rest on one observation and two require-ments. The observation is that every form can be replayed from lineage anchors, so a point remains restorable whichever form it is promoted or demoted to. The first requirement comes from the applications, whose rewind targets are deep, numerous, and unpredictable (§2.3), so no point may take significantly longer to restore than the others. The second requirement comes from the system, whose GPU memory, host memory, and SSD offer increasing capacity at decreas-ing speed while GPU memory also serves the generation in progress; the tier of each form must therefore suit its size, and moving a form between tiers must not slow down generation or restoration. Everett translates them into two design rules. First, it treats lineage anchors as the floor and every other form as a cache: lineage anchors are never evicted, and the remaining space trades how much each point is accelerated against how many points are accelerated, with priority on coverage. Second, it assigns each tier the role that suits it: GPU memory holds the KV that generation and restoration produce, host mem-ory holds hidden states and window snapshots, and the SSD extends host memory as the history outgrows it, while all movement between tiers happens in the background, off the critical path. Under these rules, a point changes form and tier over its lifetime without any extra computation. Generating a chunk stores its lineage anchor and its hidden states at every r-th layer, both of which the forward pass already produces, while its KV stays in GPU memory. Restoring a point retains the inputs of its window at every layer as its window snapshot, while the restored KV stays in GPU memory. When space runs short, GPU memory drops its oldest KV and host mem-ory demotes window snapshots and then hidden states to the SSD, widening r if space remains short; once releases free space, r narrows again. GPU memory thus serves the gen-eration in progress, while host memory and SSD keep every point restorable within a bounded time. 
+
+3.3.4 Tracking Points in a Version Tree 
+
+We illustrate these rules with the example program of §3.2. Figure 8 shows its version tree at three moments, coloring each point by the richest form it currently holds. 7(a) after line 3            
+
+> rewind
+> (b) after line 4 (c) after line 5 KV window Window snapshot Hidden-state rows
+> p1p2p3p1p2p3p1p2p3
+> q1
+
+Figure 8: Version tree of the program in Figure 6. 
+
+After line 3 (Figure 8a), branch b has generated p1 , p2 , and 
+
+p3 . The latest point p3 still holds its KV window, whereas the KV of the earlier points p1 and p2 has been dropped, leaving their hidden states. After line 4 (Figure 8b), the rewind restores p1 from its hidden states, so p1 holds a KV window again, and the restora-tion also keeps a window snapshot of p1 . To make room, the KV of p3 is dropped, and p3 falls back to its hidden states. After line 5 (Figure 8c), branch c has generated q1 , which holds a KV window. The KV of p1 has been dropped, but the window snapshot kept by its restoration remains, so a later rewind to p1 finishes sooner. A point thus rises to a richer form when it is accessed and falls back over time, while its lineage anchor always remains and no transition requires extra computation. 
+
+## 3.4 Rewind Scheduling 
+
+Rewind requests and generation requests coexist and share one pool of GPUs. Applications explore in a closed loop: each action depends on the frame just generated, and the targets of the next rewinds depend on the outcomes of the current branches (§2.3). Every rewound branch therefore advances as a serial chain that cannot generate until its restoration completes, so each second its first frame is delayed delays the whole chain by the same second, while branches that are already generating must keep pace with real time. Dividing the GPUs between the two kinds of requests thus becomes a scheduling problem of its own. 
+
+3.4.1 The Problem Rewind and generation requests depend on each other. Abranch can generate only after its rewind is restored, and the chunks that it generates in turn become points that later rewinds may target. The work therefore forms a graph that unfolds over time and whose shape depends on how earlier requests were scheduled. 
+
+The load shifts at every rewind. Each rewind abruptly turns the demand for GPUs from generation to restoration, and the demand turns back to generation once the restorations finish. 
+
+Using more GPUs trades latency for throughput. Both kinds of requests can run on varying numbers of GPUs: more GPUs shorten a single request but lower the efficiency of each GPU. Moreover, a branch continues most cheaply on the GPUs that already hold its window. This is the classic problem of scheduling malleable tasks [40,52], which is NP-hard even offline. Rewind schedul-ing adds precedence between requests, online arrivals, a real-
+
+Algorithm 1 Dividing the GPUs between generation and restoration. 
+
+Require: Number of GPUs N, real-time floor width wrt , set S of branches waiting for their next chunk, remaining restoration work W , per-chunk generation time c, current number of gener-ation groups kcur , and threshold τ.
+
+Ensure: Number of generation groups k∗; the remaining GPUs go to restoration.  
+
+> 1:
+
+if S = /0 then return 0 /* all GPUs restore */  
+
+> 2:
+
+for k = 1 to ⌊N/wrt ⌋ do  
+
+> 3:
+
+Tk ← max (|S| · c/k, W /(N − k · wrt ))  
+
+> 4:
+
+k∗ ← arg min k Tk 
+
+> 5:
+
+if Tkcur − Tk∗ < τ then k∗ ← kcur /* avoid oscillation */  
+
+> 6:
+
+Give each group wrt GPUs, preferring those that hold the win-dows of branches in S 
+
+> 7:
+
+return k∗
+
+Algorithm 2 Ordering and sizing restorations. 
+
+Require: Restoration requests R of a batch, each with a target point; widths W = {1, 2, 4, 8}; cost model ℓ(r, w), the time to restore the target of r from its current storage form on w GPUs. 
+
+Ensure: The start order and the width of every restoration.  
+
+> 1:
+
+Merge requests with the same target into one; the others copy its restored window /* deduplicate */  
+
+> 2:
+
+Sort R in ascending order of ℓ(r, 1) into queue Q /* shortest first */  
+
+> 3:
+
+while a GPU is free and Q̸ = /0 do  
+
+> 4:
+
+r ← head of Q 
+
+> 5:
+
+if r is the first restoration of the batch then w ←
+
+arg min w∈W ℓ(r, w) 
+
+> 6:
+
+else w ← the width that minimizes the predicted total waiting time of Q 
+
+> 7:
+
+if no aligned block of w GPUs is free then break /* wait for the next free GPU */  
+
+> 8:
+
+Start r on these w GPUs and remove r from Q
+
+time floor on generation, and data locality, so an exact solution is out of reach. Exactness turns the number of GPUs into a pure perfor-mance knob: restoration and generation produce the same bits on any number of GPUs. Generation only needs to hold a real-time floor, and every GPU above that floor is as elastic as restoration. Everett therefore first secures the real-time floor for every generating branch and then distributes the remaining GPUs elastically among restorations according to the queue. 
+
+3.4.2 Scheduling Around a Shared Pool 
+
+Everett schedules around one shared pool of GPUs at two levels. 
+
+Dividing the pool. Whenever a restoration completes or a chunk finishes, the upper level (Algorithm 1) decides how many generation groups to run, each at least as wide as the real-time floor, and gives the remaining GPUs to restoration. It chooses the number of groups that minimizes the larger of two times: the time to generate the next chunk of every waiting branch, and the time to finish the remaining restora-tions. Among the waiting branches, those that have just been 8restored and wait for their first frame go first, and each genera-tion group preferably runs on the GPUs that hold the window of its branch. 
+
+Orchestrating restorations. The lower level (Algorithm 2) restores each point only once and lets the other branches on that point copy its window. It predicts the latency of every restoration on different numbers of GPUs with a cost model and runs the shortest first. It gives the first restoration of a batch the number of GPUs that finishes it soonest, so that generation starts early, and gives every other restoration the number that minimizes the total waiting time. The upper level thus balances the GPUs between the two kinds of requests, and the lower level follows the classic two-phase approach of first fixing the number of GPUs and then running the shortest first. Because every generation group holds the real-time floor, generation after the first frame proceeds at least in real time in every system, so the systems differ mainly in their first frame, which is why the evaluation measures TTFF. 
+
+## 3.5 Additional Optimizations 
+
+§3.3 decides which form each point holds and in which tier, and §3.4 decides when restoration and generation run and on which GPUs. Running these decisions on GPUs, however, exposes several overheads of their own. Building on the two designs, Everett adds three design ideas that remove these overheads. 
+
+Keeping state movement off the critical path. The state management of §3.3 places state across GPU memory, host memory, and SSD, so state keeps moving in both directions: generation writes lineage anchors and hidden states out of the GPU, and restoration reads them back from host memory and SSD. If computation waited for this movement, both generation and restoration would slow down. Everett there-fore designs its data path around write-behind and read-ahead. Generation defers its writes, restoration issues its reads ahead of the computation that needs them, and data moves directly between storage and the GPU that uses it instead of through a central node. As a result, keeping every point restorable adds little to the cost of generation, and the latency of a restoration approaches its computation time. 
+
+Splitting restorations along their dependencies. The sched-uler of §3.4 trades GPUs for latency, which pays off only if a restoration finishes sooner on more GPUs. Hidden states make this possible: they cut the triangle into independent small triangles, which can be assigned one per GPU. Arestoration with no hidden states to start from, however, has dependencies between consecutive layers and cannot be split this way. Everett therefore splits a restoration wherever its parts are independent, which requires no communication, and pays for communication only where a dependency remains. Whatever form it starts from, a restoration thus finishes sooner on more GPUs, which lets the scheduler trade GPUs for la-tency. 
+
+Keeping completion work off critical resources. The shared pool of §3.4 keeps every GPU busy only if it is redivided as soon as the load changes. A finished restoration, however, still leaves completion work behind: retaining window snap-shots and hot KV, delivering the branch, and installing its window. If this work held the GPUs and the main loop of the scheduler, the next restoration or generation would wait, and the redivision of the pool would take effect late. Everett therefore returns the GPUs of a restoration to the pool as soon as its computation finishes, and performs the completion work off to the side or later. As a result, GPUs stay busy between consecutive restorations, and the redivision of the pool takes effect promptly. 
+
+## 4 Implementation 
+
+Everett is a standalone runtime of about 23K lines of Python on PyTorch. It supports three model families, Wan [54], LongLive [63], and Cosmos [42], and its own execution en-gine performs generation, restoration, and parallel execution across GPUs, including sequence parallelism. Every GPU holds a full copy of the model, and GPU 0 additionally runs the API, the version tree, and the scheduler, while the other GPUs execute the computation that GPU 0 sends them. Stored state does not depend on how a model is parallelized, so sup-porting a new model requires only an adapter. Everett implements the data path of §3.5 as follows. The host tier is a shared-memory file that every GPU maps, so each GPU reads and writes its own state directly. When a restoration starts, Everett already knows which stored states each GPU will read and in what order, so it issues these reads ahead of time in that order. When a restoration is split across GPUs, the hidden states at the boundaries move directly be-tween GPUs over NCCL, while control messages travel on a separate channel and do not compete with them for band-width. GPUs change hands only where no computation is interrupted: generation gives up its GPUs between chunks. Parts of the implementation and its tests were written with the assistance of Claude Code, a coding agent. The authors designed the system, its mechanisms and policies, and the evaluation, and reviewed all generated code. 
+
+## 5 Evaluation 5.1 Setup 
+
+Hardware. All experiments run on one node with eight NVIDIA A100 GPUs of 80 GB each. Every system receives the same budget for stored state: 320 GiB of GPU memory, 40 GiB on each GPU with the rest left to model weights and activations, 480 GiB of host memory, and 1 TiB of SSD. We call this the ×1 budget. Every GPU holds a full copy of the model weights. Everett runs generation on groups at least as wide as the real-time floor and restores on any number of GPUs (§3.4). 9Recompute KV offloading Ckpt-Coverage Ckpt-Latency ReelCache Frame re-encoding 10 100 
+
+> TTFF (s)
+
+(a) Montezuma 
+
+> Recompute KV offloading Ckpt-Coverage Ckpt-Latency ReelCache Frame re-encoding 10 100
+
+AST  
+
+> Recompute KV offloading Ckpt-Coverage Ckpt-Latency ReelCache Frame re-encoding 12510
+
+Jacta 
+
+> 1/16 1/8 1/4 1/2 110 100
+> TTFF (s)
+
+(b)    
+
+> timeout timeout OOM
+> 1/16 1/8 1/4 1/2 1
+> Fraction of the default storage budget
+> 10 100
+> OOM
+> 1/16 1/8 1/4 1/2 1125
+> OOM
+> 310 30 100 110 100
+> TTFF (s)
+
+(c)       
+
+> timeout
+> 100 150 200 250
+> Median target depth (chunks)
+> 2510 20 50
+> 16 18 20 22 125
+> Recompute KV offloading Ckpt-Coverage Ckpt-Latency ReelCache Frame re-encoding OOM Timeout (600 s)
+> Everett Everett Everett
+> Everett
+
+Figure 9: End-to-end TTFF comparison on the three applications under (a) the default storage budget, (b) shrinking storage budgets, and (c) increasing rewind depths. 
+
+Models. The main model is the causal streaming version of Wan 1.3B [12], which generates 480 ×832 video with 30 lay-ers and four denoising steps per chunk and attends over a KV window of a fixed number of chunks. To test other model fami-lies, we also run LongLive 1.3B [63] and Cosmos3-Nano [42]. 
+
+Metric. We report the time to first frame (TTFF) of each 
+
+rewind as the sum of three parts: the time from its submission until its window is restored, the time to install the window for generation, and the time to generate the first chunk of its branch. Applications explore in a closed loop, so a rewound branch advances as a serial chain, and every second its first frame is delayed delays the whole chain by the same second. Because every generation group holds the real-time floor, the systems differ mainly in this first frame (§3.4). Every rewind runs with a timeout of 600 s. 
+
+Applications. We run three published algorithms, one from each workload class of §2.2: Go-Explore on Montezuma’s Revenge [9] for game exploration, adaptive stress testing (AST) [33] for self-driving safety testing, and Jacta [4] for robot manipulation. For each algorithm, we record the states that its released code saves, returns to, and discards, and we replay a contiguous window of this record through the Everett API. Each application stresses a different aspect of the system. Montezuma submits 100 rewinds at once in every round, 95% of which return to a state restored before, so it stresses concurrent rewinds and the reuse of state. Given the prohibitive cost of replaying its full trace (2,370 hours of generated video), we sample replay windows from a 290.9-hour segment of the trace. AST requests almost every target only once, so it stresses restorations that cannot reuse earlier ones. Jacta issues a single rewind per round to a shallow target, so it is the lightest load. 
+
+Baselines. We compare Everett with the six baselines of §2.4. KV offloading [64] keeps the KV entries of every chunk and offloads them to host memory and SSD when GPU memory runs out. Recompute replays generation from the root of the session. Ckpt-Latency and Ckpt-Coverage keep a KV window every 8 and every 32 chunks, respectively, and replay from the nearest one. For ReelCache [55], we run its released system and do not count the time it spends preparing its cache before a rewind. Frame re-encoding re-encodes the decoded frames of the history into a KV window. We call the first four the exact baselines and the last two the approximate baselines, because only the first four restore the original state. Every baseline runs generation on a fixed group of GPUs and serves restorations first-come first-served on all eight GPUs, without any mechanism of Everett. 10 Wan 1.3B LongLive 1.3B Cosmos3-Nano   
+
+> 110 100
+> TTFF (s)
+> Recompute Ckpt-Coverage Ckpt-Latency Everett
+
+Figure 10: TTFF comparison on different model families. 
+
+## 5.2 End-to-End Performance 
+
+TTFF vs. application. Everett achieves the lowest mean TTFF on all three applications (Figure 9a), 11 ×, 1 .2×, and 1.4× below the fastest baseline on Montezuma, AST, and Jacta. The gap is largest on Montezuma, where 100 rewinds arrive at once. Every restoration of a baseline either replays many chunks or reads a whole KV window, so these rewinds form a long queue. Everett keeps every restoration short with its intermediate forms, and its scheduler keeps short restorations from waiting behind long ones. On AST and Jacta, which submit few rewinds per round, the approximate baselines come close to Everett, but they do not restore the original state (§5.3). 
+
+TTFF vs. storage budget. As the budget shrinks, Everett slows down gracefully and keeps every point restorable, whereas the baselines slow down sharply, time out, or run out of memory (Figure 9b). When the budget shrinks by 16 ×, the mean TTFF of Everett on Montezuma rises by only 3 .2×. At this budget, the fastest baseline on Montezuma is 6 .5× slower than Everett, the fastest exact baseline on AST is 14 × slower, and ReelCache runs out of memory on all three applications. Each baseline stores a single form of state, so a smaller budget either moves this form to a slower tier or drops it. Everett instead moves hidden states and window snapshots to SSD and then widens the interval r, while it keeps every lineage anchor. 
+
+TTFF vs. rewind depth. We replay ten windows of Mon-tezuma, eight of AST, and nine of Jacta, taken at increasing points of each record, so that the median depth of their targets ranges from 2 to 279 chunks. The mean TTFF of Everett stays flat as the depth grows (Figure 9c): it stays at or below 2.9 s on Montezuma and 2.7 s on AST at every depth, while that of Recompute rises by 26 × over the same depths. The lineage anchor and the dependency triangle bound a restoration to the cells of the triangle, so it never replays the whole history. 
+
+TTFF vs. model. The gains of Everett come from the struc-ture of a bounded KV window rather than from Wan 1.3B (Fig-ure 10). Everett reduces the mean TTFF by 8 .8×, 9 .3×, and 3.7× compared to Ckpt-Latency on Wan 1.3B, LongLive, and Cosmos3-Nano, and the order of the systems is the same on all three models. The mechanisms of Everett rely only on chunk-by-chunk generation and a bounded KV window (§3.3.1). Original ReelCache Re-encoding 
+
+> Driving safety testing
+> “Yellow line turns white” “Yellow line vanishes”
+> Robot manipulation
+> “Ball turns red” “Ball turns red”
+> Everett
+
+Figure 11: The first chunk generated after a restoration on AST (driving) and Jacta (robot), compared with the original. 1 14 28 0.00 0.25 0.50 0.75 
+
+> LPIPS to the original
+
+Montezuma   
+
+> 150 100
+
+AST   
+
+> 1918
+
+Jacta 
+
+> Chunks after the first rollback ReelCache Frame re-encoding Another action
+> Everett
+
+Figure 12: LPIPS [69] distance to the original along the rewinds recorded in the trace of each application 
+
+LongLive changes what the window holds, adding attention-sink frames from the start of the video, and Cosmos3-Nano changes the backbone itself, and neither changes these two properties. ReelCache and Frame re-encoding do not support these models and are therefore omitted. 
+
+## 5.3 Restoration Exactness 
+
+After a restoration, we regenerate the chunks that followed the restored state and compare them with the original chunks, so any difference comes from the error of the restoration method. Figure 11 shows the first chunk generated after a restora-tion. The frames of Everett are bit-identical to the original. Both approximate baselines alter the scene that the applica-tion observes: on AST, the yellow lane line changes color or vanishes, and on Jacta, the ball to be sorted was changed to red. Without the yellow line that separates opposing traffic, the driving policy under test may enter the oncoming lane, and AST then attributes the resulting collision to the distur-11 0.1 1 10 100 1,000 10,000 
+
+> Restorable video history (hours) Frame re-encoding ReelCache Ckpt-Coverage Ckpt-Latency KV offloading
+> 681 h
+> 28 h 9.2 h 7.5 h 1.9 h 0.47 h
+> 1,441 ×
+> Everett
+
+Figure 13: Restorable video history under the default storage budget. 
+
+bance that it applied; with a red ball, a planner that sorts by color places the ball in a different box. Both examples show that the error introduced by the approximate baselines could contribute to misjudgement. Figure 12 measures how large the error of a restora-tion becomes as generation continues. We follow the rewinds recorded in the trace of each of the three applica-tions and report the learned perceptual image patch similarity (LPIPS) [69] distance of every regenerated chunk to the orig-inal. The dashed line is a reference: within the same appli-cation and from the same rewind target, we generate a video with a different action and report its LPIPS distance to the original. This distance represents how far apart two different branches are. At the last chunk, the error of the approximate baselines is 87–164% of the dashed line. The error of an approximate restoration is therefore already as large as the change caused by a different action, or even larger. Everett stays at zero throughout, and all 466 chunks of the three ap-plications are bit-identical to the original. A restoration of Everett repeats the original computation (§3.3.1), whereas the approximate baselines restore a KV window that differs from the original one, and every later chunk attends to it. 
+
+## 5.4 Storage Efficiency 
+
+With the same budget, Everett keeps a far longer history restorable than every baseline in Figure 13. We include only baselines with a practical restoration time and omit Recom-pute, whose restoration time grows with the depth of the target and becomes too long (Figure 9c). Everett keeps 681 hours of video restorable, 24 × longer than the longest baseline, Frame re-encoding, and 1 ,441 × longer than the shortest, KV offload-ing. Everett must keep only the lineage anchor of each chunk, 0.6 MB, because every richer form is a cache that it can drop. In contrast, these baselines must keep the frames, compressed KV entries, or full KV entries of each chunk, which are one to three orders of magnitude larger. 
+
+## 5.5 Ablation Study 
+
+We measure the restoration latency, the time from the sub-mission of a rewind until the restored window is in place on the generating GPUs (Figure 14a). Both the intermediate forms and the scheduler contribute, the gain of the scheduler Monte-zuma AST Jacta 0.1 110 100 
+
+> Latency (s)
+> 1.0×
+> 5.9× 36.9× 191.7×
+> 1.0×
+> 1.0× 4.1× 27.7×
+> 1.0×
+> 1.0× 13.3× 18.2×
+> w/o rewind scheduling Lineage anchors only Recompute
+> Everett
+
+(a) KV Snap. Row Anchor 0.01 0.1 110    
+
+> Latency (s)
+> 0.013 s 0.13 s 0.51 s 1.02 s 1.02 s 6.57 s 6.65 s
+> GPU Host SSD
+
+(b) Figure 14: Restoration latency when removing parts of Everett (a) and when restoring from each stored form in each memory tier (b). 
+
+comes from concurrent rewinds, and lineage anchors alone still outperform Recompute, which also keeps only the inputs. Removing the scheduler slows down restoration by 5 .9× on Montezuma, removing the intermediate forms as well slows it down by 4 .1–37 × on the three applications, and lineage anchors alone remain 5 .2× faster than Recompute on Mon-tezuma. The scheduler matters mainly on Montezuma, where 100 concurrent rewinds wait in a queue, whereas AST and Jacta submit only five and one rewinds per round and leave no queue to shorten. The intermediate forms shorten every restoration on all three applications. 
+
+## 5.6 Overhead Analysis 
+
+Next, we investigate how the stored form and the storage tier of a target affect the latency of a single restoration (Fig-ure 14b). We restore 20 targets of AST one at a time on a single GPU, from each form in host memory and on SSD. The restoration time grows as the form keeps less state: it takes 0.013 s from a KV window in GPU memory, 0.13 s from a window snapshot, 1.0 s from hidden states, and 6.6 s from a lineage anchor. Placing a form on SSD instead of host memory adds 0.37 s to a restoration from a window snap-shot, but at most 0.08 s to a restoration from hidden states or a lineage anchor. Everett overlaps the reads from SSD with recomputation, so the more a restoration recomputes, the more of its reads it hides. A window snapshot leaves little to recompute and cannot hide its reads, which is why Everett keeps window snapshots in host memory and evicts them first (§3.3.3). Because this setup restores one target at a time on a single GPU, its latencies are longer than the TTFF of the end-to-end experiments, which split restorations across GPUs. 
+
+## 6 Related Work 
+
+Serving streaming video generation. Diffusion serving sys-tems schedule one-shot requests that keep no state between them [2, 57, 58, 65]. Streaming systems instead keep a KV window per session: they accelerate one stream with pipelined 12 denoising and optimized inference engines [7, 12, 23, 29, 37, 43, 51], and share a cluster among many streams by offload-ing this window to host memory, paging it, or migrating it between GPUs [26, 34, 59]. Model-side methods manage the history inside the window by retrieving distant frames or KV entries [20, 36, 60, 64, 67, 70], by evicting, pruning, or quantizing KV entries [5, 21, 25, 39, 61, 71], or by recaching the window from earlier latents [31, 50, 63]. Systems that re-turn to earlier points either compress the KV entries of every chunk [55] or replay generation from earlier inputs [35]. All of them treat the KV window as the unit of state and therefore give up storage, latency, or exactness (§2.4). Everett instead stores one lineage anchor per chunk, rebuilds any window from lineage anchors exactly with bounded work, and caches hidden states and window snapshots across memory tiers to speed up common rewinds. 
+
+State reuse and recomputation. LLM serving systems reuse KV state across requests through paging, prefix trees, and multi-tier caches [13, 32, 38, 47, 72], and rebuild evicted KV entries from tokens, hidden states, or layer inputs [14, 41, 46, 68]; tensor rematerialization [6,24,28] and record–replay [44] likewise trade stored state for recomputation. In LLM serving, however, the input that regenerates a KV cache is the token sequence, which the application keeps anyway. The KV entries of a video chunk are instead written from a tensor that the model discards, and through the rolling window they depend on the entire history before the chunk; Everett logs this tensor as the lineage anchor and bounds its recomputation by model depth (§3.3.1). 
+
+Scheduling. Rewind scheduling is a variant of malleable task scheduling, in which each task can run on a variable number of processors [40, 52]. Serving systems likewise split GPUs between phases with different demands, such as prefill and decode in LLM serving [73], and adapt the parallelism of each video stream to load [48, 59]. 
+
+## 7 Conclusion 
+
+This paper presents Everett, an inference system that makes non-linear execution a first-class capability of interactive world models, providing bitwise-exact rollback to any histori-cal chunk boundary with restoration latency and per-chunk storage independent of history length. Everett achieves this by opening the KV window at layer granularity: it keeps only a lineage anchor for every chunk, treats every richer form of state as a cache across GPU memory, host memory, and SSD, and co-schedules restoration with forward generation on a shared pool of GPUs. On game exploration, driving safety testing, and robot manipulation, Everett restores every state bit for bit while lowering the mean time to first frame by up to 11 × and keeping 24–1 ,441 × more video history restorable than the baselines, extending interactive world models from real-time interaction to the systematic exploration of alterna-tive futures. 
+
+## References 
+
+[1] 1X Technologies. 1X World Model: From video to ac-tion: A new way robots learn. https://www .1x .tech/ discover/world-model-self-learning , 2026. Ac-cessed 2026-12-08. [2] Sohaib Ahmad, Qizheng Yang, Haoliang Wang, Ramesh K. Sitaraman, and Hui Guan. Diff-Serve: Efficiently serving text-to-image diffusion mod-els with query-aware model scaling. In Proceed-ings of Machine Learning and Systems (MLSys) , 2025. arXiv:2411.15381. [3] Jake Bruce, Michael Dennis, Ashley Edwards, Jack Parker-Holder, Yuge Shi, Edward Hughes, Matthew Lai, Aditi Mavalankar, Richie Steigerwald, Chris Apps, Yusuf Aytar, Sarah Bechtle, et al. Genie: Generative interactive environments. In Proceedings of the 41st International Conference on Machine Learning (ICML) ,2024. arXiv:2402.15391. [4] Jan Brüdigam, Ali-Adeeb Abbas, Maks Sorokin, Kuan Fang, Brandon Hung, Maya Guru, Stefan Sosnowski, Jiuguang Wang, Sandra Hirche, and Simon Le Cleac’h. Jacta: A versatile planner for learning dexterous and whole-body manipulation. In Conference on Robot Learning (CoRL) , 2024. arXiv:2408.01258. [5] Hanmo Chen, Chenghao Xu, Xu Yang, Xuan Chen, and Cheng Deng. Past- and future-informed KV cache policy with salience estimation in autoregressive video diffusion. arXiv preprint arXiv:2601.21896 , 2026. [6] Tianqi Chen, Bing Xu, Chiyuan Zhang, and Carlos Guestrin. Training deep nets with sublinear memory cost. arXiv preprint arXiv:1604.06174 , 2016. [7] Yukang Chen, Luozhou Wang, Wei Huang, Shuai Yang, Bohan Zhang, Yicheng Xiao, Ruihang Chu, Weian Mao, Qixin Hu, Shaoteng Liu, Yuyang Zhao, Huizi Mao, Ying-Cong Chen, Enze Xie, Xiaojuan Qi, and Song Han. LongLive-2.0: An NVFP4 parallel in-frastructure for long video generation. arXiv preprint arXiv:2605.18739 , 2026. [8] Yilun Du, Mengjiao Yang, Pete Florence, Fei Xia, Ayzaan Wahid, Brian Ichter, Pierre Sermanet, Tianhe Yu, Pieter Abbeel, Joshua B. Tenenbaum, Leslie Kaelbling, Andy Zeng, and Jonathan Tompson. Video language planning. In International Conference on Learning Representations (ICLR) , 2024. [9] Adrien Ecoffet, Joost Huizinga, Joel Lehman, Ken-neth O. Stanley, and Jeff Clune. Go-Explore: a new approach for hard-exploration problems. arXiv preprint arXiv:1901.10995 , 2019. 13 [10] Adrien Ecoffet, Joost Huizinga, Joel Lehman, Ken-neth O. Stanley, and Jeff Clune. First return, then explore. Nature , 590(7847):580–586, February 2021. [11] Farama Foundation. Arcade Learning Environ-ment documentation: Environment state cloning. 
+
+https://ale .farama .org/ , 2026. cloneState /
+
+restoreState .[12] Tianrui Feng, Zhi Li, Shuo Yang, Haocheng Xi, Muyang Li, Xiuyu Li, Lvmin Zhang, Keting Yang, Kelly Peng, Song Han, Maneesh Agrawala, Kurt Keutzer, Akio Ko-daira, and Chenfeng Xu. StreamDiffusionV2: A stream-ing system for dynamic and interactive video generation. In Proceedings of Machine Learning and Systems (ML-Sys) , 2026. arXiv:2511.07399. [13] Bin Gao, Zhuomin He, Puru Sharma, Qingxuan Kang, Djordje Jevdjic, Junbo Deng, Xingkun Yang, Zhou Yu, and Pengfei Zuo. Cost-Efficient large language model serving for multi-turn conversations with CachedAtten-tion. In USENIX ATC 2024 , 2024. arXiv:2403.19708. [14] Shiwei Gao, Youmin Chen, and Jiwu Shu. Fast state restoration in LLM serving with HCache. In EuroSys 2025 , 2025. arXiv:2410.05004. [15] Google. Project Genie: Experimenting with infi-nite, interactive worlds. https://blog .google/ innovation - and - ai / models - and - research / google- deepmind/project- genie/ , 2026. Ac-cessed 2026-12-08. [16] Google DeepMind. Genie 3: A new frontier for world models. https://deepmind .google/blog/genie-3-a-new-frontier-for-world-models/ , 2025. Ac-cessed 2026-09-04. [17] Google DeepMind. MuJoCo documentation: Simula-tion. https://mujoco .readthedocs .io/en/stable/ programming/simulation .html , 2026. State and con-trol: mj_getState / mj_setState .[18] Danijar Hafner, Jurgis Pasukonis, Jimmy Ba, and Timo-thy Lillicrap. Mastering diverse control tasks through world models. Nature , 640:647–653, 2025. [19] Xianglong He, Chunli Peng, Zexiang Liu, Boyang Wang, Yifan Zhang, Qi Cui, Fei Kang, Biao Jiang, Mengyin An, Yangyang Ren, Baixin Xu, Hao-Xiang Guo, Kaixiong Gong, Size Wu, Wei Li, et al. Matrix-Game 2.0: An open-source, real-time, and streaming interactive world model. arXiv preprint arXiv:2508.13009 , 2025. [20] Yicong Hong, Yiqun Mei, Chongjian Ge, Yiran Xu, Yang Zhou, Sai Bi, Yannick Hold-Geoffroy, Mike Roberts, Matthew Fisher, Eli Shechtman, Kalyan Sunkavalli, Feng Liu, et al. RELIC: Interactive video world model with long-horizon memory. arXiv preprint arXiv:2512.04040 , 2025. [21] Jiahui Hu, Weile Mo, Peiliang Cai, Jiacheng Liu, Jinkui Ren, Xiantao Zhang, Xiaobing Tu, and Linfeng Zhang. TempoKV: Predictive KV cache quantization for autoregressive video generation. arXiv preprint arXiv:2610.15324 , 2026. [22] Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and Eli Shechtman. Self forcing: Bridging the Train-Test gap in autoregressive video diffusion. In Advances in Neural Information Processing Systems (NeurIPS) ,2025. arXiv:2506.08009. [23] Yubo Huang, Hailong Guo, Fangtai Wu, Weiqiang Wang, Shifeng Zhang, Shijie Huang, Qijun Gan, Lin Liu, Sirui Zhao, Enhong Chen, Jiaming Liu, and Steven Hoi. Live avatar: Streaming real-time audio-driven avatar generation with infinite length. arXiv preprint arXiv:2512.04677 , 2025. [24] Paras Jain, Ajay Jain, Aniruddha Nrusimha, Amir Gho-lami, Pieter Abbeel, Kurt Keutzer, Ion Stoica, and Joseph E. Gonzalez. Checkmate: Breaking the memory wall with optimal tensor rematerialization. In Proceed-ings of Machine Learning and Systems (MLSys) , 2020. arXiv:1910.02653. [25] Yicheng Ji, Zhizhou Zhong, Jun Zhang, Qin Yang, Xi-Tai Jin, Ying Qin, Wenhan Luo, Shuiyang Mao, Wei Liu, and Huan Li. Forcing-KV: Hybrid KV cache compres-sion for efficient autoregressive video diffusion models. 
+
+arXiv preprint arXiv:2605.09681 , 2026. [26] Youhe Jiang, Haoxu Wang, Haotong Bao, Kai Jiang, Jianfei Chen, Jun Zhu, Fangcheng Fu, and Jintao Zhang. TurboServe: Serving streaming video gen-eration efficiently and economically. arXiv preprint arXiv:2606.19271 , 2026. [27] Samuel T. King, George W. Dunlap, and Peter M. Chen. Debugging operating systems with time-traveling virtual machines. In Proceedings of the 2005 USENIX Annual Technical Conference (USENIX ATC 05) , pages 1–15, Anaheim, CA, 2005. USENIX Association. [28] Marisa Kirisame, Steven Lyubomirsky, Altan Haan, Jen-nifer Brennan, Mike He, Jared Roesch, Tianqi Chen, and Zachary Tatlock. Dynamic tensor rematerialization. 
+
+arXiv preprint arXiv:2006.09616 , 2020. [29] Akio Kodaira, Chenfeng Xu, Toshiki Hazama, Takanori Yoshimoto, Kohei Ohno, Shogo Mitsuhori, Soichi Sug-ano, Hanying Cho, Zhijian Liu, Masayoshi Tomizuka, and Kurt Keutzer. StreamDiffusion: A pipeline-level 14 solution for real-time interactive generation. In Pro-ceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 12371–12380, 2025. arXiv:2312.12491. [30] Mark Koren and Mykel J. Kochenderfer. Adap-tive stress testing without domain heuristics using Go-Explore. In IEEE International Conference on Intelligent Transportation Systems (ITSC) , 2020. arXiv:2004.04292. [31] Krea AI. Krea Realtime 14B: Real-time, long-form AI video generation. https://www .krea .ai/blog/krea-realtime-14b , 2025. Accessed 2026-10-22. [32] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gonza-lez, Hao Zhang, and Ion Stoica. Efficient memory man-agement for large language model serving with Page-dAttention. In SOSP 2023 , 2023. arXiv:2309.06180. [33] Ritchie Lee, Ole J. Mengshoel, Anshu Saksena, Ryan Gardner, Daniel Genin, Joshua Silbermann, Michael Owen, and Mykel J. Kochenderfer. Adaptive stress testing: Finding likely failure events with reinforcement learning. Journal of Artificial Intelligence Research ,69:1165–1201, 2020. [34] Jin Li and Jiawei Chen. Stateful worlds, stateless elas-ticity: Exact-State serving for interactive world models. 
+
+arXiv preprint arXiv:2607.10389 , 2026. [35] Lin Li, Long Chen, Kwunhang Wong, Jiaming Lei, Song Jin, Shucheng Du, Chuhan Zhang, Songchen Ma, Weihao Zhang, Jun Xiao, and Kwang-Ting Cheng. Causal-History Test-Time scaling for failure recovery in autoregressive World-Action models. arXiv preprint arXiv:2609.18016 , 2026. [36] Runjia Li, Philip Torr, Andrea Vedaldi, and Tomas Jakab. VMem: Consistent interactive video scene generation with surfel-indexed view memory. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , 2025. arXiv:2506.18903. [37] Yitong Li, Junsong Chen, Haopeng Li, Haozhe Liu, Jincheng Yu, Ligeng Zhu, Ping Luo, Song Han, and Enze Xie. Sol video inference engine: Agent-native full-stack acceleration framework for efficient video gen-eration. arXiv preprint arXiv:2606.23743 , 2026. [38] Yuhan Liu, Yihua Cheng, Jiayi Yao, Yuwei An, Xiaokun Chen, Shaoting Feng, Yuyang Huang, Samuel Shen, Rui Zhang, Kuntai Du, and Junchen Jiang. LMCache: An efficient KV cache layer for enterprise-scale LLM inference. arXiv preprint arXiv:2510.09665 , 2025. [39] Jiayi Luo, Qiyan Liu, Tengyang Wang, JunHao Liu, Jiayu Chen, Cong Wang, Hanxin Zhu, Chen Gao, Xi-aobin Hu, Qingyun Sun, and Zhibo Chen. Future forcing: Future-aware training-free KV cache policy for autoregressive video generation. arXiv preprint arXiv:2605.30083 , 2026. [40] Grégory Mounié, Christophe Rapine, and Denis Trys-tram. Efficient approximation algorithms for scheduling malleable tasks. In Proceedings of the Eleventh Annual ACM Symposium on Parallel Algorithms and Architec-tures (SPAA) , pages 23–32, 1999. [41] Sean Nian, Hanzhang Shen, Zhiyu Wu, Jiahao Fang, Qilong Feng, and Fan Lai. CacheFlow: Efficient LLM serving via automated 3d-parallel KV cache restoration. 
+
+arXiv preprint arXiv:2604.25080 , 2026. [42] NVIDIA. Cosmos 3: Omnimodal world models for physical ai. arXiv preprint arXiv:2606.02800 , 2026. [43] NVIDIA. FlashDreams: High-performance infer-ence and serving for interactive autoregressive video and world models. https://github .com/NVIDIA/ flashdreams , 2026. Accessed 2026-10-22. [44] Robert O’Callahan, Chris Jones, Nathan Froyd, Kyle Huey, Albert Noll, and Nimrod Partush. Engineering record and replay for deployability: Extended technical report. arXiv preprint arXiv:1705.05937 , 2017. [45] William Peebles and Saining Xie. Scalable diffu-sion models with transformers. In Proceedings of the IEEE/CVF International Conference on Computer Vi-sion (ICCV) , 2023. arXiv:2212.09748. [46] Kaleem Ullah Qasim, Jiashu Zhang, Muhammad Kafeel Shaheen, Razan Alharith, and Heying Zhang. The residual stream is all you need: On the redundancy of the KV cache in transformer inference. arXiv preprint arXiv:2603.19664 , 2026. [47] Ruoyu Qin, Zheming Li, Weiran He, Mingxing Zhang, Yongwei Wu, Weimin Zheng, and Xinran Xu. Moon-cake: Trading more storage for less computation — a KVCache-centric architecture for serving LLM chat-bot. In 23rd USENIX Conference on File and Storage Technologies (FAST 25) , 2025. arXiv:2407.00079. [48] Haoran Qiu, Gohar Irfan Chaudhry, Chaojie Zhang, Íñigo Goiri, Esha Choukse, Rodrigo Fonseca, and Ri-cardo Bianchini. StreamWise: Serving multi-modal generation in real-time at scale. arXiv preprint arXiv:2603.05800 , 2026. [49] Lloyd Russell, Anthony Hu, Lorenzo Bertoni, George Fedoseev, Jamie Shotton, Elahe Arani, and Gianluca Corrado. GAIA-2: A controllable multi-view generative 15 world model for autonomous driving. arXiv preprint arXiv:2503.20523 , 2025. [50] Wenqiang Sun, Haiyu Zhang, Haoyuan Wang, Junta Wu, Zehan Wang, Zhenwei Wang, Yunhong Wang, Jun Zhang, Tengfei Wang, and Chunchao Guo. World-Play: Towards Long-Term geometric consistency for Real-Time interactive world modeling. arXiv preprint arXiv:2512.14614 , 2025. [51] Inferix Team, Tianyu Feng, Yizeng Han, Jiahao He, Yuanyu He, Xi Lin, Teng Liu, Hanfeng Lu, Jiasheng Tang, Wei Wang, Zhiyuan Wang, Jichao Wu, et al. Inferix: A block-diffusion based next-generation in-ference engine for world simulation. arXiv preprint arXiv:2511.20714 , 2025. [52] John Turek, Joel L. Wolf, and Philip S. Yu. Approx-imate algorithms scheduling parallelizable tasks. In 
+
+Proceedings of the Fourth Annual ACM Symposium on Parallel Algorithms and Architectures (SPAA) , pages 323–332, 1992. [53] Dani Valevski, Yaniv Leviathan, Moab Arar, and Shlomi Fruchter. Diffusion models are Real-Time game engines. In ICLR 2025 , 2024. arXiv:2408.14837. [54] Wan Team. Wan: Open and advanced Large-Scale video generative models. arXiv preprint arXiv:2503.20314 ,2025. [55] Tianyu Wang, Daiyang Yu, Zhiwei Ren, Junbo Li, Ji-tian Zhang, and Longfei Shangguan. ReelCache: An efficient KV cache compression and management sys-tem for multi-round video generation. arXiv preprint arXiv:2611.09973 , 2026. [56] Waymo. The Waymo world model: A new frontier for autonomous driving simulation. https://waymo .com/ blog/2026/02/the- waymo- world- model- a- new-frontier-for-autonomous-driving-simulation ,2026. Accessed 2026-10-22. [57] Zhiyuan Wu, Shuai Wang, Li Chen, Kaihui Gao, Dan Li, Yanyu Ren, Qiming Zhang, and Yong Wang. Communication-Efficient serving for video diffusion models with latent parallelism. arXiv preprint arXiv:2512.07350 , 2025. [58] Yifei Xia, Fangcheng Fu, Hao Yuan, Hanke Zhang, Xu-peng Miao, Yijun Liu, Suhan Ling, Jie Jiang, and Bin Cui. TridentServe: A stage-level serving system for diffusion pipelines. arXiv preprint arXiv:2510.02838 ,2025. [59] Yifei Xia, Hao Yuan, Suhan Ling, Haoran Sun, Hanke Zhang, Xupeng Miao, Fangcheng Fu, and Bin Cui. Adaptive resource management and quality control for streaming video generation. arXiv preprint arXiv:2606.15319 , 2026. [60] Zeqi Xiao, Yushi Lan, Yifan Zhou, Wenqi Ouyang, Shuai Yang, Yanhong Zeng, and Xingang Pan. World-Mem: Long-term consistent world simulation with mem-ory. arXiv preprint arXiv:2504.12369 , 2025. [61] Zeqi Xiao, Qingle Liu, Kaiwen Zhang, Yifan Zhou, Zi-han Ding, and Xingang Pan. DeCoPrune: Efficient KV-Cache pruning for autoregressive video diffusion via de-noising consistency. arXiv preprint arXiv:2609.39096 ,2026. [62] Sherry Yang, Yilun Du, Kamyar Ghasemipour, Jonathan Tompson, Leslie Kaelbling, Dale Schuurmans, and Pieter Abbeel. Learning interactive real-world sim-ulators. In International Conference on Learning Rep-resentations (ICLR) , 2024. arXiv:2310.06114. [63] Shuai Yang, Wei Huang, Ruihang Chu, Yicheng Xiao, Yuyang Zhao, Xianbang Wang, Muyang Li, Enze Xie, Yingcong Chen, Yao Lu, Song Han, and Yukang Chen. LongLive: Real-time interactive long video generation. In ICLR 2026 , 2026. arXiv:2509.22622. [64] Jung Yi, Minjae Kim, Paul Hyunbin Cho, Wooseok Jang, Sangdoo Yun, and Seungryong Kim. WorldKV: Efficient world memory with world retrieval and com-pression. arXiv preprint arXiv:2605.22718 , 2026. [65] Peiqi Yin, Jiangyun Zhu, Han Gao, Chenguang Zheng, Yongxiang Huang, Taichang Zhou, Ruirui Yang, Weizhi Liu, Weiqing Chen, Canlin Guo, Didan Deng, Zifeng Mo, et al. vLLM-Omni: Fully disaggregated serv-ing for any-to-any multimodal models. arXiv preprint arXiv:2602.02204 , 2026. [66] Tianwei Yin, Qiang Zhang, Richard Zhang, William T. Freeman, Frédo Durand, Eli Shechtman, and Xun Huang. From slow bidirectional to fast autoregres-sive video diffusion models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2025. [67] Jiwen Yu, Jianhong Bai, Yiran Qin, Quande Liu, Xintao Wang, Pengfei Wan, Di Zhang, and Xihui Liu. Con-text as memory: Scene-consistent interactive long video generation with memory retrieval. In ACM SIGGRAPH Asia 2025 , 2025. arXiv:2506.03141. [68] Lingfan Yu, Jinkun Lin, and Jinyang Li. Stateful large language model serving with pensieve. In EuroSys 2025 ,2025. arXiv:2312.05516. [69] Richard Zhang, Phillip Isola, Alexei A. Efros, Eli Shechtman, and Oliver Wang. The unreasonable ef-fectiveness of deep features as a perceptual metric. In 16 Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2018. [70] Yiwen Zhang, Haocheng Xi, Michael Tian-Yue Liu, Alexei A. Efros, Hadar Averbuch-Elor, Qianqian Wang, and Haiwen Feng. MosaiChunk: Compositing spatio-temporal memory for autoregressive video generation. 
+
+arXiv preprint arXiv:2610.02153 , 2026. [71] Jiaqi Zhao, Xiaobin Hu, Bo Yin, Junpeng Jiang, Miao Zhang, and Shuicheng Yan. QuantWM: Temporally consistent 2-bit KV cache quantization for video world models. arXiv preprint arXiv:2609.26425 , 2026. [72] Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, Chuyue Sun, Jeff Huang, Cody Hao Yu, Shiyi Cao, Christos Kozyrakis, Ion Stoica, Joseph E. Gonzalez, Clark Bar-rett, and Ying Sheng. SGLang: Efficient execution of structured language model programs. In NeurIPS 2024 ,2024. arXiv:2312.07104. [73] Yinmin Zhong, Shengyu Liu, Junda Chen, Jianbo Hu, Yibo Zhu, Xuanzhe Liu, Xin Jin, and Hao Zhang. Dist-Serve: Disaggregating prefill and decoding for goodput-optimized large language model serving. In 18th USENIX Symposium on Operating Systems Design and Implementation (OSDI) , 2024. 17

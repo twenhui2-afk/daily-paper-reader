@@ -6,70 +6,61 @@
 </div>
 
 ## 每次日报
-- 最新运行日期：2027-01-01
-- 运行时间：2027-01-01 08:20:10 UTC+8
+- 最新运行日期：2027-01-02
+- 运行时间：2027-01-02 08:50:08 UTC+8
 - 运行状态：成功
-- 本次总论文数：16
-- 精读区：5
+- 本次总论文数：13
+- 精读区：2
 - 速读区：11
 
 ### 今日简报（AI）
-- 今日共生成 16 篇推荐（精读 5 篇，速读 11 篇）
-- 精读：《TCGSB: Tooth Contour-Guided Schrödinger Bridge for Anatomy-Preserving Motion Artifact Correction in Oral CBCT》（8.6/10）, 《Thermal topology of square-root and $2^n$-root topological insulators》（8.5/10）
-- 速读：《Rounding the Bidirected Cut Relaxation for Steiner Forest Below Two》（7.8/10）, 《Arc-disjoint in- and out-branchings with prescribed roots》（7.8/10）, 《Categorical Reineke Inversion and Projective Resolutions over KLR Algebras》（7.1/10）
+- 今日共生成 13 篇推荐（精读 2 篇，速读 11 篇）
+- 精读：《The counting problem for roots of harmonic trinomials with vanishing constant coefficient》（8.2/10）, 《Decomposition tableaux and square root queer crystals revisited》（8.2/10）
+- 速读：《A proof of the Burris--Schelp Conjecture》（7.6/10）, 《The Elliptic Beta Integral, the Bethe Ansatz, and Q4》（7.6/10）, 《Binary trees minimising Matula numbers》（6.8/10）
 - 这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。
-- 详情：[/202701/01/README](/202701/01/README)
+- 详情：[/202701/02/README](/202701/02/README)
 
 ### 精读区论文标签
-1. [TCGSB: Tooth Contour-Guided Schrödinger Bridge for Anatomy-Preserving Motion Artifact Correction in Oral CBCT](/202701/01/2612.48302v1-tcgsb-tooth-contour-guided-schrdinger-bridge-for-anatomy-preserving-motion-artifact-correction-in-oral-cbct)  
-   标签：评分：8.6/10
+1. [The counting problem for roots of harmonic trinomials with vanishing constant coefficient](/202701/02/2612.49481v1-the-counting-problem-for-roots-of-harmonic-trinomials-with-vanishing-constant-coefficient)  
+   标签：评分：8.2/10
    evidence：检索回退候选
-2. [Thermal topology of square-root and $2^n$-root topological insulators](/202701/01/2612.47393v1-thermal-topology-of-square-root-and-2n-root-topological-insulators)  
-   标签：评分：8.5/10
-   evidence：检索回退候选
-3. [Geometric Root System and Vanishing Cycles of the $\tilde{E}_7$ Singularity $x^4+y^4$](/202701/01/2612.47862v1-geometric-root-system-and-vanishing-cycles-of-the-tildee7-singularity-x4y4)  
-   标签：评分：8.4/10
-   evidence：检索回退候选
-4. [Parallel Jellyfish Merkle Tree Construction and Storage for Blockchain State Commitment](/202701/01/2612.47003v1-parallel-jellyfish-merkle-tree-construction-and-storage-for-blockchain-state-commitment)  
-   标签：评分：8.4/10
-   evidence：检索回退候选
-5. [Integral root systems and the Gorelik-Kac character conjecture](/202701/01/2612.47571v1-integral-root-systems-and-the-gorelik-kac-character-conjecture)  
-   标签：评分：8.3/10
+2. [Decomposition tableaux and square root queer crystals revisited](/202701/02/2612.50224v1-decomposition-tableaux-and-square-root-queer-crystals-revisited)  
+   标签：评分：8.2/10
    evidence：检索回退候选
 
 ### 速读区论文标签
-1. [Rounding the Bidirected Cut Relaxation for Steiner Forest Below Two](/202701/01/2612.47077v1-rounding-the-bidirected-cut-relaxation-for-steiner-forest-below-two)  
-   标签：评分：7.8/10
+1. [A proof of the Burris--Schelp Conjecture](/202701/02/2612.49696v1-a-proof-of-the-burris--schelp-conjecture)  
+   标签：评分：7.6/10
    evidence：检索回退候选
-2. [Arc-disjoint in- and out-branchings with prescribed roots](/202701/01/2612.48751v1-arc-disjoint-in--and-out-branchings-with-prescribed-roots)  
-   标签：评分：7.8/10
+2. [The Elliptic Beta Integral, the Bethe Ansatz, and Q4](/202701/02/2612.50275v1-the-elliptic-beta-integral-the-bethe-ansatz-and-q4)  
+   标签：评分：7.6/10
    evidence：检索回退候选
-3. [Categorical Reineke Inversion and Projective Resolutions over KLR Algebras](/202701/01/2612.45981v1-categorical-reineke-inversion-and-projective-resolutions-over-klr-algebras)  
-   标签：评分：7.1/10
-   evidence：检索回退候选
-4. [Minimax-Optimal Root Finding for Monotone Concave Functions](/202701/01/2612.46638v1-minimax-optimal-root-finding-for-monotone-concave-functions)  
-   标签：评分：7.0/10
-   evidence：检索回退候选
-5. [On Pauli square root conjecture of the gravitational constant](/202701/01/2612.46875v1-on-pauli-square-root-conjecture-of-the-gravitational-constant)  
-   标签：评分：7.0/10
-   evidence：检索回退候选
-6. [On the generalised triangle function, convolution roots, and Turán's problem](/202701/01/2612.47422v1-on-the-generalised-triangle-function-convolution-roots-and-turns-problem)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-7. [On least primitive roots and narrow ideal classes](/202701/01/2612.48012v1-on-least-primitive-roots-and-narrow-ideal-classes)  
-   标签：评分：6.9/10
-   evidence：检索回退候选
-8. [A Square-Root Law for Covert Control of Markov Decision Processes](/202701/01/2612.48345v1-a-square-root-law-for-covert-control-of-markov-decision-processes)  
+3. [Binary trees minimising Matula numbers](/202701/02/2612.49738v1-binary-trees-minimising-matula-numbers)  
    标签：评分：6.8/10
    evidence：检索回退候选
-9. [A Unified Semismooth Newton Approach to Multitask and Multivariate Square-Root Lasso Problems](/202701/01/2612.48495v1-a-unified-semismooth-newton-approach-to-multitask-and-multivariate-square-root-lasso-problems)  
-   标签：评分：6.8/10
-   evidence：检索回退候选
-10. [Higher-Form Fermionic Symmetry-Protected Topological Phases: Lattice Models, Complete Classification, and Stacking Rules](/202701/01/2612.48683v1-higher-form-fermionic-symmetry-protected-topological-phases-lattice-models-complete-classification-and-stacking-rules)  
-   标签：评分：6.8/10
-   evidence：检索回退候选
-11. [SACT: Selective Authorization for Cooperative agenTs](/202701/01/2612.48687v1-sact-selective-authorization-for-cooperative-agents)  
+4. [A partial result towards the Casas-Alvero Conjecture](/202701/02/2612.49558v1-a-partial-result-towards-the-casas-alvero-conjecture)  
    标签：评分：6.7/10
+   evidence：检索回退候选
+5. [Angles-Only Deep-Space Initial Orbit Determination: Branch-Point-Regularized Contour Integration](/202701/02/2612.49785v1-angles-only-deep-space-initial-orbit-determination-branch-point-regularized-contour-integration)  
+   标签：评分：6.6/10
+   evidence：检索回退候选
+6. [Upper Bounds on the Number of Nonzero Weights of Repeated-Root Cyclic Codes](/202701/02/2612.50069v1-upper-bounds-on-the-number-of-nonzero-weights-of-repeated-root-cyclic-codes)  
+   标签：评分：6.6/10
+   evidence：检索回退候选
+7. [Derived rigid bodies in global-coordinate multibody DAEs: hybrid relative-coordinate embedding and single-sweep analytical RNEA linearization](/202701/02/2612.51133v1-derived-rigid-bodies-in-global-coordinate-multibody-daes-hybrid-relative-coordinate-embedding-and-single-sweep-analytical-rnea-linearization)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+8. [Everett: Exact and Efficient State Restoration for Autoregressive World Models](/202701/02/2612.40198v1-everett-exact-and-efficient-state-restoration-for-autoregressive-world-models)  
+   标签：评分：6.5/10
+   evidence：检索回退候选
+9. [Counterexamples to a Conjecture of Marcus, Spielman, and Srivastava on Mixed Characteristic Polynomials](/202701/02/2612.40299v1-counterexamples-to-a-conjecture-of-marcus-spielman-and-srivastava-on-mixed-characteristic-polynomials)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+10. [Faster Algorithms for Induced Subgraph Pattern Listing](/202701/02/2612.40365v1-faster-algorithms-for-induced-subgraph-pattern-listing)  
+   标签：评分：6.4/10
+   evidence：检索回退候选
+11. [Binary Self-Dual Cyclic Codes Beyond the Square-Root Bound with Various Lengths](/202701/02/2612.40443v1-binary-self-dual-cyclic-codes-beyond-the-square-root-bound-with-various-lengths)  
+   标签：评分：6.3/10
    evidence：检索回退候选
 
 
